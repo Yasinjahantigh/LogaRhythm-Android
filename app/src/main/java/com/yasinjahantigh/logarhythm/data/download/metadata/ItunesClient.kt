@@ -1,6 +1,9 @@
 package com.yasinjahantigh.logarhythm.data.download.metadata
 
 import com.yasinjahantigh.logarhythm.domain.download.DownloadMetadataMerge
+import com.yasinjahantigh.logarhythm.domain.model.DownloadResultKind
+import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult
+import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -30,6 +33,176 @@ class ItunesClient @Inject constructor(
     )
 
     data class ArtworkCandidate(val url: String, val title: String, val artist: String, val album: String?)
+
+    suspend fun searchDownload(term: String, limit: Int = 20): List<DownloadSearchResult> =
+        withContext(Dispatchers.IO) {
+            val query = term.trim()
+            if (query.isBlank()) return@withContext emptyList()
+            val url = "https://itunes.apple.com/search?term=${URLEncoder.encode(query, "UTF-8")}&entity=song&limit=${limit.coerceIn(1, 50)}"
+            val results = HttpJson.get(client, url)?.optJSONArray("results") ?: return@withContext emptyList()
+            (0 until results.length()).mapNotNull { index ->
+                val item = results.optJSONObject(index) ?: return@mapNotNull null
+                val id = item.optLong("trackId", 0L).takeIf { it > 0L }?.toString() ?: return@mapNotNull null
+                val title = item.optString("trackName").trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val artist = item.optString("artistName").trim()
+                val art = highResArtwork(item.optString("artworkUrl100"))
+                val album = item.optString("collectionName").trim()
+                val releaseDate = item.optString("releaseDate").trim().take(10)
+                val trackUrl = item.optString("trackViewUrl").trim()
+                    .ifBlank { "https://music.apple.com/song/$id" }
+                DownloadSearchResult(
+                    id = id,
+                    title = title,
+                    artist = artist,
+                    source = DownloadSource.ITUNES,
+                    url = trackUrl,
+                    durationMs = item.optLong("trackTimeMillis", 0L).coerceAtLeast(0L),
+                    thumbnailUrl = art,
+                    kind = DownloadResultKind.TRACK,
+                    album = album,
+                    albumArtist = artist,
+                    trackNumber = item.optInt("trackNumber", 0).coerceAtLeast(0),
+                    collectionId = item.optLong("collectionId", 0L).takeIf { it > 0L }?.toString(),
+                    artistId = item.optLong("artistId", 0L).takeIf { it > 0L }?.toString(),
+                    releaseDate = releaseDate
+                )
+            }
+        }
+
+    suspend fun searchAlbums(term: String, limit: Int = 15): List<DownloadSearchResult> =
+        withContext(Dispatchers.IO) {
+            val query = term.trim()
+            if (query.isBlank()) return@withContext emptyList()
+            val url = "https://itunes.apple.com/search?term=${URLEncoder.encode(query, "UTF-8")}&entity=album&limit=${limit.coerceIn(1, 30)}"
+            val results = HttpJson.get(client, url)?.optJSONArray("results") ?: return@withContext emptyList()
+            (0 until results.length()).mapNotNull { index ->
+                val item = results.optJSONObject(index) ?: return@mapNotNull null
+                val id = item.optLong("collectionId", 0L).takeIf { it > 0L }?.toString() ?: return@mapNotNull null
+                val title = item.optString("collectionName").trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val artist = item.optString("artistName").trim()
+                val art = highResArtwork(item.optString("artworkUrl100"))
+                val releaseDate = item.optString("releaseDate").trim().take(10)
+                val albumUrl = item.optString("collectionViewUrl").trim()
+                    .ifBlank { "https://music.apple.com/album/$id" }
+                DownloadSearchResult(
+                    id = id,
+                    title = title,
+                    artist = artist,
+                    source = DownloadSource.ITUNES,
+                    url = albumUrl,
+                    durationMs = 0L,
+                    thumbnailUrl = art,
+                    kind = DownloadResultKind.ALBUM,
+                    album = title,
+                    albumArtist = artist,
+                    trackCount = item.optInt("trackCount", 0).coerceAtLeast(0),
+                    collectionId = id,
+                    artistId = item.optLong("artistId", 0L).takeIf { it > 0L }?.toString(),
+                    releaseDate = releaseDate
+                )
+            }
+        }
+
+    suspend fun lookupAlbumTracks(collectionId: String): Pair<DownloadSearchResult?, List<DownloadSearchResult>> =
+        withContext(Dispatchers.IO) {
+            val clean = collectionId.trim()
+            if (clean.isBlank()) return@withContext null to emptyList()
+            val url = "https://itunes.apple.com/lookup?id=$clean&entity=song&limit=200"
+            val results = HttpJson.get(client, url)?.optJSONArray("results") ?: return@withContext null to emptyList()
+            var header: DownloadSearchResult? = null
+            val tracks = mutableListOf<DownloadSearchResult>()
+            for (i in 0 until results.length()) {
+                val item = results.optJSONObject(i) ?: continue
+                when (item.optString("wrapperType")) {
+                    "collection" -> {
+                        val title = item.optString("collectionName").trim()
+                        if (title.isNotBlank()) {
+                            val artist = item.optString("artistName").trim()
+                            header = DownloadSearchResult(
+                                id = clean,
+                                title = title,
+                                artist = artist,
+                                source = DownloadSource.ITUNES,
+                                url = item.optString("collectionViewUrl").ifBlank { "https://music.apple.com/album/$clean" },
+                                durationMs = 0L,
+                                thumbnailUrl = highResArtwork(item.optString("artworkUrl100")),
+                                kind = DownloadResultKind.ALBUM,
+                                album = title,
+                                albumArtist = artist,
+                                trackCount = item.optInt("trackCount", 0).coerceAtLeast(0),
+                                collectionId = clean,
+                                releaseDate = item.optString("releaseDate").trim().take(10)
+                            )
+                        }
+                    }
+                    "track" -> {
+                        if (item.optString("kind") != "song") continue
+                        val tid = item.optLong("trackId", 0L).takeIf { it > 0L }?.toString() ?: continue
+                        val title = item.optString("trackName").trim().takeIf { it.isNotBlank() } ?: continue
+                        val artist = item.optString("artistName").trim()
+                        tracks += DownloadSearchResult(
+                            id = tid,
+                            title = title,
+                            artist = artist,
+                            source = DownloadSource.ITUNES,
+                            url = item.optString("trackViewUrl").ifBlank { "https://music.apple.com/song/$tid" },
+                            durationMs = item.optLong("trackTimeMillis", 0L).coerceAtLeast(0L),
+                            thumbnailUrl = highResArtwork(item.optString("artworkUrl100")) ?: header?.thumbnailUrl,
+                            kind = DownloadResultKind.TRACK,
+                            album = item.optString("collectionName").trim(),
+                            albumArtist = header?.artist?.ifBlank { artist } ?: artist,
+                            trackNumber = item.optInt("trackNumber", tracks.size + 1),
+                            collectionId = clean,
+                            releaseDate = item.optString("releaseDate").trim().take(10)
+                        )
+                    }
+                }
+            }
+            header to tracks
+        }
+
+    suspend fun fetchTopChart(limit: Int = 25): List<DownloadSearchResult> =
+        withContext(Dispatchers.IO) {
+            val url = "https://itunes.apple.com/us/rss/topsongs/limit=${limit.coerceIn(1, 50)}/json"
+            val entries = HttpJson.get(client, url)
+                ?.optJSONObject("feed")
+                ?.optJSONArray("entry")
+                ?: return@withContext emptyList()
+            (0 until entries.length()).mapNotNull { index ->
+                val item = entries.optJSONObject(index) ?: return@mapNotNull null
+                val title = item.optJSONObject("im:name")?.optString("label")?.trim()
+                    ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val artist = item.optJSONObject("im:artist")?.optString("label")?.trim().orEmpty()
+                val idObj = item.optJSONObject("id")
+                val id = idObj?.optJSONObject("attributes")?.optString("im:id")?.trim()
+                    ?.takeIf { it.isNotBlank() } ?: "itunes_rss_$index"
+                val link = idObj?.optString("label")?.trim()
+                    ?.ifBlank { "https://music.apple.com/song/$id" }
+                    ?: "https://music.apple.com/song/$id"
+                val images = item.optJSONArray("im:image")
+                val rawArt = if (images != null && images.length() > 0) {
+                    images.optJSONObject(images.length() - 1)?.optString("label").orEmpty()
+                } else ""
+                val art = highResArtwork(rawArt) ?: rawArt.takeIf { it.startsWith("http") }
+                val album = item.optJSONObject("im:collection")
+                    ?.optJSONObject("im:name")?.optString("label")?.trim().orEmpty()
+                val releaseDate = item.optJSONObject("im:releaseDate")?.optString("label")
+                    ?.trim()?.take(10).orEmpty()
+                DownloadSearchResult(
+                    id = id,
+                    title = title,
+                    artist = artist,
+                    source = DownloadSource.ITUNES,
+                    url = link,
+                    durationMs = 0L,
+                    thumbnailUrl = art,
+                    kind = DownloadResultKind.TRACK,
+                    album = album,
+                    albumArtist = artist,
+                    releaseDate = releaseDate
+                )
+            }
+        }
 
     suspend fun searchCandidates(title: String, artist: String): List<ArtworkCandidate> =
         withContext(Dispatchers.IO) {

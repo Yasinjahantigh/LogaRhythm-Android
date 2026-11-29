@@ -32,6 +32,15 @@ class DeezerClient @Inject constructor(
 
     data class ArtworkCandidate(val url: String, val title: String, val artist: String, val album: String?)
 
+    suspend fun fetchChartTracks(limit: Int = 25): List<com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult> =
+        withContext(Dispatchers.IO) {
+            val url = "https://api.deezer.com/chart/0/tracks?limit=${limit.coerceIn(1, 50)}"
+            val data = HttpJson.get(client, url)?.optJSONArray("data") ?: return@withContext emptyList()
+            (0 until data.length()).mapNotNull { index ->
+                data.optJSONObject(index)?.let(::parseTrackItem)
+            }
+        }
+
     suspend fun searchDownload(term: String, limit: Int = 25): List<com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult> =
         withContext(Dispatchers.IO) {
             val query = term.trim()
@@ -39,29 +48,32 @@ class DeezerClient @Inject constructor(
             val url = "https://api.deezer.com/search?q=${URLEncoder.encode(query, "UTF-8")}&limit=${limit.coerceIn(1, 50)}"
             val data = HttpJson.get(client, url)?.optJSONArray("data") ?: return@withContext emptyList()
             (0 until data.length()).mapNotNull { index ->
-                val item = data.optJSONObject(index) ?: return@mapNotNull null
-                val id = item.optLong("id", 0L).takeIf { it > 0 }?.toString() ?: return@mapNotNull null
-                val title = item.optString("title").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val artist = item.optJSONObject("artist")?.optString("name").orEmpty()
-                val album = item.optJSONObject("album")
-                val art = listOf("cover_xl", "cover_big", "cover_medium")
-                    .map { album?.optString(it).orEmpty() }.firstOrNull { it.startsWith("http") }
-                val durationMs = item.optLong("duration", 0L) * 1000L
-                val link = item.optString("link").ifBlank { "https://www.deezer.com/track/$id" }
-                com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult(
-                    id = id,
-                    title = title,
-                    artist = artist,
-                    source = com.yasinjahantigh.logarhythm.domain.model.DownloadSource.DEEZER,
-                    url = link,
-                    durationMs = durationMs,
-                    thumbnailUrl = art,
-                    album = album?.optString("title").orEmpty(),
-                    albumArtist = artist,
-                    releaseDate = extractReleaseDate(item, album)
-                )
+                data.optJSONObject(index)?.let(::parseTrackItem)
             }
         }
+
+    private fun parseTrackItem(item: JSONObject): com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult? {
+        val id = item.optLong("id", 0L).takeIf { it > 0 }?.toString() ?: return null
+        val title = item.optString("title").takeIf { it.isNotBlank() } ?: return null
+        val artist = item.optJSONObject("artist")?.optString("name").orEmpty()
+        val album = item.optJSONObject("album")
+        val art = listOf("cover_xl", "cover_big", "cover_medium")
+            .map { album?.optString(it).orEmpty() }.firstOrNull { it.startsWith("http") }
+        val durationMs = item.optLong("duration", 0L) * 1000L
+        val link = item.optString("link").ifBlank { "https://www.deezer.com/track/$id" }
+        return com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult(
+            id = id,
+            title = title,
+            artist = artist,
+            source = com.yasinjahantigh.logarhythm.domain.model.DownloadSource.DEEZER,
+            url = link,
+            durationMs = durationMs,
+            thumbnailUrl = art,
+            album = album?.optString("title").orEmpty(),
+            albumArtist = artist,
+            releaseDate = extractReleaseDate(item, album)
+        )
+    }
 
     suspend fun searchAlbums(term: String, limit: Int = 20): List<com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult> =
         withContext(Dispatchers.IO) {

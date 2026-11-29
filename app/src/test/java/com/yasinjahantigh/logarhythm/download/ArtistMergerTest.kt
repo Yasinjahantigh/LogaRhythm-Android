@@ -122,16 +122,16 @@ class ArtistMergerTest {
             artistId = "ebi"
         )
 
-        val mmItem = DownloadSearchResult(
-            id = "mm_ebi",
+        val saavnItem = DownloadSearchResult(
+            id = "saavn_ebi",
             title = "Ebi",
             artist = "",
-            source = DownloadSource.MUSICMAN,
-            url = "https://mm.3rah.ir/artist/mm_ebi",
+            source = DownloadSource.SAAVN,
+            url = "https://www.jiosaavn.com/artist/ebi",
             durationMs = 0L,
-            thumbnailUrl = "https://mm.3rah.ir/art/ebi.jpg",
+            thumbnailUrl = "https://c.saavncdn.com/artists/ebi.jpg",
             kind = DownloadResultKind.ARTIST,
-            artistId = "mm_ebi"
+            artistId = "saavn_ebi"
         )
 
         val trackItem = DownloadSearchResult(
@@ -145,7 +145,7 @@ class ArtistMergerTest {
             kind = DownloadResultKind.TRACK
         )
 
-        val rawList = listOf(deezerItem, rjItem, trackItem, mmItem)
+        val rawList = listOf(deezerItem, rjItem, trackItem, saavnItem)
         val mergedList = ArtistMerger.mergeArtistResults(rawList)
 
         // The 3 artist items must merge into 1 single artist card; track is unaffected
@@ -160,15 +160,15 @@ class ArtistMergerTest {
         assertEquals(3, mergedArtist.matchedSources.size)
         assertTrue(mergedArtist.matchedSources.contains(DownloadSource.DEEZER))
         assertTrue(mergedArtist.matchedSources.contains(DownloadSource.RADIOJAVAN))
-        assertTrue(mergedArtist.matchedSources.contains(DownloadSource.MUSICMAN))
+        assertTrue(mergedArtist.matchedSources.contains(DownloadSource.SAAVN))
 
         // Verify sourceArtistIds map
         assertEquals("101", mergedArtist.sourceArtistIds[DownloadSource.DEEZER])
         assertEquals("ebi", mergedArtist.sourceArtistIds[DownloadSource.RADIOJAVAN])
-        assertEquals("mm_ebi", mergedArtist.sourceArtistIds[DownloadSource.MUSICMAN])
+        assertEquals("saavn_ebi", mergedArtist.sourceArtistIds[DownloadSource.SAAVN])
 
         // Verify subtitle formatted
-        assertTrue(mergedArtist.artist.contains("MusicMan"))
+        assertTrue(mergedArtist.artist.contains("JioSaavn"))
         assertTrue(mergedArtist.artist.contains("Radio Javan"))
         assertTrue(mergedArtist.artist.contains("Deezer"))
     }

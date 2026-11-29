@@ -55,7 +55,7 @@ Online tools like music search, lyrics lookup, lyrics translation, Release Radar
 ### Home, Playlists & Online Discovery
 - **Home**: Quick Picks 2-column grid, Right Now greeting card, jump-back shelves, daily mixes, mood mixes, and an optional Release Radar section for followed artists.
 - **Playlists & Library**: Search inside any playlist, pin favorite playlists with a heart icon, exclude or whitelist folders, filter short clips/system audio, and enable Private Session to pause history tracking.
-- **Downloads & Release Radar**: Search and download tracks or albums from MusicMan, Radio Javan, Deezer, Saavn, YouTube, SoundCloud, and Bandcamp with automatic latency/VPN source routing, `cookies.txt` support for YouTube, cover detail sheets, and an option to hide tracks already in your library.
+- **Downloads & Release Radar**: Search and download tracks or albums from Radio Javan, Deezer, Saavn, YouTube, SoundCloud, and Bandcamp with automatic latency/VPN source routing, `cookies.txt` support for YouTube, cover detail sheets, and an option to hide tracks already in your library.
 
 ### Lyrics, Translation & Share Cards
 - **Lyrics**: Reads embedded tags and local `.lrc` files, or fetches synced/plain lyrics from LRCLIB, Genius, NetEase, Kugou, lyrics.ovh, or a custom HTTPS endpoint. Includes a line-by-line LRC timestamp editor and timing offset controls.
@@ -63,7 +63,7 @@ Online tools like music search, lyrics lookup, lyrics translation, Release Radar
 - **Share Card Studio**: Export track info, selected lyric lines, or listening reports as `1:1`, `4:5`, or `9:16` cards with live theme, color, and font-size previews.
 
 ### Library Tools & Listening Stats
-- **Tag Editor & Batch Fixer**: Edit tags for MP3, FLAC, M4A, and OGG safely via temporary verified writes, clean noisy filenames in bulk and match metadata/covers from Deezer, iTunes, MusicBrainz, Radio Javan, and MusicMan, find duplicate tracks, or trim audio to make ringtones.
+- **Tag Editor & Batch Fixer**: Edit tags for MP3, FLAC, M4A, and OGG safely via temporary verified writes, clean noisy filenames in bulk and match metadata/covers from Deezer, iTunes, MusicBrainz, and Radio Javan, find duplicate tracks, or trim audio to make ringtones.
 - **Offline Stats**: Top tracks, artists, and albums for any date range, ranked by play count or listening minutes.
 
 ### Themes, Fonts & Backups

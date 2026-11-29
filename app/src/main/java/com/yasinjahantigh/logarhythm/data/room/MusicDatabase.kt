@@ -21,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SavedQueueEntity::class,
         DeviceEqProfileEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = true
 )
 abstract class MusicDatabase : RoomDatabase() {
@@ -190,6 +190,24 @@ abstract class MusicDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13: Migration = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS followed_artists_new (" +
+                        "artistKey TEXT NOT NULL, displayName TEXT NOT NULL, " +
+                        "artworkUrl TEXT, knownTrackIdsJson TEXT NOT NULL, latestTrackTitle TEXT, " +
+                        "lastCheckedAt INTEGER NOT NULL, followedAt INTEGER NOT NULL, PRIMARY KEY(artistKey))"
+                )
+                db.execSQL(
+                    "INSERT INTO followed_artists_new (artistKey, displayName, artworkUrl, knownTrackIdsJson, latestTrackTitle, lastCheckedAt, followedAt) " +
+                        "SELECT artistKey, displayName, artworkUrl, knownTrackIdsJson, latestTrackTitle, lastCheckedAt, followedAt FROM followed_artists"
+                )
+                db.execSQL("DROP TABLE followed_artists")
+                db.execSQL("ALTER TABLE followed_artists_new RENAME TO followed_artists")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_followed_artists_followedAt ON followed_artists (followedAt)")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
@@ -201,7 +219,8 @@ abstract class MusicDatabase : RoomDatabase() {
             MIGRATION_8_9,
             MIGRATION_9_10,
             MIGRATION_10_11,
-            MIGRATION_11_12
+            MIGRATION_11_12,
+            MIGRATION_12_13
         )
     }
 }

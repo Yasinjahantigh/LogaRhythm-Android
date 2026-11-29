@@ -11,7 +11,6 @@ import androidx.room.PrimaryKey
 data class FollowedArtistEntity(
     @PrimaryKey val artistKey: String,
     val displayName: String,
-    val musicManArtistId: String?,
     val artworkUrl: String?,
     val knownTrackIdsJson: String,
     val latestTrackTitle: String?,

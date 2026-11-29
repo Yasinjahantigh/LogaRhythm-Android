@@ -8,7 +8,7 @@ import java.util.Locale
 
 /**
  * Intelligent cross-source artist deduplication and merging engine.
- * Unifies matching artist entries across Deezer, MusicMan, Radio Javan, Saavn, SoundCloud, etc.
+ * Unifies matching artist entries across Deezer, Radio Javan, Saavn, SoundCloud, etc.
  * into a single unified profile without falsely merging different artists.
  */
 object ArtistMerger {
@@ -381,9 +381,9 @@ object ArtistMerger {
         if (sources.isEmpty()) return ""
         return sources.sortedBy { it.ordinal }.joinToString(" · ") { src ->
             when (src) {
-                DownloadSource.MUSICMAN -> "MusicMan"
                 DownloadSource.RADIOJAVAN -> "Radio Javan"
                 DownloadSource.DEEZER -> "Deezer"
+                DownloadSource.ITUNES -> "iTunes"
                 DownloadSource.SAAVN -> "JioSaavn"
                 DownloadSource.YOUTUBE -> "YouTube"
                 DownloadSource.SOUNDCLOUD -> "SoundCloud"

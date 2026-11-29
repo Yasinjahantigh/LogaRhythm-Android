@@ -16,12 +16,12 @@ import com.yasinjahantigh.logarhythm.data.download.StreamPreviewState
 import com.yasinjahantigh.logarhythm.data.download.YtDlpRuntime
 import com.yasinjahantigh.logarhythm.data.download.YtdlpUpdateState
 import com.yasinjahantigh.logarhythm.data.download.metadata.DeezerClient
-import com.yasinjahantigh.logarhythm.data.download.musicman.MusicManClient
 import com.yasinjahantigh.logarhythm.data.download.radiojavan.RadioJavanClient
 import com.yasinjahantigh.logarhythm.data.download.saavn.SaavnClient
 import com.yasinjahantigh.logarhythm.data.radar.ArtistFollowRepository
 import com.yasinjahantigh.logarhythm.data.radar.ReleaseRadarService
 import com.yasinjahantigh.logarhythm.domain.download.ArtistMerger
+import com.yasinjahantigh.logarhythm.domain.download.PersonalizedDiscoveryFeed
 import com.yasinjahantigh.logarhythm.domain.model.DownloadErrorKind
 import com.yasinjahantigh.logarhythm.domain.model.DownloadItem
 import com.yasinjahantigh.logarhythm.domain.model.DownloadResultKind
@@ -31,13 +31,17 @@ import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
 import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.repository.DownloadRepository
+import com.yasinjahantigh.logarhythm.domain.repository.StatsRepository
 import com.yasinjahantigh.logarhythm.domain.repository.TrackRepository
 import com.yasinjahantigh.logarhythm.playback.PlayerController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -58,7 +62,6 @@ class DownloadViewModel @Inject constructor(
     private val searchService: DownloadSearchService,
     private val repository: DownloadRepository,
     private val itunesClient: com.yasinjahantigh.logarhythm.data.download.metadata.ItunesClient,
-    private val musicManClient: MusicManClient,
     private val deezerClient: DeezerClient,
     private val radioJavanClient: RadioJavanClient,
     private val saavnClient: SaavnClient,
@@ -74,6 +77,7 @@ class DownloadViewModel @Inject constructor(
     private val shareLinkResolver: ShareLinkResolver,
     private val sourceRouter: com.yasinjahantigh.logarhythm.data.download.DownloadSourceRouter,
     private val trackRepository: TrackRepository,
+    private val statsRepository: StatsRepository,
     savedStateHandle: androidx.lifecycle.SavedStateHandle
 ) : ViewModel() {
 
@@ -156,6 +160,9 @@ class DownloadViewModel @Inject constructor(
         if (showOwned || owned.isEmpty()) items else filterUnownedResults(items, owned.keys)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    private val _topPersonalArtists = MutableStateFlow<List<String>>(emptyList())
+    val topPersonalArtists: StateFlow<List<String>> = _topPersonalArtists.asStateFlow()
+
     val followedArtistKeys: StateFlow<Set<String>> = artistFollowRepository.observeFollowed()
         .map { list -> list.map { it.artistKey }.toSet() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
@@ -167,7 +174,6 @@ class DownloadViewModel @Inject constructor(
         viewModelScope.launch {
             artistFollowRepository.toggleFollow(
                 displayName = header.title,
-                musicManArtistId = if (header.source == DownloadSource.MUSICMAN) header.artistId ?: header.id else null,
                 artworkUrl = header.thumbnailUrl
             )
         }
@@ -197,10 +203,7 @@ class DownloadViewModel @Inject constructor(
         viewModelScope.launch {
             sourceRouter.ensureFreshRanking(force = false)
         }
-        viewModelScope.launch {
-            runCatching { musicManClient.fetchFresh(16) }.getOrNull()?.let { _rawFreshResults.value = it }
-            runCatching { musicManClient.fetchPopular(16) }.getOrNull()?.let { _rawPopularResults.value = it }
-        }
+        loadDiscoveryFeeds()
         val initialQuery = savedStateHandle.get<String>("query")?.trim().orEmpty()
         if (initialQuery.isNotBlank()) {
             _query.value = initialQuery
@@ -394,31 +397,6 @@ class DownloadViewModel @Inject constructor(
                     }
 
                     coroutineScope {
-                        if (sourcesToQuery.contains(DownloadSource.MUSICMAN)) {
-                            launch(Dispatchers.IO) {
-                                try {
-                                    val mmId = item.sourceArtistIds[DownloadSource.MUSICMAN]
-                                        ?: (if (item.source == DownloadSource.MUSICMAN) (item.artistId ?: item.id) else null)
-                                    val mmArtistId = mmId ?: run {
-                                        val searchRes = musicManClient.search(item.title, category = DownloadSearchCategory.ARTIST, limit = 3)
-                                        searchRes.firstOrNull { ArtistMerger.areArtistsMatching(it.title, item.title) }?.id
-                                    }
-                                    if (mmArtistId != null) {
-                                        musicManClient.fetchFullArtistCatalog(
-                                            artistId = mmArtistId,
-                                            onProgress = { partial ->
-                                                mutex.withLock {
-                                                    mergeAlbums(partial.albums)
-                                                    mergeTracks(partial.tracks)
-                                                }
-                                                emitState()
-                                            }
-                                        )
-                                    }
-                                } catch (_: Exception) {}
-                            }
-                        }
-
                         if (sourcesToQuery.contains(DownloadSource.DEEZER)) {
                             launch(Dispatchers.IO) {
                                 try {
@@ -490,22 +468,19 @@ class DownloadViewModel @Inject constructor(
                         fromCache = false
                     )
                 } else {
-                    val detail = when (item.source) {
-                        DownloadSource.MUSICMAN -> musicManClient.lookupAlbum(item.collectionId ?: item.id)
-                        DownloadSource.DEEZER -> {
-                            val (header, tracks) = deezerClient.lookupAlbumTracks(item.collectionId ?: item.id)
-                            MusicManClient.CollectionDetail(header ?: item, emptyList(), tracks)
-                        }
-                        else -> MusicManClient.CollectionDetail(item, emptyList(), emptyList())
+                    val (resolvedHeader, tracks) = when (item.source) {
+                        DownloadSource.DEEZER -> deezerClient.lookupAlbumTracks(item.collectionId ?: item.id)
+                        DownloadSource.ITUNES -> itunesClient.lookupAlbumTracks(item.collectionId ?: item.id)
+                        else -> null to emptyList()
                     }
-                    val finalHeader = detail.header ?: item
-                    if (detail.tracks.isNotEmpty() || detail.albums.isNotEmpty()) {
-                        catalogCache.saveCollection(finalHeader, detail.albums, detail.tracks)
+                    val finalHeader = resolvedHeader ?: item
+                    if (tracks.isNotEmpty()) {
+                        catalogCache.saveCollection(finalHeader, emptyList(), tracks)
                     }
                     _rawCollectionDetail.value = DownloadCollectionUiState(
                         header = finalHeader,
-                        albums = detail.albums,
-                        tracks = detail.tracks,
+                        albums = emptyList(),
+                        tracks = tracks,
                         loading = false,
                         loadingMore = false,
                         fromCache = false
@@ -755,5 +730,78 @@ class DownloadViewModel @Inject constructor(
     ): List<DownloadSearchResult> = results.filterNot { res ->
         res.kind == DownloadResultKind.TRACK &&
             ReleaseRadarService.isTrackOwned(res.artist, res.title, ownedKeys)
+    }
+
+    fun refreshDiscoveryFeeds() {
+        loadDiscoveryFeeds()
+    }
+
+    private fun loadDiscoveryFeeds() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val tracks = runCatching { trackRepository.getAllTracks().first() }.getOrDefault(emptyList())
+            val events = runCatching { statsRepository.getAllPlayEvents().first() }.getOrDefault(emptyList())
+            val rankedArtists = PersonalizedDiscoveryFeed.rankLibraryArtists(tracks, events, limit = 6)
+            _topPersonalArtists.value = rankedArtists
+
+            coroutineScope {
+                val personalJob = launch {
+                    if (rankedArtists.isEmpty()) return@launch
+                    val byArtist = rankedArtists.map { artist ->
+                        async {
+                            val itunesTracks = async {
+                                withTimeoutOrNull(5_500L) {
+                                    runCatching { itunesClient.searchDownload(artist, limit = 8) }.getOrDefault(emptyList())
+                                }.orEmpty()
+                            }
+                            val deezerTracks = async {
+                                withTimeoutOrNull(5_500L) {
+                                    runCatching { deezerClient.searchDownload(artist, limit = 8) }.getOrDefault(emptyList())
+                                }.orEmpty()
+                            }
+                            artist to (itunesTracks.await() + deezerTracks.await())
+                        }
+                    }.awaitAll().toMap()
+
+                    val feed = PersonalizedDiscoveryFeed.buildArtistOrderedFeed(
+                        rankedArtists = rankedArtists,
+                        candidatesByArtist = byArtist,
+                        limit = 24
+                    )
+                    if (feed.isNotEmpty()) {
+                        _rawFreshResults.value = feed
+                    }
+                }
+
+                val chartsJob = launch {
+                    val itunesChartsDeferred = async {
+                        withTimeoutOrNull(6_000L) {
+                            runCatching { itunesClient.fetchTopChart(20) }.getOrDefault(emptyList())
+                        }.orEmpty()
+                    }
+                    val deezerChartsDeferred = async {
+                        withTimeoutOrNull(6_000L) {
+                            runCatching { deezerClient.fetchChartTracks(20) }.getOrDefault(emptyList())
+                        }.orEmpty()
+                    }
+                    val itunesCharts = itunesChartsDeferred.await()
+                    val deezerCharts = deezerChartsDeferred.await()
+                    val combined = buildList {
+                        val maxLen = maxOf(itunesCharts.size, deezerCharts.size)
+                        for (i in 0 until maxLen) {
+                            itunesCharts.getOrNull(i)?.let(::add)
+                            deezerCharts.getOrNull(i)?.let(::add)
+                        }
+                    }.distinctBy {
+                        "${ArtistMerger.normalizeRawString(it.title)}|${ArtistMerger.normalizeRawString(it.artist)}"
+                    }.take(24)
+                    if (combined.isNotEmpty()) {
+                        _rawPopularResults.value = combined
+                    }
+                }
+
+                personalJob.join()
+                chartsJob.join()
+            }
+        }
     }
 }

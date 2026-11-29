@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -148,11 +149,11 @@ fun SongsTabContent(
                     }
                 }
             }
-            items(
+            itemsIndexed(
                 items = tracks,
-                key = { it.id },
-                contentType = { "track" }
-            ) { track ->
+                key = { index, track -> "${track.id}_$index" },
+                contentType = { _, _ -> "track" }
+            ) { _, track ->
                 val isCurrent = track.id == currentTrackId
                 val onRowClick = remember(track, selectionMode, onToggleSelect, onTrackClick) {
                     {

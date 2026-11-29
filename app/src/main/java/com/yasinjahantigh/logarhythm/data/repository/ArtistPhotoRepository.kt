@@ -5,7 +5,6 @@ import android.net.Uri
 import com.yasinjahantigh.logarhythm.data.analytics.AppLog
 import com.yasinjahantigh.logarhythm.data.download.metadata.DeezerClient
 import com.yasinjahantigh.logarhythm.data.download.metadata.ItunesClient
-import com.yasinjahantigh.logarhythm.data.download.musicman.MusicManClient
 import com.yasinjahantigh.logarhythm.data.radar.ReleaseRadarService
 import com.yasinjahantigh.logarhythm.domain.model.DownloadResultKind
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchCategory
@@ -52,7 +51,6 @@ private data class StoredArtistPhoto(
 class ArtistPhotoRepository @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val deezerClient: DeezerClient,
-    private val musicManClient: MusicManClient,
     private val itunesClient: ItunesClient,
     private val okHttpClient: OkHttpClient
 ) {
@@ -163,18 +161,6 @@ class ArtistPhotoRepository @Inject constructor(
                         } else null
                     }
             }
-            val musicManDeferred = async {
-                runCatching {
-                    musicManClient.search(term = term, category = DownloadSearchCategory.ALL, limit = 10)
-                }.getOrDefault(emptyList())
-                    .filter { it.kind == DownloadResultKind.ARTIST }
-                    .mapNotNull { hit ->
-                        val art = hit.thumbnailUrl?.let(::normalizeHttpsUrl)
-                        if (isUsableImageUrl(art)) {
-                            ArtistPhotoCandidate(url = art!!, label = hit.title.ifBlank { term }, source = "MusicMan")
-                        } else null
-                    }
-            }
             val wikiDeferred = async {
                 ArtistInternetPhotoSearch.searchWikipediaPhotos(okHttpClient, term)
             }
@@ -186,7 +172,6 @@ class ArtistPhotoRepository @Inject constructor(
             }
 
             val deezerHits = deezerDeferred.await()
-            val mmHits = musicManDeferred.await()
             val wikiHits = wikiDeferred.await()
             val commonsHits = commonsDeferred.await()
             val webHits = webDeferred.await()
@@ -199,7 +184,6 @@ class ArtistPhotoRepository @Inject constructor(
                 .map { ArtistPhotoCandidate(url = it.url, label = it.title.ifBlank { term }, source = "Wikipedia") }
 
             val results = mutableListOf<ArtistPhotoCandidate>()
-            results += mmHits
             results += deezerHits
             results += musicianWiki
             results += webHits
@@ -226,7 +210,7 @@ class ArtistPhotoRepository @Inject constructor(
             val deduped = results.distinctBy { it.url }.take(24)
             AppLog.i(
                 "ArtistPhoto",
-                "Search '$term' -> ${deduped.size} photos (mm=${mmHits.size}, dz=${deezerHits.size}, wiki=${wikiHits.size}, web=${webHits.size}, commons=${commonsHits.size})"
+                "Search '$term' -> ${deduped.size} photos (dz=${deezerHits.size}, wiki=${wikiHits.size}, web=${webHits.size}, commons=${commonsHits.size})"
             )
             deduped
         }
@@ -295,19 +279,7 @@ class ArtistPhotoRepository @Inject constructor(
             }?.thumbnailUrl?.let(::normalizeHttpsUrl)
         if (!deezerMatch.isNullOrBlank()) return@withContext deezerMatch
 
-        // 2. MusicMan artist portrait search (works without VPN for Persian & international artists)
-        val mmMatch = runCatching {
-            musicManClient.search(term = artistName, category = DownloadSearchCategory.ALL, limit = 10)
-        }.getOrDefault(emptyList())
-            .firstOrNull {
-                val url = it.thumbnailUrl?.let(::normalizeHttpsUrl)
-                it.kind == DownloadResultKind.ARTIST &&
-                    isUsableImageUrl(url) &&
-                    ReleaseRadarService.isArtistMatch(it.title, artistName)
-            }?.thumbnailUrl?.let(::normalizeHttpsUrl)
-        if (!mmMatch.isNullOrBlank()) return@withContext mmMatch
-
-        // 3. Wikipedia musician portrait fallback (open internet, works without VPN)
+        // 2. Wikipedia musician portrait fallback (open internet, works without VPN)
         val wikiMatch = ArtistInternetPhotoSearch.searchWikipediaPhotos(okHttpClient, artistName)
             .firstOrNull { wiki ->
                 wiki.isMusician && ReleaseRadarService.isArtistMatch(wiki.title, artistName)

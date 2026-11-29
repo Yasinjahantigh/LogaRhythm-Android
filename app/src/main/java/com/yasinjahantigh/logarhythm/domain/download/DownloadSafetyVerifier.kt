@@ -25,7 +25,7 @@ object DownloadSafetyVerifier {
      * @param expectedTitle The requested track title.
      * @param expectedArtist The requested track artist.
      * @param expectedDurationMs The requested track duration in ms (0 if unknown).
-     * @param candidateSource The source of the candidate track (e.g., MUSICMAN).
+     * @param candidateSource The source of the candidate track (e.g., SAAVN, RADIOJAVAN).
      * @param candidateTrackId The candidate track's ID on candidateSource.
      * @param candidateTitle The candidate track's title.
      * @param candidateArtist The candidate track's artist.

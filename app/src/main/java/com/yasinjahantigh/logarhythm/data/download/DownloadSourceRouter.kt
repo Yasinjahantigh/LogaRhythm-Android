@@ -28,14 +28,14 @@ import javax.inject.Singleton
 
 data class SourceRoutingStatus(
     val isVpnActive: Boolean = false,
-    val fastestSource: DownloadSource = DownloadSource.MUSICMAN,
+    val fastestSource: DownloadSource = DownloadSource.DEEZER,
     val measuredLatenciesMs: Map<DownloadSource, Long> = emptyMap(),
     val isBenchmarking: Boolean = false
 )
 
 /**
  * Dynamically ranks download & search sources based on live VPN state and measured latency:
- * - VPN OFF: MusicMan is always prioritized first (direct Iranian Bale mirror, works without VPN).
+ * - VPN OFF: Uses RadioJavan / Saavn / Deezer / yt-dlp in default order.
  * - VPN ON: Probes fast HTTP sources concurrently and tracks live observed latencies so the
  *   fastest reachable source on the user's current tunnel is used first.
  */
@@ -128,7 +128,7 @@ class DownloadSourceRouter @Inject constructor(
 
     /**
      * Runs a fast parallel latency probe across direct HTTP sources when VPN is active.
-     * When VPN is OFF, skips probing and immediately locks MusicMan as primary.
+     * When VPN is OFF, skips probing.
      */
     suspend fun ensureFreshRanking(force: Boolean = false) {
         val vpnNow = isVpnActive()
@@ -155,8 +155,7 @@ class DownloadSourceRouter @Inject constructor(
             val targets = listOf(
                 DownloadSource.SAAVN to "https://saavn.dev/api/search/songs?query=a&limit=1",
                 DownloadSource.DEEZER to "https://api.deezer.com/chart/0/tracks?limit=1",
-                DownloadSource.RADIOJAVAN to "https://api.radiojavan.com/api2/search?query=a",
-                DownloadSource.MUSICMAN to "https://mm.3rah.ir/api/search?term=a&limit=1&entity=song"
+                DownloadSource.RADIOJAVAN to "https://api.radiojavan.com/api2/search?query=a"
             )
 
             withContext(Dispatchers.IO) {
@@ -182,7 +181,7 @@ class DownloadSourceRouter @Inject constructor(
 
     /**
      * Bucket order for DownloadSearchService result presentation.
-     * - VPN OFF -> "musicman" is ALWAYS first.
+     * - VPN OFF -> RadioJavan, Deezer, Saavn, yt-dlp.
      * - VPN ON  -> fastest measured fast-API bucket first, followed by "ytdlp".
      */
     suspend fun rankedSearchBuckets(): List<String> {
@@ -202,9 +201,9 @@ class DownloadSourceRouter @Inject constructor(
         val rankedSources = sortByMeasuredSpeed(
             candidates = listOf(
                 DownloadSource.DEEZER,
+                DownloadSource.ITUNES,
                 DownloadSource.SAAVN,
-                DownloadSource.RADIOJAVAN,
-                DownloadSource.MUSICMAN
+                DownloadSource.RADIOJAVAN
             ),
             vpnActive = true
         )
@@ -214,8 +213,8 @@ class DownloadSourceRouter @Inject constructor(
     /**
      * Ordered list of direct audio-capable sources for DownloadWorker mirror resolution
      * (used for Deezer tracks and cross-source fallbacks).
-     * - VPN OFF -> MusicMan first, then RadioJavan, Saavn.
-     * - VPN ON  -> Fastest reachable audio source first (Saavn / RadioJavan / MusicMan).
+     * - VPN OFF -> RadioJavan, Saavn.
+     * - VPN ON  -> Fastest reachable audio source first (Saavn / RadioJavan).
      */
     suspend fun rankedAudioDownloadSources(): List<DownloadSource> {
         val vpnNow = isVpnActive()
@@ -234,8 +233,7 @@ class DownloadSourceRouter @Inject constructor(
         return sortByMeasuredSpeed(
             candidates = listOf(
                 DownloadSource.SAAVN,
-                DownloadSource.RADIOJAVAN,
-                DownloadSource.MUSICMAN
+                DownloadSource.RADIOJAVAN
             ),
             vpnActive = true
         )
@@ -249,7 +247,7 @@ class DownloadSourceRouter @Inject constructor(
         if (candidate == existing) return false
         val vpnNow = isVpnActive()
         if (!vpnNow) {
-            return candidate == DownloadSource.MUSICMAN && existing != DownloadSource.MUSICMAN
+            return candidate == DownloadSource.RADIOJAVAN && existing != DownloadSource.RADIOJAVAN
         }
         val candScore = effectiveLatency(candidate)
         val existScore = effectiveLatency(existing)
@@ -263,11 +261,10 @@ class DownloadSourceRouter @Inject constructor(
         if (!vpnActive) {
             return candidates.sortedBy { source ->
                 when (source) {
-                    DownloadSource.MUSICMAN -> 0
-                    DownloadSource.RADIOJAVAN -> 1
-                    DownloadSource.DEEZER -> 2
-                    DownloadSource.SAAVN -> 3
-                    else -> 4
+                    DownloadSource.RADIOJAVAN -> 0
+                    DownloadSource.DEEZER -> 1
+                    DownloadSource.SAAVN -> 2
+                    else -> 3
                 }
             }
         }
@@ -295,14 +292,13 @@ class DownloadSourceRouter @Inject constructor(
 
     private fun publishStatus(isVpnActive: Boolean, isBenchmarking: Boolean) {
         val fastest = if (!isVpnActive) {
-            DownloadSource.MUSICMAN
+            DownloadSource.RADIOJAVAN
         } else {
             sortByMeasuredSpeed(
                 listOf(
                     DownloadSource.SAAVN,
                     DownloadSource.RADIOJAVAN,
-                    DownloadSource.DEEZER,
-                    DownloadSource.MUSICMAN
+                    DownloadSource.DEEZER
                 ),
                 vpnActive = true
             ).firstOrNull() ?: DownloadSource.DEEZER
@@ -344,9 +340,8 @@ class DownloadSourceRouter @Inject constructor(
         private const val FAILURE_COOLDOWN_MS = 90 * 1000L
         private const val FAILED_PENALTY_MS = 30_000L
 
-        private val NO_VPN_SEARCH_BUCKETS = listOf("musicman", "radiojavan", "deezer", "saavn", "ytdlp")
+        private val NO_VPN_SEARCH_BUCKETS = listOf("itunes", "radiojavan", "deezer", "saavn", "ytdlp")
         private val NO_VPN_AUDIO_SOURCES = listOf(
-            DownloadSource.MUSICMAN,
             DownloadSource.RADIOJAVAN,
             DownloadSource.SAAVN
         )
@@ -355,8 +350,8 @@ class DownloadSourceRouter @Inject constructor(
         private val DEFAULT_VPN_PRIOR_MS = mapOf(
             DownloadSource.SAAVN to 420L,
             DownloadSource.DEEZER to 460L,
-            DownloadSource.RADIOJAVAN to 520L,
-            DownloadSource.MUSICMAN to 950L
+            DownloadSource.ITUNES to 490L,
+            DownloadSource.RADIOJAVAN to 520L
         )
     }
 }

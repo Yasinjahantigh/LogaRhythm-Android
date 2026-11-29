@@ -29,6 +29,14 @@ object DownloadErrorClassifier {
         "timed out",
         "read timed out",
         "connect timeout",
+        "connection timed out",
+        "handshake timed out",
+        "failed to establish a new connection",
+        "max retries exceeded",
+        "remotedisconnected",
+        "http error 502",
+        "http error 503",
+        "http error 504",
         "urlopen error",
         "network is unreachable",
         "no route to host",
@@ -114,4 +122,15 @@ object DownloadErrorClassifier {
 
     /** Site-change symptoms where updating yt-dlp once can fix the extraction. */
     fun isSiteChange(kind: DownloadErrorKind): Boolean = kind == DownloadErrorKind.UPDATE
+
+    /** True when YouTube rejected the request with a sign-in or anti-bot prompt. */
+    fun isBotOrSignInError(message: String?): Boolean {
+        val text = message.orEmpty().lowercase()
+        if (text.isBlank()) return false
+        return text.contains("sign in to confirm") ||
+            text.contains("confirm you're not a bot") ||
+            text.contains("confirm you\u2019re not a bot") ||
+            text.contains("use --cookies") ||
+            text.contains("cookies-from-browser")
+    }
 }

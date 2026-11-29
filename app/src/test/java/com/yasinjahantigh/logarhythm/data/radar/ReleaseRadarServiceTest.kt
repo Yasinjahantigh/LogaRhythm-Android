@@ -23,17 +23,17 @@ class ReleaseRadarServiceTest {
 
     @Test
     fun diffNewCandidatesExcludesBaselineIdsAndDeduplicatesCrossSource() {
-        val known = setOf("mm:track:101", "it_trk:202")
+        val known = setOf("dz:track:101", "it_trk:202")
         val fetched = ReleaseRadarService.deduplicateCandidates(
             listOf(
-                RadarCandidate("mm:track:101", "Old Song", "Single", "Mohsen Yeganeh", null, "musicman", "mm://track/101"),
-                RadarCandidate("mm:track:999", "Fresh Track", "Album A", "Mohsen Yeganeh", null, "musicman", "mm://track/999"),
+                RadarCandidate("dz:track:101", "Old Song", "Single", "Mohsen Yeganeh", null, "deezer", "https://www.deezer.com/track/101"),
+                RadarCandidate("dz:track:999", "Fresh Track", "Album A", "Mohsen Yeganeh", null, "deezer", "https://www.deezer.com/track/999"),
                 RadarCandidate("it_trk:888", "Fresh Track", "Album A", "Mohsen Yeganeh", null, "itunes", "https://itunes.apple.com/1"),
                 RadarCandidate("it_alb:777", "Brand New EP", "Brand New EP", "Mohsen Yeganeh", null, "itunes", "https://itunes.apple.com/2")
             )
         )
 
         val diff = ReleaseRadarService.diffNewCandidates(known, fetched)
-        assertEquals(listOf("mm:track:999", "it_alb:777"), diff.map { it.releaseId })
+        assertEquals(listOf("dz:track:999", "it_alb:777"), diff.map { it.releaseId })
     }
 }

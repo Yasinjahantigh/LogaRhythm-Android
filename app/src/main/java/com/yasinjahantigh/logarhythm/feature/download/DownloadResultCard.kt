@@ -94,23 +94,6 @@ fun DownloadResultCard(
                 Spacer(modifier = Modifier.padding(top = 3.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SourceBadges(result)
-                    if (result.source == com.yasinjahantigh.logarhythm.domain.model.DownloadSource.MUSICMAN &&
-                        result.kind == DownloadResultKind.TRACK &&
-                        !result.hasReadyAudio
-                    ) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                        ) {
-                            Text(
-                                text = stringResource(R.string.download_crawl_badge),
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
                     if (result.kind != DownloadResultKind.ARTIST || (result.artist.isNotBlank() && result.matchedSources.size <= 1)) {
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(

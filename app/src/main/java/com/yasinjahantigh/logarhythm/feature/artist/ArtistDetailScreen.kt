@@ -893,7 +893,7 @@ private fun OnlineArtistTrackRow(
                 val sourceLabel = when (result.source) {
                     com.yasinjahantigh.logarhythm.domain.model.DownloadSource.RADIOJAVAN -> "RadioJavan"
                     com.yasinjahantigh.logarhythm.domain.model.DownloadSource.DEEZER -> "Deezer"
-                    com.yasinjahantigh.logarhythm.domain.model.DownloadSource.MUSICMAN -> "MusicMan"
+                    com.yasinjahantigh.logarhythm.domain.model.DownloadSource.ITUNES -> "iTunes"
                     com.yasinjahantigh.logarhythm.domain.model.DownloadSource.YOUTUBE -> "YouTube"
                     com.yasinjahantigh.logarhythm.domain.model.DownloadSource.SOUNDCLOUD -> "SoundCloud"
                     com.yasinjahantigh.logarhythm.domain.model.DownloadSource.SAAVN -> "JioSaavn"

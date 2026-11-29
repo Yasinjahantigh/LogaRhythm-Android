@@ -2,7 +2,7 @@ package com.yasinjahantigh.logarhythm.data.download
 
 import com.yasinjahantigh.logarhythm.data.analytics.AppLog
 import com.yasinjahantigh.logarhythm.data.download.metadata.DeezerClient
-import com.yasinjahantigh.logarhythm.data.download.musicman.MusicManClient
+import com.yasinjahantigh.logarhythm.data.download.metadata.ItunesClient
 import com.yasinjahantigh.logarhythm.data.download.radiojavan.RadioJavanClient
 import com.yasinjahantigh.logarhythm.data.download.saavn.SaavnClient
 import com.yasinjahantigh.logarhythm.domain.download.ArtistMerger
@@ -25,16 +25,16 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Combines fast native HTTP APIs (MusicMan mm.3rah.ir, Deezer, JioSaavn, Radio Javan)
+ * Combines fast native HTTP APIs (iTunes, Deezer, JioSaavn, Radio Javan)
  * with yt-dlp fallback, streaming progressive results immediately as fast APIs respond.
  */
 @Singleton
 class DownloadSearchService @Inject constructor(
     private val ytDlp: YtDlpSearchService,
-    private val musicMan: MusicManClient,
     private val saavn: SaavnClient,
     private val radioJavan: RadioJavanClient,
     private val deezer: DeezerClient,
+    private val itunes: ItunesClient,
     private val sourceRouter: DownloadSourceRouter
 ) {
 
@@ -53,7 +53,7 @@ class DownloadSearchService @Inject constructor(
         val byBucket = linkedMapOf<String, List<DownloadSearchResult>>()
         val failures = mutableListOf<DownloadErrorKind>()
 
-        // Resolve initial VPN-aware bucket order (MusicMan first when VPN is off; fastest source when VPN is on)
+        // Resolve initial VPN-aware bucket order
         var bucketOrder = sourceRouter.rankedSearchBuckets()
         AppLog.i(
             "DownloadSearch",
@@ -90,20 +90,32 @@ class DownloadSearchService @Inject constructor(
 
         val jobs = mutableListOf<kotlinx.coroutines.Job>()
 
-        if (source == null || source == DownloadSource.MUSICMAN) {
-            jobs += launch(Dispatchers.IO) {
-                val started = System.nanoTime()
-                val outcome = safeRun {
-                    withTimeoutOrNull(FAST_API_TIMEOUT_MS) { musicMan.search(query, category) }
-                        ?: throw DownloadPipelineException(DownloadErrorKind.NETWORK, "MusicMan timed out")
+        if (source == null || source == DownloadSource.ITUNES) {
+            if (category == DownloadSearchCategory.ALL || category == DownloadSearchCategory.TRACK || category == DownloadSearchCategory.ALBUM) {
+                jobs += launch(Dispatchers.IO) {
+                    val started = System.nanoTime()
+                    val outcome = safeRun {
+                        withTimeoutOrNull(FAST_API_TIMEOUT_MS) {
+                            when (category) {
+                                DownloadSearchCategory.TRACK -> itunes.searchDownload(query)
+                                DownloadSearchCategory.ALBUM -> itunes.searchAlbums(query)
+                                DownloadSearchCategory.ALL -> coroutineScope {
+                                    val tracks = async { itunes.searchDownload(query, 15) }
+                                    val albums = async { itunes.searchAlbums(query, 6) }
+                                    albums.await() + tracks.await()
+                                }
+                                DownloadSearchCategory.ARTIST -> emptyList()
+                            }
+                        }.orEmpty()
+                    }
+                    val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+                    sourceRouter.recordLatency(DownloadSource.ITUNES, elapsedMs, outcome.failure == null && outcome.results.isNotEmpty())
+                    mutex.withLock {
+                        byBucket["itunes"] = outcome.results
+                        outcome.failure?.let { failures += it }
+                    }
+                    publish(isFinal = false)
                 }
-                val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-                sourceRouter.recordLatency(DownloadSource.MUSICMAN, elapsedMs, outcome.failure == null)
-                mutex.withLock {
-                    byBucket["musicman"] = outcome.results
-                    outcome.failure?.let { failures += it }
-                }
-                publish(isFinal = false)
             }
         }
 

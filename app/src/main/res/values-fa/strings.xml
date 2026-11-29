@@ -611,18 +611,17 @@
     <string name="download_search_recent">جست‌وجوهای اخیر</string>
     <string name="download_clear_recent">پاک کردن</string>
     <string name="download_search_intro_title">آهنگی برای دانلود پیدا کنید</string>
-    <string name="download_search_intro_desc">نتایج از یوتیوب، ساندکلود و MusicMan می‌آیند. صدای اصلی حفظ می‌شود و کاور و تگ اضافه می‌شود.</string>
+    <string name="download_search_intro_desc">جستجو از iTunes، دیزر، JioSaavn، رادیو جوان، یوتیوب و ساندکلود. برای دانلود آهنگ، VPN را روشن کنید.</string>
     <string name="download_search_no_results">نتیجه‌ای پیدا نشد</string>
     <string name="download_search_no_results_desc">املای دیگری را امتحان کنید یا نام خواننده را اضافه کنید.</string>
     <string name="download_source_all">همهٔ منابع</string>
     <string name="download_source_radiojavan">رادیو جوان (فارسی)</string>
     <string name="download_source_deezer">دیزر (Deezer)</string>
-    <string name="download_source_musicman">MusicMan</string>
+    <string name="download_source_itunes">آیتونز (iTunes)</string>
     <string name="download_source_saavn">جیوساون (کیفیت ۳۲۰)</string>
     <string name="download_source_youtube">یوتیوب</string>
     <string name="download_source_soundcloud">ساندکلود</string>
     <string name="download_source_bandcamp">بندکمپ (Bandcamp)</string>
-    <string name="download_musicman_ready_note">فقط آهنگ‌هایی که MusicMan همین حالا می‌تواند بدهد نمایش داده می‌شوند.</string>
     <string name="download_preparing">آماده‌سازی دانلودر…</string>
     <string name="download_status_queued">در صف</string>
     <string name="download_status_downloading">در حال دانلود… %1$d٪</string>
@@ -647,8 +646,11 @@
     <string name="download_fallback_notice">یوتیوب ناموفق بود؛ نسخهٔ ساندکلود دانلود شد.</string>
     <string name="download_saved_message">«%1$s» در Music/LogaRhythm ذخیره شد</string>
     <string name="download_error_network_title">اتصال برقرار نشد</string>
-    <string name="download_error_network_message">اتصال برقرار نشد. اگر در منطقه‌ای با اینترنت محدود هستید، VPN را روشن کنید و دوباره تلاش کنید.</string>
+    <string name="download_error_network_message">اتصال برقرار نشد. برای دانلود از یوتیوب، دیزر و رادیو جوان لازم است VPN روشن باشد؛ VPN را روشن کنید و دوباره تلاش کنید.</string>
     <string name="download_error_content">این آهنگ دانلود نشد.</string>
+    <string name="download_error_not_found">منبع صوتی مطابقی پیدا نشد. اگر VPN خاموش است آن را روشن کنید (یا سرور VPN را تغییر دهید) و دوباره تلاش کنید.</string>
+    <string name="download_error_bot_check">یوتیوب تایید ورود/ربات خواست. سرور VPN را تغییر دهید یا کوکی یوتیوب را در تنظیمات دانلود وارد کنید.</string>
+    <string name="download_error_update">نیاز به به‌روزرسانی استخراج‌کننده است. از تنظیمات دانلود yt-dlp را آپدیت کنید یا سرور VPN را تغییر دهید.</string>
     <string name="download_error_storage">فضای کافی نیست یا دسترسی نوشتن وجود ندارد.</string>
     <string name="download_error_runtime">دانلودر اجرا نشد. به‌روزرسانی yt-dlp را امتحان کنید.</string>
     <string name="download_settings_title">تنظیمات دانلود</string>
@@ -857,7 +859,6 @@
     <string name="download_collection_load_failed">بارگذاری قطعات ممکن نشد. اتصال اینترنت را بررسی کنید.</string>
     <string name="download_status_crawling">در حال کرال روی سرور موزیک‌من (%1$d٪)</string>
     <string name="download_crawl_badge">کرال سرور</string>
-    <string name="download_error_vpn_or_musicman">دانلود ناموفق بود. VPN را روشن کرده و دوباره تلاش کنید، یا همین آهنگ را در موزیک‌من (بدون نیاز به VPN) جستجو و دانلود کنید.</string>
 
     <!-- Common & accessibility -->
     <string name="close">بستن</string>
@@ -889,8 +890,9 @@
     <string name="radar_notif_download">دانلود</string>
 
     <!-- Downloader Power Suite -->
-    <string name="download_feed_fresh">تازه‌ها</string>
-    <string name="download_feed_popular">محبوب‌ها</string>
+    <string name="download_feed_fresh">پیشنهاد برای شما</string>
+    <string name="download_feed_popular">چارت‌های روز</string>
+    <string name="download_feed_based_on">بر اساس %1$s</string>
     <string name="download_preview_action">پخش پیش‌نمایش</string>
     <string name="download_quality_best">بهترین کیفیت</string>
     <string name="download_retry_all_failed">تلاش مجدد ناموفق‌ها</string>
@@ -1152,7 +1154,7 @@
     <string name="online_track_source_label">منبع</string>
     <string name="download_routing_vpn_probing">VPN روشن است · در حال سنجش سریع‌ترین منبع دانلود…</string>
     <string name="download_routing_vpn_fastest">VPN روشن است · سریع‌ترین منبع فعلی: %1$s</string>
-    <string name="download_routing_no_vpn_musicman">حالت مستقیم (بدون VPN) · اولویت اول با موزیک‌من</string>
+    <string name="download_routing_no_vpn">VPN خاموش است · برای دانلود، VPN را روشن کنید</string>
 
     <!-- Duplicates Cleanup & File Size Matching -->
     <string name="tools_duplicates_summary_fmt">%1$d گروه تکراری · %2$d فایل اضافی (%3$s)</string>

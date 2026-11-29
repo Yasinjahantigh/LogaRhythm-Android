@@ -3,9 +3,6 @@ package com.yasinjahantigh.logarhythm.domain.model
 /** Stored in statusDetail while a network failure waits for WorkManager's automatic retry. */
 const val DOWNLOAD_NETWORK_RETRY_DETAIL = "network_retry"
 
-/** Stored in statusDetail while MusicMan server crawls & prepares an uncached track. */
-const val DOWNLOAD_CRAWLING_DETAIL = "musicman_crawling"
-
 /** Saved successfully, but the container (usually WebM) cannot carry the requested tags. */
 const val DOWNLOAD_SAVED_WITHOUT_TAGS_DETAIL = "saved_without_tags"
 
@@ -16,7 +13,7 @@ const val DOWNLOAD_TAG_WRITE_FAILED_DETAIL = "tag_write_failed"
 enum class DownloadSource(val raw: String) {
     RADIOJAVAN("radiojavan"),
     DEEZER("deezer"),
-    MUSICMAN("musicman"),
+    ITUNES("itunes"),
     YOUTUBE("youtube"),
     SOUNDCLOUD("soundcloud"),
     SAAVN("saavn"),
@@ -25,6 +22,8 @@ enum class DownloadSource(val raw: String) {
     val isYouTube: Boolean get() = this == YOUTUBE
 
     val usesYtDlp: Boolean get() = this == YOUTUBE || this == SOUNDCLOUD || this == BANDCAMP
+
+    val isCatalogOnly: Boolean get() = this == DEEZER || this == ITUNES
 
     companion object {
         fun fromRaw(value: String?): DownloadSource =

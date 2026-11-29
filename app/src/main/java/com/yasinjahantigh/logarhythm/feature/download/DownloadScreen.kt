@@ -89,6 +89,7 @@ fun DownloadScreen(
     val previewState by viewModel.previewState.collectAsStateWithLifecycle()
     val freshResults by viewModel.freshResults.collectAsStateWithLifecycle()
     val popularResults by viewModel.popularResults.collectAsStateWithLifecycle()
+    val topPersonalArtists by viewModel.topPersonalArtists.collectAsStateWithLifecycle()
     val qualityPref by viewModel.downloadQualityPref.collectAsStateWithLifecycle()
     val pendingShareText by viewModel.pendingShareText.collectAsStateWithLifecycle()
     val routingStatus by viewModel.routingStatus.collectAsStateWithLifecycle()
@@ -331,6 +332,7 @@ fun DownloadScreen(
                                 onTogglePreview = viewModel::togglePreview,
                                 freshResults = freshResults,
                                 popularResults = popularResults,
+                                topPersonalArtists = topPersonalArtists,
                                 showOwned = showOwned,
                                 onToggleShowOwned = viewModel::toggleShowOwned,
                                 onRetry = { viewModel.search() }

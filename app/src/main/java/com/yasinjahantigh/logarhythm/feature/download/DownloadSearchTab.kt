@@ -112,6 +112,7 @@ fun DownloadSearchTab(
     onTogglePreview: (DownloadSearchResult) -> Unit = {},
     freshResults: List<DownloadSearchResult> = emptyList(),
     popularResults: List<DownloadSearchResult> = emptyList(),
+    topPersonalArtists: List<String> = emptyList(),
     showOwned: Boolean = false,
     onToggleShowOwned: () -> Unit = {},
     onRetry: () -> Unit,
@@ -187,7 +188,7 @@ fun DownloadSearchTab(
                 routingStatus.isVpnActive ->
                     stringResource(R.string.download_routing_vpn_fastest, fastestLabel)
                 else ->
-                    stringResource(R.string.download_routing_no_vpn_musicman)
+                    stringResource(R.string.download_routing_no_vpn)
             }
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -244,7 +245,7 @@ fun DownloadSearchTab(
             }
         }
 
-        if (preparing && sourceFilter != DownloadSource.MUSICMAN && sourceFilter != DownloadSource.SAAVN && sourceFilter != DownloadSource.RADIOJAVAN && sourceFilter != DownloadSource.DEEZER) {
+        if (preparing && sourceFilter != DownloadSource.SAAVN && sourceFilter != DownloadSource.RADIOJAVAN && sourceFilter != DownloadSource.DEEZER && sourceFilter != DownloadSource.ITUNES) {
             PreparingRow()
         }
 
@@ -263,6 +264,7 @@ fun DownloadSearchTab(
             !state.hasSearched -> PreSearchDiscoveryContent(
                 freshResults = freshResults,
                 popularResults = popularResults,
+                topPersonalArtists = topPersonalArtists,
                 savedCollections = savedCollections,
                 recentSearches = recentSearches,
                 onResultClick = onResultClick,
@@ -349,9 +351,12 @@ private fun CategoryFilterRow(
 private fun DiscoveryFeedsShelf(
     freshResults: List<DownloadSearchResult>,
     popularResults: List<DownloadSearchResult>,
+    topPersonalArtists: List<String>,
     onResultClick: (DownloadSearchResult) -> Unit
 ) {
-    var selectedFeed by remember { mutableIntStateOf(if (freshResults.isNotEmpty()) 0 else 1) }
+    var selectedFeed by remember(freshResults.isNotEmpty(), popularResults.isNotEmpty()) {
+        mutableIntStateOf(if (freshResults.isNotEmpty()) 0 else 1)
+    }
     val activeList = if (selectedFeed == 0 && freshResults.isNotEmpty()) freshResults else popularResults
     if (activeList.isEmpty()) return
 
@@ -377,6 +382,19 @@ private fun DiscoveryFeedsShelf(
                     label = { Text(stringResource(R.string.download_feed_popular)) }
                 )
             }
+        }
+        if (selectedFeed == 0 && freshResults.isNotEmpty() && topPersonalArtists.isNotEmpty()) {
+            Text(
+                text = stringResource(
+                    R.string.download_feed_based_on,
+                    topPersonalArtists.take(3).joinToString(" · ")
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
+            )
         }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -495,9 +513,9 @@ private fun SourceFilterRow(
             modifier = Modifier.testTag("download_source_all")
         )
         for (source in listOf(
-            DownloadSource.RADIOJAVAN,
+            DownloadSource.ITUNES,
             DownloadSource.DEEZER,
-            DownloadSource.MUSICMAN,
+            DownloadSource.RADIOJAVAN,
             DownloadSource.SAAVN,
             DownloadSource.YOUTUBE,
             DownloadSource.SOUNDCLOUD,
@@ -618,7 +636,7 @@ private fun NetworkErrorCard(onRetry: () -> Unit) {
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = stringResource(R.string.download_error_vpn_or_musicman),
+                text = stringResource(R.string.download_error_network_message),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
             )
@@ -660,7 +678,7 @@ private fun ContentErrorCard(onRetry: () -> Unit) {
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = stringResource(R.string.download_error_vpn_or_musicman),
+                text = stringResource(R.string.download_error_content),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -715,6 +733,7 @@ private fun NoResults() {
 private fun PreSearchDiscoveryContent(
     freshResults: List<DownloadSearchResult>,
     popularResults: List<DownloadSearchResult>,
+    topPersonalArtists: List<String>,
     savedCollections: List<DownloadCatalogCache.SavedCollectionSummary>,
     recentSearches: List<String>,
     onResultClick: (DownloadSearchResult) -> Unit,
@@ -736,6 +755,7 @@ private fun PreSearchDiscoveryContent(
                 DiscoveryFeedsShelf(
                     freshResults = freshResults,
                     popularResults = popularResults,
+                    topPersonalArtists = topPersonalArtists,
                     onResultClick = onResultClick
                 )
             }

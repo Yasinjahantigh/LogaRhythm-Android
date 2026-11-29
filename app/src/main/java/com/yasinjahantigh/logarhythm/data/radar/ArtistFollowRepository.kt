@@ -59,7 +59,6 @@ class ArtistFollowRepository @Inject constructor(
         dismissed: Set<String>,
         ownedKeys: Set<String>
     ): Boolean {
-        if (release.source.equals(DownloadSource.MUSICMAN.raw, ignoreCase = true)) return true
         if (release.discoveredAt <= 0L) return true
         if (isDismissed(release, dismissed)) return true
         return ReleaseRadarService.isTrackOwned(release.artistName, release.title, ownedKeys)
@@ -105,7 +104,6 @@ class ArtistFollowRepository @Inject constructor(
 
     suspend fun toggleFollow(
         displayName: String,
-        musicManArtistId: String? = null,
         artworkUrl: String? = null
     ): Boolean {
         val key = ReleaseRadarService.normalizeArtistKey(displayName)
@@ -119,7 +117,6 @@ class ArtistFollowRepository @Inject constructor(
             val entity = FollowedArtistEntity(
                 artistKey = key,
                 displayName = displayName.trim(),
-                musicManArtistId = musicManArtistId,
                 artworkUrl = artworkUrl,
                 knownTrackIdsJson = "[]",
                 latestTrackTitle = null,
@@ -182,11 +179,8 @@ class ArtistFollowRepository @Inject constructor(
         }.getOrDefault(emptySet())
 
         val allExisting = runCatching { dao.observeReleases().first() }.getOrDefault(emptyList())
-        allExisting.filter { it.source.equals(DownloadSource.MUSICMAN.raw, ignoreCase = true) }
-            .forEach { runCatching { dao.deleteRelease(it.releaseId) } }
 
         val existingReleasesByArtist = allExisting
-            .filterNot { it.source.equals(DownloadSource.MUSICMAN.raw, ignoreCase = true) }
             .groupBy { it.artistKey }
 
         for (artist in followed) {
@@ -221,7 +215,6 @@ class ArtistFollowRepository @Inject constructor(
     /** Enqueues a discovered release directly if it has a downloadable source, or searches for it first. */
     suspend fun downloadRelease(release: ArtistReleaseEntity): Boolean {
         val directSource = when (release.source.lowercase()) {
-            DownloadSource.MUSICMAN.raw -> DownloadSource.MUSICMAN
             DownloadSource.DEEZER.raw -> DownloadSource.DEEZER
             DownloadSource.RADIOJAVAN.raw -> DownloadSource.RADIOJAVAN
             DownloadSource.YOUTUBE.raw -> DownloadSource.YOUTUBE
@@ -229,27 +222,7 @@ class ArtistFollowRepository @Inject constructor(
         }
 
         val isAlbum = release.releaseId.contains("_alb:") ||
-            release.releaseId.startsWith("mm:album:") ||
             (release.album.isNotBlank() && release.album.equals(release.title, ignoreCase = true) && release.durationMs == 0L)
-
-        if (directSource == DownloadSource.MUSICMAN && !isAlbum && release.sourceUrl.isNotBlank()) {
-            val id = release.releaseId.substringAfterLast(':')
-            downloadRepository.enqueue(
-                DownloadSearchResult(
-                    id = id,
-                    title = release.title,
-                    artist = release.artistName,
-                    source = DownloadSource.MUSICMAN,
-                    url = release.sourceUrl,
-                    durationMs = release.durationMs,
-                    thumbnailUrl = release.artworkUrl,
-                    kind = DownloadResultKind.TRACK,
-                    album = release.album,
-                    albumArtist = release.artistName
-                )
-            )
-            return true
-        }
 
         val outcome = runCatching {
             downloadSearchService.search("${release.title} ${release.artistName}".trim(), null)

@@ -46,8 +46,8 @@ class NewFeaturesUnitTest {
             title = "Gole Yakh [320]",
             artist = "Kourosh Yaghmaei",
             durationMs = 240_000L,
-            folder = "MusicMan",
-            filePath = "/storage/MusicMan/gole_yakh_320.mp3"
+            folder = "Downloads",
+            filePath = "/storage/Downloads/gole_yakh_320.mp3"
         )
         val t2 = track(
             id = "local:2",

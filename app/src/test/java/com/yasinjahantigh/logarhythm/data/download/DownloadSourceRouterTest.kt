@@ -17,31 +17,28 @@ class DownloadSourceRouterTest {
     }
 
     @Test
-    fun `when VPN is OFF, MusicMan is always prioritized first`() {
+    fun `when VPN is OFF, RadioJavan is prioritized first`() {
         val router = createRouter()
         val ordered = router.sortByMeasuredSpeed(
             candidates = listOf(
                 DownloadSource.SAAVN,
                 DownloadSource.DEEZER,
-                DownloadSource.RADIOJAVAN,
-                DownloadSource.MUSICMAN
+                DownloadSource.RADIOJAVAN
             ),
             vpnActive = false
         )
-        assertEquals(DownloadSource.MUSICMAN, ordered.first())
+        assertEquals(DownloadSource.RADIOJAVAN, ordered.first())
     }
 
     @Test
     fun `when VPN is ON, sources are sorted by fastest measured latency`() {
         val router = createRouter()
-        router.recordLatency(DownloadSource.MUSICMAN, elapsedMs = 1_400L, succeeded = true)
         router.recordLatency(DownloadSource.SAAVN, elapsedMs = 190L, succeeded = true)
         router.recordLatency(DownloadSource.RADIOJAVAN, elapsedMs = 450L, succeeded = true)
         router.recordLatency(DownloadSource.DEEZER, elapsedMs = 310L, succeeded = true)
 
         val ordered = router.sortByMeasuredSpeed(
             candidates = listOf(
-                DownloadSource.MUSICMAN,
                 DownloadSource.RADIOJAVAN,
                 DownloadSource.DEEZER,
                 DownloadSource.SAAVN
@@ -52,8 +49,7 @@ class DownloadSourceRouterTest {
             listOf(
                 DownloadSource.SAAVN,
                 DownloadSource.DEEZER,
-                DownloadSource.RADIOJAVAN,
-                DownloadSource.MUSICMAN
+                DownloadSource.RADIOJAVAN
             ),
             ordered
         )
@@ -64,12 +60,12 @@ class DownloadSourceRouterTest {
         val router = createRouter()
         router.recordLatency(DownloadSource.SAAVN, elapsedMs = 5_000L, succeeded = false)
         router.recordLatency(DownloadSource.RADIOJAVAN, elapsedMs = 320L, succeeded = true)
-        router.recordLatency(DownloadSource.MUSICMAN, elapsedMs = 680L, succeeded = true)
+        router.recordLatency(DownloadSource.DEEZER, elapsedMs = 680L, succeeded = true)
 
         val ordered = router.sortByMeasuredSpeed(
             candidates = listOf(
                 DownloadSource.SAAVN,
-                DownloadSource.MUSICMAN,
+                DownloadSource.DEEZER,
                 DownloadSource.RADIOJAVAN
             ),
             vpnActive = true

@@ -196,7 +196,7 @@ fun TrackShelf(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = modifier.testTag("${tagPrefix}_row")
     ) {
-        itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
+        itemsIndexed(tracks, key = { index, track -> "${track.id}_$index" }) { index, track ->
             RecentlyPlayedCard(
                 track = track,
                 onClick = { onPlay(tracks, index) },

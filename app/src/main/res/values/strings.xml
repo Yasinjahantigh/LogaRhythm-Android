@@ -610,18 +610,17 @@
     <string name="download_search_recent">Recent searches</string>
     <string name="download_clear_recent">Clear</string>
     <string name="download_search_intro_title">Find a song to download</string>
-    <string name="download_search_intro_desc">Results come from YouTube, SoundCloud, and MusicMan. Songs keep the source audio and get cover art and tags.</string>
+    <string name="download_search_intro_desc">Search via iTunes, Deezer, JioSaavn, Radio Javan, YouTube &amp; SoundCloud. Turn on a VPN before downloading.</string>
     <string name="download_search_no_results">No results found</string>
     <string name="download_search_no_results_desc">Try another spelling or add the artist name.</string>
     <string name="download_source_all">All sources</string>
     <string name="download_source_radiojavan">Radio Javan</string>
     <string name="download_source_deezer">Deezer</string>
-    <string name="download_source_musicman">MusicMan</string>
+    <string name="download_source_itunes">iTunes</string>
     <string name="download_source_saavn">JioSaavn (320k)</string>
     <string name="download_source_youtube">YouTube</string>
     <string name="download_source_soundcloud">SoundCloud</string>
     <string name="download_source_bandcamp">Bandcamp</string>
-    <string name="download_musicman_ready_note">Only tracks MusicMan can serve right now are listed.</string>
     <string name="download_preparing">Preparing downloader…</string>
     <string name="download_status_queued">Queued</string>
     <string name="download_status_downloading">Downloading… %1$d%%</string>
@@ -646,8 +645,11 @@
     <string name="download_fallback_notice">YouTube failed; the SoundCloud version was downloaded.</string>
     <string name="download_saved_message">\"%1$s\" saved to Music/LogaRhythm</string>
     <string name="download_error_network_title">Could not connect</string>
-    <string name="download_error_network_message">Could not connect. If you are in a region with restricted internet, turn on your VPN and try again.</string>
+    <string name="download_error_network_message">Connection failed. A VPN is required for downloading from YouTube, Deezer &amp; Radio Javan—turn on your VPN and retry.</string>
     <string name="download_error_content">This song could not be downloaded.</string>
+    <string name="download_error_not_found">No matching audio source was found. Try turning on or switching your VPN server and retry.</string>
+    <string name="download_error_bot_check">YouTube requested sign-in or bot verification. Switch your VPN server or import cookies in Download settings.</string>
+    <string name="download_error_update">Extractor update needed. Update yt-dlp in Download settings or switch VPN server and retry.</string>
     <string name="download_error_storage">Not enough storage or no write access.</string>
     <string name="download_error_runtime">The downloader could not run. Try updating yt-dlp.</string>
     <string name="download_settings_title">Download settings</string>
@@ -854,9 +856,7 @@
     <string name="download_batch_queued">Queued %1$d tracks from %2$s</string>
     <string name="download_batch_already_queued">All tracks from %1$s are already queued</string>
     <string name="download_collection_load_failed">Could not load tracks. Check connection and try again.</string>
-    <string name="download_status_crawling">Crawling on MusicMan server (%1$d%%)</string>
     <string name="download_crawl_badge">Server Crawl</string>
-    <string name="download_error_vpn_or_musicman">Download failed. Turn on a VPN and retry, or search &amp; download with MusicMan (no VPN needed).</string>
 
     <!-- Common & accessibility -->
     <string name="close">Close</string>
@@ -888,8 +888,9 @@
     <string name="radar_notif_download">Download</string>
 
     <!-- Downloader Power Suite -->
-    <string name="download_feed_fresh">Fresh Drops</string>
-    <string name="download_feed_popular">Popular</string>
+    <string name="download_feed_fresh">For You</string>
+    <string name="download_feed_popular">Top Charts</string>
+    <string name="download_feed_based_on">Based on %1$s</string>
     <string name="download_preview_action">Preview track</string>
     <string name="download_quality_best">Best</string>
     <string name="download_retry_all_failed">Retry failed</string>
@@ -1151,7 +1152,7 @@
     <string name="online_track_source_label">Source</string>
     <string name="download_routing_vpn_probing">VPN detected · Checking fastest download source…</string>
     <string name="download_routing_vpn_fastest">VPN active · Fastest source: %1$s</string>
-    <string name="download_routing_no_vpn_musicman">Direct mode (no VPN) · MusicMan prioritized</string>
+    <string name="download_routing_no_vpn">No VPN detected · Turn on a VPN to download</string>
 
     <!-- Duplicates Cleanup & File Size Matching -->
     <string name="tools_duplicates_summary_fmt">%1$d duplicate groups · %2$d extra files (%3$s)</string>

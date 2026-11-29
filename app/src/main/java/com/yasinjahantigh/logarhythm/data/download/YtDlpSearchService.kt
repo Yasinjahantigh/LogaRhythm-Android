@@ -65,7 +65,12 @@ class YtDlpSearchService @Inject constructor(
     }
 
     suspend fun searchSoundCloud(query: String): List<DownloadSearchResult> =
-        searchSource(DownloadSource.SOUNDCLOUD, "scsearch5:$query").results
+        searchSoundCloudOutcome(query).results
+
+    suspend fun searchSoundCloudOutcome(query: String): Outcome {
+        val outcome = searchSource(DownloadSource.SOUNDCLOUD, "scsearch5:$query")
+        return Outcome(results = outcome.results, failure = outcome.failure)
+    }
 
     private suspend fun searchSource(source: DownloadSource, expression: String): SourceOutcome {
         val processId = "search-${source.raw}-${UUID.randomUUID()}"

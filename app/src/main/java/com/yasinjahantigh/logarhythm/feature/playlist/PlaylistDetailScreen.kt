@@ -439,7 +439,7 @@ fun PlaylistDetailScreen(
                         }
                     }
                 } else {
-                    itemsIndexed(filteredTracks, key = { _, track -> track.id }) { _, track ->
+                    itemsIndexed(filteredTracks, key = { index, track -> "${track.id}_$index" }) { _, track ->
                         val originalIndex = tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
                         TrackListItem(
                             track = track,
@@ -615,7 +615,7 @@ private fun AddTracksToPlaylistSheet(
                         .fillMaxWidth()
                         .height(340.dp)
                 ) {
-                    items(candidateTracks, key = { it.id }) { track ->
+                    itemsIndexed(candidateTracks, key = { index, track -> "${track.id}_$index" }) { _, track ->
                         val isPicked = track.id in pickedIds
                         TrackListItem(
                             track = track,

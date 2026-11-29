@@ -8,7 +8,7 @@ import com.yasinjahantigh.logarhythm.data.download.DownloadSearchService
 import com.yasinjahantigh.logarhythm.data.download.StreamPreviewPlayer
 import com.yasinjahantigh.logarhythm.data.download.StreamPreviewState
 import com.yasinjahantigh.logarhythm.data.download.metadata.DeezerClient
-import com.yasinjahantigh.logarhythm.data.download.musicman.MusicManClient
+import com.yasinjahantigh.logarhythm.data.download.metadata.ItunesClient
 import com.yasinjahantigh.logarhythm.data.radar.ArtistFollowRepository
 import com.yasinjahantigh.logarhythm.data.radar.ReleaseRadarService
 import com.yasinjahantigh.logarhythm.data.repository.ArtistPhotoCandidate
@@ -50,8 +50,8 @@ class ArtistDetailViewModel @Inject constructor(
     private val artistFollowRepository: ArtistFollowRepository,
     private val artistPhotoRepository: ArtistPhotoRepository,
     private val downloadSearchService: DownloadSearchService,
-    private val musicManClient: MusicManClient,
     private val deezerClient: DeezerClient,
+    private val itunesClient: ItunesClient,
     private val downloadRepository: DownloadRepository,
     private val streamPreviewPlayer: StreamPreviewPlayer,
     private val sourceRouter: com.yasinjahantigh.logarhythm.data.download.DownloadSourceRouter
@@ -223,7 +223,6 @@ class ArtistDetailViewModel @Inject constructor(
                         if (existing == null) {
                             tracksByKey[key] = tr
                         } else if (sourceRouter.isPreferredOver(tr.source, existing.source)) {
-                            // VPN OFF -> prefer MusicMan; VPN ON -> prefer fastest measured source
                             tracksByKey[key] = tr
                         }
                     }
@@ -244,32 +243,7 @@ class ArtistDetailViewModel @Inject constructor(
 
             try {
                 coroutineScope {
-                    // 1. Resolve MusicMan artist ID & fetch full paginated discography (all pages!)
-                    val musicManJob = launch(Dispatchers.IO) {
-                        val candidates = withTimeoutOrNull(10_000L) {
-                            runCatching {
-                                musicManClient.search(artistName, DownloadSearchCategory.ARTIST, limit = 10)
-                            }.getOrDefault(emptyList())
-                        }.orEmpty()
-                        val bestArtist = candidates.firstOrNull {
-                            ReleaseRadarService.isArtistMatch(it.title, artistName)
-                        } ?: candidates.firstOrNull()
-                        val artistId = bestArtist?.artistId ?: bestArtist?.id
-                        if (!artistId.isNullOrBlank()) {
-                            runCatching {
-                                musicManClient.fetchFullArtistCatalog(
-                                    artistId = artistId,
-                                    pageSize = 50,
-                                    maxPages = 20,
-                                    onProgress = { partial ->
-                                        mergeAndPublish(partial.tracks, partial.albums, preferExisting = false)
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    // 2. Resolve Deezer artist ID & fetch full paginated albums + expanded album tracks
+                    // 1. Resolve Deezer artist ID & fetch full paginated albums + expanded album tracks
                     val deezerJob = launch(Dispatchers.IO) {
                         val candidates = withTimeoutOrNull(10_000L) {
                             runCatching { deezerClient.searchArtists(artistName, limit = 10) }
@@ -314,7 +288,6 @@ class ArtistDetailViewModel @Inject constructor(
                         }
                     }
 
-                    musicManJob.join()
                     deezerJob.join()
                     searchJob.join()
                 }
@@ -342,18 +315,15 @@ class ArtistDetailViewModel @Inject constructor(
                 loading = true
             )
             try {
-                val detail = when (album.source) {
-                    DownloadSource.MUSICMAN -> musicManClient.lookupAlbum(album.collectionId ?: album.id)
-                    DownloadSource.DEEZER -> {
-                        val (header, tracks) = deezerClient.lookupAlbumTracks(album.collectionId ?: album.id)
-                        MusicManClient.CollectionDetail(header ?: album, emptyList(), tracks)
-                    }
-                    else -> MusicManClient.CollectionDetail(album, emptyList(), emptyList())
+                val (resolvedHeader, tracks) = when (album.source) {
+                    DownloadSource.DEEZER -> deezerClient.lookupAlbumTracks(album.collectionId ?: album.id)
+                    DownloadSource.ITUNES -> itunesClient.lookupAlbumTracks(album.collectionId ?: album.id)
+                    else -> null to emptyList()
                 }
                 _openedOnlineAlbum.value = DownloadCollectionUiState(
-                    header = detail.header ?: album,
-                    albums = detail.albums,
-                    tracks = detail.tracks,
+                    header = resolvedHeader ?: album,
+                    albums = emptyList(),
+                    tracks = tracks,
                     loading = false
                 )
             } catch (cancelled: CancellationException) {

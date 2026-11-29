@@ -9,7 +9,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import com.yasinjahantigh.logarhythm.data.download.musicman.MusicManClient
 import com.yasinjahantigh.logarhythm.domain.model.DownloadResultKind
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
@@ -46,7 +45,6 @@ data class StreamPreviewState(
 @Singleton
 class StreamPreviewPlayer @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val musicManClient: MusicManClient,
     private val playerController: PlayerController,
     baseClient: OkHttpClient
 ) {
@@ -115,17 +113,8 @@ class StreamPreviewPlayer @Inject constructor(
     }
 
     private suspend fun resolvePreviewUrl(result: DownloadSearchResult): String? {
-        when (result.source) {
-            DownloadSource.MUSICMAN -> {
-                val audio = runCatching {
-                    musicManClient.resolveAudioCandidates(result.id).firstOrNull()
-                }.getOrNull()
-                if (audio != null) return musicManClient.playableUrl(audio)
-            }
-            DownloadSource.DEEZER -> {
-                fetchDeezerPreview(result.id)?.let { return it }
-            }
-            else -> Unit
+        if (result.source == DownloadSource.DEEZER) {
+            fetchDeezerPreview(result.id)?.let { return it }
         }
         return fetchItunesPreview(result.title, result.artist)
     }

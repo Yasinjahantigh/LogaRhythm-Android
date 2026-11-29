@@ -1,6 +1,5 @@
 package com.yasinjahantigh.logarhythm.data.download.metadata
 
-import com.yasinjahantigh.logarhythm.data.download.musicman.MusicManClient
 import com.yasinjahantigh.logarhythm.data.download.radiojavan.RadioJavanClient
 import com.yasinjahantigh.logarhythm.domain.download.DownloadMetadataMerge
 import com.yasinjahantigh.logarhythm.domain.download.DownloadTitleParser
@@ -26,8 +25,7 @@ class MetadataResolver @Inject constructor(
     private val deezer: DeezerClient,
     private val itunes: ItunesClient,
     private val musicBrainz: MusicBrainzClient,
-    private val radioJavan: RadioJavanClient,
-    private val musicMan: MusicManClient
+    private val radioJavan: RadioJavanClient
 ) {
 
     data class Resolved(
@@ -62,17 +60,13 @@ class MetadataResolver @Inject constructor(
         val rjDeferred = if (isPersian) {
             async { resolveFromRadioJavan(lookupTitle, cleanArtistQuery, durationMs) }
         } else null
-        val musicManDeferred = async {
-            resolveFromMusicMan(lookupTitle, cleanArtistQuery, durationMs)
-        }
 
         val deezerResult = deezerDeferred.await()
         val itunesResult = itunesDeferred.await()
         var rjResult = rjDeferred?.await()
-        val mmResult = musicManDeferred.await()
 
-        var album = DownloadMetadataMerge.pick(deezerResult?.album, itunesResult?.album, mmResult?.album)
-        var artwork = deezerResult?.artworkUrl ?: itunesResult?.artworkUrl ?: mmResult?.thumbnailUrl
+        var album = DownloadMetadataMerge.pick(deezerResult?.album, itunesResult?.album)
+        var artwork = deezerResult?.artworkUrl ?: itunesResult?.artworkUrl
         var genre = itunesResult?.genre?.let { MetadataNormalizer.canonicalizeGenre(it, "").takeIf(String::isNotEmpty) }
 
         if (album == null || artwork == null || genre == null) {
@@ -100,15 +94,15 @@ class MetadataResolver @Inject constructor(
         }
 
         Resolved(
-            title = DownloadMetadataMerge.pick(deezerResult?.title, itunesResult?.title, mmResult?.title, rjResult?.title, title),
+            title = DownloadMetadataMerge.pick(deezerResult?.title, itunesResult?.title, rjResult?.title, title),
             artist = if (replaceArtist) {
-                DownloadMetadataMerge.pick(deezerResult?.artist, itunesResult?.artist, mmResult?.artist, rjResult?.artist, artist)
+                DownloadMetadataMerge.pick(deezerResult?.artist, itunesResult?.artist, rjResult?.artist, artist)
             } else {
                 DownloadMetadataMerge.preferSourceArtist(
                     artist,
                     deezerResult?.artist,
                     itunesResult?.artist,
-                    mmResult?.artist ?: rjResult?.artist
+                    rjResult?.artist
                 )
             },
             album = DownloadMetadataMerge.pick(album),
@@ -119,33 +113,6 @@ class MetadataResolver @Inject constructor(
             discNumber = itunesResult?.discNumber,
             composer = itunesResult?.composer
         )
-    }
-
-    private suspend fun resolveFromMusicMan(
-        title: String,
-        artist: String,
-        durationMs: Long
-    ): DownloadSearchResult? {
-        val query = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" ").trim()
-        if (query.length < 2) return null
-        val results = bestEffort(MUSICMAN_TIMEOUT_MS) {
-            musicMan.search(query, DownloadSearchCategory.TRACK, limit = 8)
-        }.orEmpty().filter { it.kind == DownloadResultKind.TRACK }
-        return results
-            .asSequence()
-            .filter { candidate ->
-                if (durationMs > 0L && candidate.durationMs > 0L && abs(candidate.durationMs - durationMs) > 25_000L) {
-                    return@filter false
-                }
-                val titleSim = DownloadMetadataMerge.similarity(candidate.title, title)
-                val artistSim = if (artist.isBlank()) 1.0 else DownloadMetadataMerge.similarity(candidate.artist, artist)
-                titleSim >= 0.70 && artistSim >= 0.65
-            }
-            .maxByOrNull { candidate ->
-                val titleSim = DownloadMetadataMerge.similarity(candidate.title, title)
-                val artistSim = if (artist.isBlank()) 0.8 else DownloadMetadataMerge.similarity(candidate.artist, artist)
-                titleSim * 0.6 + artistSim * 0.4
-            }
     }
 
     private suspend fun resolveFromRadioJavan(
@@ -188,6 +155,5 @@ class MetadataResolver @Inject constructor(
         const val ITUNES_TIMEOUT_MS = 6_000L
         const val MUSICBRAINZ_TIMEOUT_MS = 8_000L
         const val RADIOJAVAN_TIMEOUT_MS = 6_000L
-        const val MUSICMAN_TIMEOUT_MS = 6_000L
     }
 }

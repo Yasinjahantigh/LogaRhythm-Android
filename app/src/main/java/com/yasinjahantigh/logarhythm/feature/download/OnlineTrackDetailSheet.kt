@@ -154,20 +154,6 @@ fun OnlineTrackDetailSheet(
                     )
                 }
 
-                if (result.source == DownloadSource.MUSICMAN && !result.hasReadyAudio) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                    ) {
-                        Text(
-                            text = stringResource(R.string.download_crawl_badge),
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-
                 if (isSaved) {
                     Surface(
                         shape = CircleShape,

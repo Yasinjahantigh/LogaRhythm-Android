@@ -28,19 +28,19 @@ Back to [README](../README.md) · [فارسی](FEATURES.fa.md)
 - **Home**: 2-column Quick Picks grid, time-of-day Right Now card, jump-back shelves (Recent, New, On Repeat), daily mixes, mood chips, and Release Radar.
 - **In-player context**: Peek at **Up Next**, open **About Artist & Audio Specs**, or delete the playing track directly from the player menu.
 - **Playlists & Library**: Inline search inside any playlist, favorite/pinned playlists with a heart badge, swipe right on any track to play next, multi-select actions, per-tab sort and filter memory, folder blacklist or whitelist, minimum track duration filter, and Private Session.
-- **Release Radar & Artist Online tab**: Follow artists to track genuinely recent releases (verified release dates via iTunes + Deezer), dismiss unwanted items, automatically hide tracks you already own, and browse an artist's merged online catalog across Deezer, Radio Javan, MusicMan, and Saavn.
+- **Release Radar & Artist Online tab**: Follow artists to track genuinely recent releases (verified release dates via iTunes + Deezer), dismiss unwanted items, automatically hide tracks you already own, and browse an artist's merged online catalog across Deezer, Radio Javan, and Saavn.
 - **Cover Detail Sheets**: Tap any result cover in Downloads or Release Radar for full release details, audio preview, sharing, or download.
 
 ## Downloads
 
-- Search and download single tracks, albums, or playlists from **MusicMan**, **Radio Javan**, **Deezer**, **Saavn**, **YouTube**, **SoundCloud**, and **Bandcamp**.
+- Search and download single tracks, albums, or playlists from **Radio Javan**, **Deezer**, **Saavn**, **YouTube**, **SoundCloud**, and **Bandcamp**.
 - Automatic source routing based on live VPN status and measured latency, with VPN hints where sources may be region-restricted.
 - Saves files into `Music/LogaRhythm` (or a folder you choose) with automatic tags and artwork, detects existing tracks to skip duplicates, and supports AES-256-GCM encrypted `cookies.txt` for restricted YouTube videos.
 
 ## Tag Editor, Batch Fixer & Audio Trimmer
 
 - Safe tag editor (title, artist, album, album artist, genre, year, track/disc, composer, cover crop or online cover search) for MP3, FLAC, M4A, and OGG. Writes to a temporary file and verifies checksums before replacing the original.
-- **Library Tools**: Bulk Tag & Cover Fixer (cleans site/bitrate clutter from filenames and searches Deezer, iTunes, MusicBrainz, Radio Javan, and MusicMan step-by-step), Missing Tags list, Duplicate Finder (matching by cleaned metadata or duration + file size), and Hidden Songs manager.
+- **Library Tools**: Bulk Tag & Cover Fixer (cleans site/bitrate clutter from filenames and searches Deezer, iTunes, MusicBrainz, and Radio Javan step-by-step), Missing Tags list, Duplicate Finder (matching by cleaned metadata or duration + file size), and Hidden Songs manager.
 - **Audio Trimmer & Ringtone Maker**: Cut any segment of a track and save it or set it directly as your ringtone.
 
 ## Listening Stats & Smart Mixes

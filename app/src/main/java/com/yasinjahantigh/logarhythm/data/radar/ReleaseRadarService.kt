@@ -2,7 +2,6 @@ package com.yasinjahantigh.logarhythm.data.radar
 
 import com.yasinjahantigh.logarhythm.BuildConfig
 import com.yasinjahantigh.logarhythm.data.download.metadata.DeezerClient
-import com.yasinjahantigh.logarhythm.data.download.musicman.MusicManClient
 import com.yasinjahantigh.logarhythm.data.room.ArtistReleaseEntity
 import com.yasinjahantigh.logarhythm.data.room.FollowedArtistEntity
 import com.yasinjahantigh.logarhythm.domain.download.DownloadMetadataMerge
@@ -50,7 +49,6 @@ data class ArtistCheckResult(
  */
 @Singleton
 class ReleaseRadarService @Inject constructor(
-    @Suppress("unused") private val musicManClient: MusicManClient,
     private val deezerClient: DeezerClient,
     baseClient: OkHttpClient
 ) {

@@ -22,7 +22,7 @@ class DownloadSafetyVerifierTest {
         title: String,
         artist: String,
         durationMs: Long = 210_000L,
-        source: DownloadSource = DownloadSource.MUSICMAN,
+        source: DownloadSource = DownloadSource.SAAVN,
         hasReadyAudio: Boolean = false
     ) = DownloadSearchResult(
         id = id,
@@ -77,7 +77,7 @@ class DownloadSafetyVerifierTest {
             expectedTitle = "Khodafez",
             expectedArtist = "Mehrad Hidden",
             expectedDurationMs = 210_000L,
-            candidateSource = DownloadSource.MUSICMAN,
+            candidateSource = DownloadSource.SAAVN,
             candidateTrackId = "999888",
             candidateTitle = "Khodaye Binahayat",
             candidateArtist = "Farhad Mehrad",
@@ -112,7 +112,7 @@ class DownloadSafetyVerifierTest {
             expectedArtist = "Mehrad Hidden",
             expectedDurationMs = 210_000L,
             candidates = candidates,
-            candidateSource = DownloadSource.MUSICMAN,
+            candidateSource = DownloadSource.SAAVN,
             trackIdExtractor = { it.id },
             titleExtractor = { it.title },
             artistExtractor = { it.artist },
@@ -141,7 +141,7 @@ class DownloadSafetyVerifierTest {
             expectedArtist = "Mehrad Hidden",
             expectedDurationMs = 210_000L,
             candidates = candidates,
-            candidateSource = DownloadSource.MUSICMAN,
+            candidateSource = DownloadSource.SAAVN,
             trackIdExtractor = { it.id },
             titleExtractor = { it.title },
             artistExtractor = { it.artist },
@@ -160,7 +160,7 @@ class DownloadSafetyVerifierTest {
             expectedTitle = "Khodafez",
             expectedArtist = "Mehrad Hidden",
             expectedDurationMs = 210_000L,
-            candidateSource = DownloadSource.MUSICMAN,
+            candidateSource = DownloadSource.SAAVN,
             candidateTrackId = "222333",
             candidateTitle = "Khodafez",
             candidateArtist = "Kourosh Yaghmaei",
@@ -177,7 +177,7 @@ class DownloadSafetyVerifierTest {
             expectedTitle = "Khodafez",
             expectedArtist = "Mehrad Hidden",
             expectedDurationMs = 210_000L, // 3m 30s
-            candidateSource = DownloadSource.MUSICMAN,
+            candidateSource = DownloadSource.SAAVN,
             candidateTrackId = "222333",
             candidateTitle = "Khodafez",
             candidateArtist = "Mehrad Hidden",
@@ -194,7 +194,7 @@ class DownloadSafetyVerifierTest {
             expectedTitle = "Khodafez",
             expectedArtist = "Mehrad Hidden",
             expectedDurationMs = 210_000L,
-            candidateSource = DownloadSource.MUSICMAN,
+            candidateSource = DownloadSource.SAAVN,
             candidateTrackId = "222333",
             candidateTitle = "Khodafez (feat. Sohrab MJ) [320]",
             candidateArtist = "Mehrad Hidden & Sohrab MJ",
@@ -206,12 +206,12 @@ class DownloadSafetyVerifierTest {
     @Test
     fun isSafeMatch_acceptsExactTrackIdOnSameSource() {
         val safe = DownloadSafetyVerifier.isSafeMatch(
-            expectedSource = DownloadSource.MUSICMAN,
+            expectedSource = DownloadSource.SAAVN,
             expectedTrackId = "it_554433",
             expectedTitle = "Song A",
             expectedArtist = "Artist B",
             expectedDurationMs = 200_000L,
-            candidateSource = DownloadSource.MUSICMAN,
+            candidateSource = DownloadSource.SAAVN,
             candidateTrackId = "554433",
             candidateTitle = "Different Formatted Title",
             candidateArtist = "Artist B",
@@ -227,7 +227,7 @@ class DownloadSafetyVerifierTest {
         val exception = assertThrows(DownloadPipelineException::class.java) {
             DownloadSafetyVerifier.verifyBeforeSaving(
                 item = requestedItem,
-                candidateSource = DownloadSource.MUSICMAN,
+                candidateSource = DownloadSource.SAAVN,
                 candidateTrackId = "999888",
                 candidateTitle = "Khodaye Binahayat",
                 candidateArtist = "Farhad Mehrad",
@@ -245,7 +245,7 @@ class DownloadSafetyVerifierTest {
         // Should not throw
         DownloadSafetyVerifier.verifyBeforeSaving(
             item = requestedItem,
-            candidateSource = DownloadSource.MUSICMAN,
+            candidateSource = DownloadSource.SAAVN,
             candidateTrackId = "554433",
             candidateTitle = "Khodafez",
             candidateArtist = "Mehrad Hidden",
@@ -256,7 +256,7 @@ class DownloadSafetyVerifierTest {
     @Test
     fun isSafeMatch_acceptsYoutubeOrSoundcloudLabelUploaderWhenArtistIsInTitle() {
         val safe = DownloadSafetyVerifier.isSafeMatch(
-            expectedSource = DownloadSource.MUSICMAN,
+            expectedSource = DownloadSource.SAAVN,
             expectedTrackId = "12345",
             expectedTitle = "Khodafez",
             expectedArtist = "Mehrad Hidden",
@@ -270,7 +270,7 @@ class DownloadSafetyVerifierTest {
         assertTrue("YouTube/SoundCloud label channel upload with matching artist & title must be accepted", safe)
 
         val wrongArtistCover = DownloadSafetyVerifier.isSafeMatch(
-            expectedSource = DownloadSource.MUSICMAN,
+            expectedSource = DownloadSource.SAAVN,
             expectedTrackId = "12345",
             expectedTitle = "Khodafez",
             expectedArtist = "Mehrad Hidden",

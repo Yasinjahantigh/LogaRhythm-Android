@@ -162,7 +162,7 @@ fun SmartMixDetailScreen(
                         }
                     }
                 } else {
-                    itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
+                    itemsIndexed(tracks, key = { index, track -> "${track.id}_$index" }) { index, track ->
                         TrackListItem(
                             track = track,
                             onClick = { viewModel.playTrackAt(index) },

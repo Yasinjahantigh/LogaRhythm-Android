@@ -10,8 +10,6 @@ import com.yasinjahantigh.logarhythm.core.library.LibrarySync
 import com.yasinjahantigh.logarhythm.data.analytics.AppLog
 import com.yasinjahantigh.logarhythm.data.download.metadata.DeezerClient
 import com.yasinjahantigh.logarhythm.data.download.metadata.MetadataResolver
-import com.yasinjahantigh.logarhythm.data.download.musicman.MusicManClient
-import com.yasinjahantigh.logarhythm.data.download.musicman.MusicManDownloader
 import com.yasinjahantigh.logarhythm.data.download.saavn.SaavnClient
 import com.yasinjahantigh.logarhythm.data.room.DownloadDao
 import com.yasinjahantigh.logarhythm.data.sources.LrclibLyricsSource
@@ -29,7 +27,6 @@ import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchCategory
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
 import com.yasinjahantigh.logarhythm.domain.model.DownloadStatus
-import com.yasinjahantigh.logarhythm.domain.model.DOWNLOAD_CRAWLING_DETAIL
 import com.yasinjahantigh.logarhythm.domain.model.DOWNLOAD_NETWORK_RETRY_DETAIL
 import com.yasinjahantigh.logarhythm.domain.model.DOWNLOAD_SAVED_WITHOUT_TAGS_DETAIL
 import com.yasinjahantigh.logarhythm.domain.model.DOWNLOAD_TAG_WRITE_FAILED_DETAIL
@@ -60,8 +57,6 @@ class DownloadWorker @AssistedInject constructor(
     private val runtime: YtDlpRuntime,
     private val searchService: YtDlpSearchService,
     private val downloader: YtDlpDownloader,
-    private val musicManClient: MusicManClient,
-    private val musicManDownloader: MusicManDownloader,
     private val saavnClient: SaavnClient,
     private val saavnDownloader: com.yasinjahantigh.logarhythm.data.download.saavn.SaavnDownloader,
     private val radioJavanClient: com.yasinjahantigh.logarhythm.data.download.radiojavan.RadioJavanClient,
@@ -102,7 +97,6 @@ class DownloadWorker @AssistedInject constructor(
             executePipeline(item)
         } catch (cancelled: CancellationException) {
             downloader.cancel(id)
-            musicManDownloader.cancel(id)
             saavnDownloader.cancel(id)
             radioJavanDownloader.cancel(id)
             markCancelled(id)
@@ -111,7 +105,9 @@ class DownloadWorker @AssistedInject constructor(
             markCancelled(id)
             Result.success()
         } catch (error: Throwable) {
-            fail(item, DownloadErrorKind.UNKNOWN, error.message)
+            val kind = (error as? DownloadPipelineException)?.kind
+                ?: DownloadErrorClassifier.classify(error.message, error)
+            fail(item, kind, error.message)
         }
     }
 
@@ -173,7 +169,6 @@ class DownloadWorker @AssistedInject constructor(
                 metadataJob.cancel()
                 stopProgressNow(progressChannel, progressJob)
                 downloader.cancel(id)
-                musicManDownloader.cancel(id)
                 saavnDownloader.cancel(id)
                 radioJavanDownloader.cancel(id)
                 throw cancelled
@@ -229,7 +224,7 @@ class DownloadWorker @AssistedInject constructor(
         } catch (pipeline: DownloadPipelineException) {
             fail(item, pipeline.kind, pipeline.message)
         } catch (error: Exception) {
-            fail(item, DownloadErrorKind.UNKNOWN, error.message)
+            fail(item, DownloadErrorClassifier.classify(error.message, error), error.message)
         }
     }
 
@@ -284,9 +279,9 @@ class DownloadWorker @AssistedInject constructor(
                 )?.let { return it }
                 throw e
             }
-        } else if (item.source == DownloadSource.DEEZER) {
+        } else if (item.source == DownloadSource.DEEZER || item.source == DownloadSource.ITUNES) {
             // Strict ID lookup on Deezer if metadata needs confirmation
-            val canonical = if (item.videoId.isNotBlank()) {
+            val canonical = if (item.source == DownloadSource.DEEZER && item.videoId.isNotBlank()) {
                 runCatching { deezerClient.lookupTrack(item.videoId) }.getOrNull()
             } else null
 
@@ -302,6 +297,7 @@ class DownloadWorker @AssistedInject constructor(
             val enrichedItem = item.copy(durationMs = targetDurationMs)
             val query = "$targetTitle $targetArtist".trim()
             val orderedSources = sourceRouter.rankedAudioDownloadSources()
+            val rankedFailure = AtomicFailureRef()
             tryDownloadFromRankedSources(
                 sources = orderedSources,
                 query = query,
@@ -311,11 +307,13 @@ class DownloadWorker @AssistedInject constructor(
                 artwork = targetArtwork,
                 dir = dir,
                 channel = channel,
-                markFallback = false
+                markFallback = false,
+                failureOut = rankedFailure
             )?.let { return it }
 
+            val fallbackFailure = AtomicFailureRef()
             tryFallbackDirectAndYtDlp(
-                expectedSource = DownloadSource.DEEZER,
+                expectedSource = item.source,
                 expectedTrackId = item.videoId,
                 title = targetTitle,
                 artist = targetArtist,
@@ -324,78 +322,24 @@ class DownloadWorker @AssistedInject constructor(
                 item = enrichedItem,
                 dir = dir,
                 channel = channel,
-                rankedExclusions = orderedSources.toSet()
+                rankedExclusions = orderedSources.toSet(),
+                failureOut = fallbackFailure
             )?.let { return it }
+
+            val failure = pickMostActionableFailure(rankedFailure.error, fallbackFailure.error)
+            if (failure != null) throw failure
+
+            if (!sourceRouter.isVpnActive()) {
+                throw DownloadPipelineException(
+                    DownloadErrorKind.NETWORK,
+                    "No VPN active and no direct mirror found for '${item.title}'."
+                )
+            }
 
             throw DownloadPipelineException(
                 DownloadErrorKind.CONTENT,
                 "Could not find a verified audio source for '${item.title}' by '${item.artist}'."
             )
-        } else if (item.source == DownloadSource.MUSICMAN) {
-            val trackId = item.videoId.ifBlank { item.sourceUrl.substringAfterLast('/') }
-            val query = "$title $artist".trim()
-            val vpnActive = sourceRouter.isVpnActive()
-            val rankedSources = sourceRouter.rankedAudioDownloadSources()
-
-            // When VPN is ON and a faster non-MusicMan direct source is available, try the fastest source first
-            // if it matches the track cleanly, then fall back immediately to MusicMan.
-            if (vpnActive && rankedSources.firstOrNull() != DownloadSource.MUSICMAN) {
-                val fasterSources = rankedSources.takeWhile { it != DownloadSource.MUSICMAN }
-                tryDownloadFromRankedSources(
-                    sources = fasterSources,
-                    query = query,
-                    item = item,
-                    title = title,
-                    artist = artist,
-                    artwork = artwork,
-                    dir = dir,
-                    channel = channel,
-                    markFallback = false
-                )?.let { return it }
-            }
-
-            try {
-                val started = System.nanoTime()
-                val file = musicManDownloader.download(
-                    trackId = trackId,
-                    downloadId = item.id,
-                    workspace = dir,
-                    preferredQuality = item.quality
-                ) { progress, eta, line ->
-                    channel.trySend(ProgressEvent(progress, eta, line))
-                }
-                sourceRouter.recordLatency(DownloadSource.MUSICMAN, (System.nanoTime() - started) / 1_000_000L, true)
-                return DownloadOutcome(
-                    file = file,
-                    usedFallback = false,
-                    title = title,
-                    artist = artist,
-                    artworkUrl = artwork,
-                    candidateTrackId = trackId,
-                    candidateSource = DownloadSource.MUSICMAN,
-                    candidateTitle = title,
-                    candidateArtist = artist,
-                    candidateDurationMs = item.durationMs
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                sourceRouter.recordLatency(DownloadSource.MUSICMAN, 5_000L, false)
-                AppLog.w("Download", "MusicMan primary failed id=${item.id}, trying fallbacks: ${e.message}")
-                tryFallbackDirectAndYtDlp(
-                    expectedSource = DownloadSource.MUSICMAN,
-                    expectedTrackId = trackId,
-                    title = title,
-                    artist = artist,
-                    durationMs = item.durationMs,
-                    artwork = artwork,
-                    item = item,
-                    dir = dir,
-                    channel = channel,
-                    rankedExclusions = setOf(DownloadSource.MUSICMAN)
-                )?.let { return it }
-                throw e
-            }
         } else if (item.source == DownloadSource.SAAVN) {
             val songId = item.videoId.ifBlank { "saavn_${item.id}" }
             val started = System.nanoTime()
@@ -464,7 +408,7 @@ class DownloadWorker @AssistedInject constructor(
             return DownloadOutcome(it, false, title, artist, artwork)
         }
 
-        // Fall back across direct sources (MusicMan / RadioJavan / Saavn) and SoundCloud even when
+        // Fall back across direct sources (RadioJavan / Saavn) and SoundCloud even when
         // YouTube/SoundCloud hits network blocks/throttling.
         tryFallbackDirectAndYtDlp(
             expectedSource = item.source,
@@ -532,7 +476,8 @@ class DownloadWorker @AssistedInject constructor(
         channel: Channel<ProgressEvent>,
         rankedExclusions: Set<DownloadSource>,
         allowSoundCloud: Boolean = true,
-        allowYouTube: Boolean = BuildConfig.ENABLE_YOUTUBE_DOWNLOADER
+        allowYouTube: Boolean = BuildConfig.ENABLE_YOUTUBE_DOWNLOADER,
+        failureOut: AtomicFailureRef? = null
     ): DownloadOutcome? {
         val query = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ").trim()
         if (query.isBlank()) return null
@@ -549,13 +494,42 @@ class DownloadWorker @AssistedInject constructor(
                 artwork = artwork,
                 dir = dir,
                 channel = channel,
-                markFallback = true
+                markFallback = true,
+                failureOut = failureOut
             )?.let { return it }
         }
 
         if (allowSoundCloud) {
             runCatching { runtime.ensureReady() }
-            val scMatch = findSoundCloudMatch(title, artist, durationMs)
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    val kind = (err as? DownloadPipelineException)?.kind
+                        ?: DownloadErrorClassifier.classify(err.message, err)
+                    failureOut?.record(DownloadPipelineException(kind, err.message ?: "SoundCloud runtime failed", err))
+                }
+            val scOutcome = try {
+                searchService.searchSoundCloudOutcome(query)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                YtDlpSearchService.Outcome(emptyList(), DownloadErrorClassifier.classify(err.message, err))
+            }
+            if (scOutcome.failure != null && scOutcome.results.isEmpty()) {
+                failureOut?.record(DownloadPipelineException(scOutcome.failure, "SoundCloud search failed (${scOutcome.failure.raw})"))
+            }
+            val scMatch = DownloadSafetyVerifier.findBestMatch(
+                expectedSource = DownloadSource.SOUNDCLOUD,
+                expectedTrackId = null,
+                expectedTitle = title,
+                expectedArtist = artist,
+                expectedDurationMs = durationMs,
+                candidates = scOutcome.results,
+                candidateSource = DownloadSource.SOUNDCLOUD,
+                trackIdExtractor = { it.id },
+                titleExtractor = { it.title },
+                artistExtractor = { it.artist },
+                durationExtractor = { it.durationMs }
+            )
             if (scMatch != null) {
                 AppLog.i("Download", "Fallback SoundCloud match id=${item.id} -> ${scMatch.id} (${scMatch.title})")
                 runCatching {
@@ -576,21 +550,38 @@ class DownloadWorker @AssistedInject constructor(
                 }.onFailure { err ->
                     if (err is CancellationException || err is YoutubeDL.CanceledException) throw err
                     AppLog.w("Download", "SoundCloud fallback failed id=${item.id}: ${err.message}")
+                    val kind = (err as? DownloadPipelineException)?.kind
+                        ?: DownloadErrorClassifier.classify(err.message, err)
+                    failureOut?.record(DownloadPipelineException(kind, err.message ?: "SoundCloud download failed", err))
                 }
             }
         }
 
         if (allowYouTube && BuildConfig.ENABLE_YOUTUBE_DOWNLOADER) {
             runCatching { runtime.ensureReady() }
-            val ytCandidates = runCatching { searchService.search(query, setOf(DownloadSource.YOUTUBE)).results }
-                .getOrDefault(emptyList())
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    val kind = (err as? DownloadPipelineException)?.kind
+                        ?: DownloadErrorClassifier.classify(err.message, err)
+                    failureOut?.record(DownloadPipelineException(kind, err.message ?: "YouTube runtime failed", err))
+                }
+            val ytOutcome = try {
+                searchService.search(query, setOf(DownloadSource.YOUTUBE))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                YtDlpSearchService.Outcome(emptyList(), DownloadErrorClassifier.classify(err.message, err))
+            }
+            if (ytOutcome.failure != null && ytOutcome.results.isEmpty()) {
+                failureOut?.record(DownloadPipelineException(ytOutcome.failure, "YouTube search failed (${ytOutcome.failure.raw})"))
+            }
             val ytMatch = DownloadSafetyVerifier.findBestMatch(
                 expectedSource = expectedSource,
                 expectedTrackId = expectedTrackId,
                 expectedTitle = title,
                 expectedArtist = artist,
                 expectedDurationMs = durationMs,
-                candidates = ytCandidates,
+                candidates = ytOutcome.results,
                 candidateSource = DownloadSource.YOUTUBE,
                 trackIdExtractor = { it.id },
                 titleExtractor = { it.title },
@@ -617,6 +608,9 @@ class DownloadWorker @AssistedInject constructor(
                 }.onFailure { err ->
                     if (err is CancellationException || err is YoutubeDL.CanceledException) throw err
                     AppLog.w("Download", "YouTube fallback failed id=${item.id}: ${err.message}")
+                    val kind = (err as? DownloadPipelineException)?.kind
+                        ?: DownloadErrorClassifier.classify(err.message, err)
+                    failureOut?.record(DownloadPipelineException(kind, err.message ?: "YouTube download failed", err))
                 }
             }
         }
@@ -633,60 +627,12 @@ class DownloadWorker @AssistedInject constructor(
         artwork: String?,
         dir: File,
         channel: Channel<ProgressEvent>,
-        markFallback: Boolean
+        markFallback: Boolean,
+        failureOut: AtomicFailureRef? = null
     ): DownloadOutcome? {
         for (source in sources) {
             val started = System.nanoTime()
             when (source) {
-                DownloadSource.MUSICMAN -> {
-                    val mmCandidates = runCatching {
-                        musicManClient.search(query, DownloadSearchCategory.TRACK, 10)
-                    }.getOrNull().orEmpty()
-
-                    val mmMatch = DownloadSafetyVerifier.findBestMatch(
-                        expectedSource = item.source,
-                        expectedTrackId = item.videoId,
-                        expectedTitle = title,
-                        expectedArtist = artist,
-                        expectedDurationMs = item.durationMs,
-                        candidates = mmCandidates,
-                        candidateSource = DownloadSource.MUSICMAN,
-                        trackIdExtractor = { it.id },
-                        titleExtractor = { it.title },
-                        artistExtractor = { it.artist },
-                        durationExtractor = { it.durationMs },
-                        hasReadyAudioExtractor = { it.hasReadyAudio }
-                    ) ?: continue
-
-                    try {
-                        val file = musicManDownloader.download(
-                            trackId = mmMatch.id,
-                            downloadId = item.id,
-                            workspace = dir,
-                            preferredQuality = item.quality
-                        ) { progress, eta, line ->
-                            channel.trySend(ProgressEvent(progress, eta, line))
-                        }
-                        sourceRouter.recordLatency(DownloadSource.MUSICMAN, (System.nanoTime() - started) / 1_000_000L, true)
-                        return DownloadOutcome(
-                            file = file,
-                            usedFallback = markFallback,
-                            title = title,
-                            artist = artist,
-                            artworkUrl = artwork,
-                            candidateTrackId = mmMatch.id,
-                            candidateSource = DownloadSource.MUSICMAN,
-                            candidateTitle = mmMatch.title,
-                            candidateArtist = mmMatch.artist,
-                            candidateDurationMs = mmMatch.durationMs
-                        )
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (err: Exception) {
-                        sourceRouter.recordLatency(DownloadSource.MUSICMAN, 5_000L, false)
-                        AppLog.w("Download", "Ranked MusicMan failed id=${item.id}: ${err.message}")
-                    }
-                }
                 DownloadSource.SAAVN -> {
                     val saavnCandidates = runCatching {
                         saavnClient.search(query, 5)
@@ -733,6 +679,9 @@ class DownloadWorker @AssistedInject constructor(
                     } catch (err: Exception) {
                         sourceRouter.recordLatency(DownloadSource.SAAVN, 5_000L, false)
                         AppLog.w("Download", "Ranked Saavn failed id=${item.id}: ${err.message}")
+                        val kind = (err as? DownloadPipelineException)?.kind
+                            ?: DownloadErrorClassifier.classify(err.message, err)
+                        failureOut?.record(DownloadPipelineException(kind, err.message ?: "Saavn failed", err))
                     }
                 }
                 DownloadSource.RADIOJAVAN -> {
@@ -781,6 +730,9 @@ class DownloadWorker @AssistedInject constructor(
                     } catch (err: Exception) {
                         sourceRouter.recordLatency(DownloadSource.RADIOJAVAN, 5_000L, false)
                         AppLog.w("Download", "Ranked RadioJavan failed id=${item.id}: ${err.message}")
+                        val kind = (err as? DownloadPipelineException)?.kind
+                            ?: DownloadErrorClassifier.classify(err.message, err)
+                        failureOut?.record(DownloadPipelineException(kind, err.message ?: "RadioJavan failed", err))
                     }
                 }
                 else -> Unit
@@ -972,10 +924,7 @@ class DownloadWorker @AssistedInject constructor(
 
             lastProgress = progress
             lastWriteAt = now
-            val detail = when {
-                event.line.startsWith("[crawl]", ignoreCase = true) -> DOWNLOAD_CRAWLING_DETAIL
-                else -> event.line.takeIf { it.isNotBlank() }?.take(90)
-            }
+            val detail = event.line.takeIf { it.isNotBlank() }?.take(90)
             dao.updateProgress(
                 id = id,
                 status = status.raw,
@@ -1028,20 +977,43 @@ class DownloadWorker @AssistedInject constructor(
         AppLog.e("Download", "Failed id=${item.id} source=${item.source} kind=${kind.raw} msg=${message.orEmpty().take(240)}")
         withContext(NonCancellable) {
             dao.markFailed(item.id, kind.raw, message?.take(500), null, now())
-            notifications.notifyFinished(item.id, item.title, false, friendlyError(kind))
+            notifications.notifyFinished(item.id, item.title, false, friendlyError(kind, message))
             if (kind != DownloadErrorKind.NETWORK) workspace.cleanup(item.id)
         }
         return Result.failure()
     }
 
-    private fun friendlyError(kind: DownloadErrorKind): String = applicationContext.getString(
+    private fun friendlyError(kind: DownloadErrorKind, rawMessage: String?): String = applicationContext.getString(
         when (kind) {
             DownloadErrorKind.NETWORK -> R.string.download_error_network_message
             DownloadErrorKind.STORAGE -> R.string.download_error_storage
-            DownloadErrorKind.RUNTIME, DownloadErrorKind.UPDATE -> R.string.download_error_runtime
+            DownloadErrorKind.RUNTIME -> R.string.download_error_runtime
+            DownloadErrorKind.UPDATE -> if (DownloadErrorClassifier.isBotOrSignInError(rawMessage)) {
+                R.string.download_error_bot_check
+            } else {
+                R.string.download_error_update
+            }
             else -> R.string.download_error_content
         }
     )
+
+    private fun pickMostActionableFailure(
+        first: DownloadPipelineException?,
+        second: DownloadPipelineException?
+    ): DownloadPipelineException? =
+        listOfNotNull(first, second).maxByOrNull { failurePriority(it.kind) }
+
+    private class AtomicFailureRef {
+        var error: DownloadPipelineException? = null
+            private set
+
+        fun record(candidate: DownloadPipelineException) {
+            val current = error
+            if (current == null || failurePriority(candidate.kind) > failurePriority(current.kind)) {
+                error = candidate
+            }
+        }
+    }
 
     companion object {
         const val EXTRA_ID = "download_id"
@@ -1051,6 +1023,15 @@ class DownloadWorker @AssistedInject constructor(
         private const val PROGRESS_WRITE_INTERVAL_MS = 600L
         private const val MIN_FALLBACK_SIMILARITY = 0.45
         private const val FALLBACK_DURATION_TOLERANCE_MS = 20_000L
+
+        private fun failurePriority(kind: DownloadErrorKind): Int = when (kind) {
+            DownloadErrorKind.NETWORK -> 5
+            DownloadErrorKind.UPDATE -> 4
+            DownloadErrorKind.RUNTIME -> 3
+            DownloadErrorKind.STORAGE -> 2
+            DownloadErrorKind.CONTENT -> 1
+            else -> 0
+        }
     }
 }
 

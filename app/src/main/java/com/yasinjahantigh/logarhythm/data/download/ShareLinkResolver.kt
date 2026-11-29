@@ -28,7 +28,7 @@ data class ParsedShareLink(
     val kind: Kind,
     val slugOrId: String
 ) {
-    enum class Kind { SPOTIFY, YOUTUBE, RADIOJAVAN, MUSICMAN, GENERIC_URL }
+    enum class Kind { SPOTIFY, YOUTUBE, RADIOJAVAN, GENERIC_URL }
 }
 
 /**
@@ -89,10 +89,6 @@ class ShareLinkResolver @Inject constructor(
                 val q = parsed.slugOrId.ifBlank { parsed.url }
                 ResolvedShareAction.SearchQuery(query = q, sourceFilter = DownloadSource.RADIOJAVAN)
             }
-            ParsedShareLink.Kind.MUSICMAN -> {
-                val q = parsed.slugOrId.ifBlank { parsed.url }
-                ResolvedShareAction.SearchQuery(query = q, sourceFilter = DownloadSource.MUSICMAN)
-            }
             ParsedShareLink.Kind.GENERIC_URL -> {
                 ResolvedShareAction.SearchQuery(query = parsed.slugOrId.ifBlank { parsed.url })
             }
@@ -146,10 +142,6 @@ class ShareLinkResolver @Inject constructor(
                 host.contains("radiojavan.com") -> {
                     val slug = segments.lastOrNull().orEmpty().replace('-', ' ').trim()
                     ParsedShareLink(url, host, ParsedShareLink.Kind.RADIOJAVAN, slug)
-                }
-                host.contains("mm.3rah.ir") -> {
-                    val slug = segments.lastOrNull().orEmpty()
-                    ParsedShareLink(url, host, ParsedShareLink.Kind.MUSICMAN, slug)
                 }
                 else -> ParsedShareLink(url, host, ParsedShareLink.Kind.GENERIC_URL, "")
             }

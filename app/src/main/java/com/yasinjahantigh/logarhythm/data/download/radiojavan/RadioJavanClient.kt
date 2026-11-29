@@ -39,6 +39,8 @@ class RadioJavanClient @Inject constructor(
     )
 
     private val proxyBase = "https://abraava.ir/?url="
+    @Volatile
+    private var proxyCooldownUntilMs: Long = 0L
 
     suspend fun search(query: String, limit: Int = 25): List<DownloadSearchResult> = withContext(Dispatchers.IO) {
         val term = query.trim()
@@ -184,6 +186,11 @@ class RadioJavanClient @Inject constructor(
                 }
             }
         } catch (err: Exception) {
+            val now = System.currentTimeMillis()
+            if (now < proxyCooldownUntilMs) {
+                AppLog.w("RadioJavan", "Direct failed (${err.message}), skipping proxy (cooldown) ${url.encodedPath}")
+                return null
+            }
             AppLog.w("RadioJavan", "Direct failed (${err.message}), trying proxy ${url.encodedPath}")
             // Try via proxy if direct fails
             try {
@@ -198,6 +205,7 @@ class RadioJavanClient @Inject constructor(
                     }
                 }
             } catch (proxyErr: Exception) {
+                proxyCooldownUntilMs = System.currentTimeMillis() + 5 * 60_000L
                 AppLog.w("RadioJavan", "Proxy failed ${url.encodedPath}: ${proxyErr.message}")
                 null
             }

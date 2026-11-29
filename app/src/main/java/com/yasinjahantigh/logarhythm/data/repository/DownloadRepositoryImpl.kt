@@ -12,7 +12,6 @@ import com.yasinjahantigh.logarhythm.data.analytics.AppLog
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.data.download.DownloadWorker
 import com.yasinjahantigh.logarhythm.data.download.DownloadWorkspace
-import com.yasinjahantigh.logarhythm.data.download.musicman.MusicManDownloader
 import com.yasinjahantigh.logarhythm.data.download.radiojavan.RadioJavanDownloader
 import com.yasinjahantigh.logarhythm.data.download.saavn.SaavnDownloader
 import com.yasinjahantigh.logarhythm.data.room.DownloadDao
@@ -42,7 +41,6 @@ class DownloadRepositoryImpl @Inject constructor(
     private val dao: DownloadDao,
     private val workspace: DownloadWorkspace,
     private val preferencesManager: PreferencesManager,
-    private val musicManDownloader: MusicManDownloader,
     private val saavnDownloader: SaavnDownloader,
     private val radioJavanDownloader: RadioJavanDownloader
 ) : DownloadRepository {
@@ -116,7 +114,6 @@ class DownloadRepositoryImpl @Inject constructor(
         AppLog.i("Download", "Cancelled id=$id")
         dao.markCancelled(id, System.currentTimeMillis())
         runCatching { YoutubeDL.getInstance().destroyProcessById(id) }
-        musicManDownloader.cancel(id)
         saavnDownloader.cancel(id)
         radioJavanDownloader.cancel(id)
         WorkManager.getInstance(context).cancelUniqueWork(workName(id))

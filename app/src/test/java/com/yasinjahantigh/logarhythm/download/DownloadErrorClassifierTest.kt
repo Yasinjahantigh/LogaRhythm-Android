@@ -3,6 +3,8 @@ package com.yasinjahantigh.logarhythm.download
 import com.yasinjahantigh.logarhythm.domain.download.DownloadErrorClassifier
 import com.yasinjahantigh.logarhythm.domain.model.DownloadErrorKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DownloadErrorClassifierTest {
@@ -66,5 +68,13 @@ class DownloadErrorClassifierTest {
     @Test
     fun blankInput_isUnknown() {
         assertEquals(DownloadErrorKind.UNKNOWN, DownloadErrorClassifier.classify(null))
+    }
+
+    @Test
+    fun botCheck_isDetectedSeparatelyFromGenericExtractionError() {
+        val msg = "ERROR: [youtube] xyz: Sign in to confirm you're not a bot. Use --cookies-from-browser"
+        assertEquals(DownloadErrorKind.UPDATE, DownloadErrorClassifier.classify(msg))
+        assertTrue(DownloadErrorClassifier.isBotOrSignInError(msg))
+        assertFalse(DownloadErrorClassifier.isBotOrSignInError("WARNING: nsig extraction failed"))
     }
 }

@@ -4,7 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.yasinjahantigh.logarhythm.R
-import com.yasinjahantigh.logarhythm.domain.model.DOWNLOAD_CRAWLING_DETAIL
+import com.yasinjahantigh.logarhythm.domain.download.DownloadErrorClassifier
 import com.yasinjahantigh.logarhythm.domain.model.DownloadErrorKind
 import com.yasinjahantigh.logarhythm.domain.model.DownloadItem
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
@@ -12,8 +12,6 @@ import com.yasinjahantigh.logarhythm.domain.model.DownloadStatus
 
 @Composable
 fun downloadStatusLabel(item: DownloadItem): String = when {
-    item.status == DownloadStatus.DOWNLOADING && item.statusDetail == DOWNLOAD_CRAWLING_DETAIL ->
-        stringResource(R.string.download_status_crawling, item.progress)
     item.status == DownloadStatus.QUEUED -> stringResource(R.string.download_status_queued)
     item.status == DownloadStatus.DOWNLOADING -> stringResource(R.string.download_status_downloading, item.progress)
     item.status == DownloadStatus.SAVING -> stringResource(R.string.download_status_saving)
@@ -27,28 +25,31 @@ fun downloadStatusLabel(item: DownloadItem): String = when {
 fun downloadErrorText(item: DownloadItem): String = when (item.errorKind) {
     DownloadErrorKind.STORAGE -> stringResource(R.string.download_error_storage)
     DownloadErrorKind.CANCELLED -> stringResource(R.string.download_status_cancelled)
-    DownloadErrorKind.NETWORK -> {
-        if (item.source != DownloadSource.MUSICMAN) {
-            stringResource(R.string.download_error_vpn_or_musicman)
+    DownloadErrorKind.NETWORK -> stringResource(R.string.download_error_network_message)
+    DownloadErrorKind.RUNTIME -> stringResource(R.string.download_error_runtime)
+    DownloadErrorKind.UPDATE -> if (DownloadErrorClassifier.isBotOrSignInError(item.errorMessage)) {
+        stringResource(R.string.download_error_bot_check)
+    } else {
+        stringResource(R.string.download_error_update)
+    }
+    DownloadErrorKind.CONTENT -> {
+        val msg = item.errorMessage.orEmpty().lowercase()
+        if (msg.contains("could not find") || msg.contains("no verified") || msg.contains("not available")) {
+            stringResource(R.string.download_error_not_found)
         } else {
-            stringResource(R.string.download_error_network_message)
+            stringResource(R.string.download_error_content)
         }
     }
-    DownloadErrorKind.RUNTIME, DownloadErrorKind.UPDATE,
-    DownloadErrorKind.CONTENT, DownloadErrorKind.UNKNOWN, null -> {
-        if (item.source != DownloadSource.MUSICMAN) {
-            stringResource(R.string.download_error_vpn_or_musicman)
-        } else {
-            item.errorMessage?.takeIf { it.isNotBlank() } ?: stringResource(R.string.download_error_content)
-        }
-    }
+    DownloadErrorKind.UNKNOWN, null ->
+        item.errorMessage?.takeIf { it.isNotBlank() && it.length <= 120 }
+            ?: stringResource(R.string.download_error_content)
 }
 
 @StringRes
 fun downloadSourceLabelRes(source: DownloadSource): Int = when (source) {
     DownloadSource.RADIOJAVAN -> R.string.download_source_radiojavan
     DownloadSource.DEEZER -> R.string.download_source_deezer
-    DownloadSource.MUSICMAN -> R.string.download_source_musicman
+    DownloadSource.ITUNES -> R.string.download_source_itunes
     DownloadSource.SAAVN -> R.string.download_source_saavn
     DownloadSource.YOUTUBE -> R.string.download_source_youtube
     DownloadSource.SOUNDCLOUD -> R.string.download_source_soundcloud

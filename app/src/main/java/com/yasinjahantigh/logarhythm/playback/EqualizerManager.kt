@@ -15,6 +15,7 @@ import com.yasinjahantigh.logarhythm.data.room.DeviceEqProfileEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +40,7 @@ class EqualizerManager @Inject constructor(
     private var virtualizer: Virtualizer? = null
     private var presetReverb: PresetReverb? = null
     private var currentAudioSessionId: Int = 0
+    private var initJob: Job? = null
     private var currentDeviceKey: String = "speaker"
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val deviceCallback = object : AudioDeviceCallback() {
@@ -132,12 +134,16 @@ class EqualizerManager @Inject constructor(
                 presets.add(eq.getPresetName(p.toShort()))
             }
 
-            scope.launch {
+            initJob?.cancel()
+            initJob = scope.launch {
                 val savedEnabled = preferencesManager.isEqualizerEnabled.first()
                 val savedPreset = preferencesManager.equalizerPreset.first().toShort()
                 val savedLevels = preferencesManager.equalizerBandLevels.first()
                 val savedBass = preferencesManager.bassBoostStrength.first().toShort()
                 val savedVirt = preferencesManager.virtualizerStrength.first().toShort()
+
+                // The audio session may have changed or been released while suspended reading prefs.
+                if (equalizer !== eq) return@launch
 
                 try {
                     eq.enabled = savedEnabled
@@ -164,23 +170,28 @@ class EqualizerManager @Inject constructor(
                     Log.w("EqualizerManager", "Error restoring equalizer settings: ${e.message}")
                 }
 
-                val currentBands = (0 until numBands).map { bandIdx ->
-                    val band = bandIdx.toShort()
-                    val centerFreqHz = eq.getCenterFreq(band) / 1000
-                    val currentLevel = eq.getBandLevel(band)
-                    EqualizerBand(band, centerFreqHz, minLevel, maxLevel, currentLevel)
-                }
+                try {
+                    val currentBands = (0 until numBands).map { bandIdx ->
+                        val band = bandIdx.toShort()
+                        val centerFreqHz = eq.getCenterFreq(band) / 1000
+                        val currentLevel = eq.getBandLevel(band)
+                        EqualizerBand(band, centerFreqHz, minLevel, maxLevel, currentLevel)
+                    }
+                    val enabledNow = eq.enabled
 
-                _equalizerState.update {
-                    it.copy(
-                        isSupported = true,
-                        isEnabled = eq.enabled,
-                        currentPreset = savedPreset,
-                        presets = presets,
-                        bands = currentBands,
-                        bassBoostStrength = savedBass,
-                        virtualizerStrength = savedVirt
-                    )
+                    _equalizerState.update {
+                        it.copy(
+                            isSupported = true,
+                            isEnabled = enabledNow,
+                            currentPreset = savedPreset,
+                            presets = presets,
+                            bands = currentBands,
+                            bassBoostStrength = savedBass,
+                            virtualizerStrength = savedVirt
+                        )
+                    }
+                } catch (e: Exception) {
+                    Log.w("EqualizerManager", "Equalizer became uninitialized during init: ${e.message}")
                 }
             }
         } catch (e: Exception) {
@@ -420,6 +431,8 @@ class EqualizerManager @Inject constructor(
     }
 
     private fun releaseEffects() {
+        initJob?.cancel()
+        initJob = null
         try { equalizer?.release() } catch (_: Exception) {}
         try { bassBoost?.release() } catch (_: Exception) {}
         try { virtualizer?.release() } catch (_: Exception) {}
