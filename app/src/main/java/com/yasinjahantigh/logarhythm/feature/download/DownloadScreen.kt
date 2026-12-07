@@ -94,6 +94,7 @@ fun DownloadScreen(
     val pendingShareText by viewModel.pendingShareText.collectAsStateWithLifecycle()
     val routingStatus by viewModel.routingStatus.collectAsStateWithLifecycle()
     val showOwned by viewModel.showOwned.collectAsStateWithLifecycle()
+    val spotifyImport by viewModel.spotifyImport.collectAsStateWithLifecycle()
     var inspectedTrack by remember { mutableStateOf<DownloadSearchResult?>(null) }
 
     val context = LocalContext.current
@@ -141,6 +142,7 @@ fun DownloadScreen(
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showWebBrowser by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(pendingShareText) {
         if (pendingShareText != null) {
@@ -335,6 +337,8 @@ fun DownloadScreen(
                                 topPersonalArtists = topPersonalArtists,
                                 showOwned = showOwned,
                                 onToggleShowOwned = viewModel::toggleShowOwned,
+                                onOpenSpotifyImport = { viewModel.openSpotifyImport() },
+                                onOpenWebSearch = { showWebBrowser = true },
                                 onRetry = { viewModel.search() }
                             )
                         } else {
@@ -422,6 +426,29 @@ fun DownloadScreen(
             qualityPref = qualityPref,
             onQualityChange = viewModel::setDownloadQuality,
             onDismiss = { showSettings = false }
+        )
+    }
+
+    if (spotifyImport.isOpen) {
+        SpotifyPlaylistImportSheet(
+            state = spotifyImport,
+            onLinkChange = viewModel::onSpotifyLinkChange,
+            onLoad = { viewModel.loadSpotifyPlaylist() },
+            onConfirmDownload = { indices, createPlaylist ->
+                viewModel.confirmSpotifyDownload(indices, createPlaylist) {
+                    selectedTab = 1
+                }
+            },
+            onDismiss = viewModel::dismissSpotifyImport
+        )
+    }
+
+    if (showWebBrowser) {
+        WebMusicBrowserDialog(
+            initialQuery = query,
+            onEnqueueAudio = viewModel::enqueueDirectWebAudio,
+            onOpenDownloadsTab = { selectedTab = 1 },
+            onDismiss = { showWebBrowser = false }
         )
     }
 }

@@ -50,6 +50,26 @@ interface PlaylistDao {
     @Query("SELECT MAX(orderIndex) FROM playlist_tracks WHERE playlistId = :playlistId")
     suspend fun getMaxOrderIndex(playlistId: Long): Int?
 
+    @Query("UPDATE playlist_tracks SET orderIndex = orderIndex + :shift WHERE playlistId = :playlistId")
+    suspend fun shiftOrderIndices(playlistId: Long, shift: Int)
+
+    @Transaction
+    suspend fun prependPlaylistTracks(playlistId: Long, trackIds: List<String>) {
+        if (trackIds.isEmpty()) return
+        val existing = getPlaylistTrackIds(playlistId).toHashSet()
+        val toInsert = trackIds.distinct().filter { existing.add(it) }
+        if (toInsert.isEmpty()) return
+        shiftOrderIndices(playlistId, toInsert.size)
+        val entities = toInsert.mapIndexed { idx, trackId ->
+            PlaylistTrackEntity(
+                playlistId = playlistId,
+                trackId = trackId,
+                orderIndex = idx
+            )
+        }
+        insertPlaylistTracks(entities)
+    }
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylistTrack(track: PlaylistTrackEntity)
 
@@ -98,4 +118,18 @@ interface PlaylistDao {
 
     @Query("SELECT * FROM playlist_tracks ORDER BY playlistId ASC, orderIndex ASC")
     suspend fun getAllPlaylistTracksOnce(): List<PlaylistTrackEntity>
+
+    @Query("""
+        SELECT pt.playlistId AS playlistId, t.artworkUri AS artworkUri
+        FROM playlist_tracks pt
+        INNER JOIN tracks t ON t.id = pt.trackId
+        WHERE t.artworkUri IS NOT NULL AND t.artworkUri != ''
+        ORDER BY pt.playlistId ASC, pt.orderIndex ASC
+    """)
+    fun getAllPlaylistArtworkRows(): Flow<List<PlaylistArtworkRow>>
 }
+
+data class PlaylistArtworkRow(
+    val playlistId: Long,
+    val artworkUri: String
+)

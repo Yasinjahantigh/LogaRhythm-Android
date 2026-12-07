@@ -57,6 +57,7 @@ fun PlaylistsTabContent(
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val favoriteIds by viewModel.favoritePlaylistIds.collectAsStateWithLifecycle()
     val smartMixes by viewModel.smartMixes.collectAsStateWithLifecycle()
+    val playlistArtworks by viewModel.playlistArtworks.collectAsStateWithLifecycle()
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var showMagicPlaylist by remember { mutableStateOf(false) }
@@ -256,7 +257,8 @@ fun PlaylistsTabContent(
                     onRename = { playlistToRename = playlist },
                     onDelete = { playlistToDelete = playlist },
                     isFavorite = true,
-                    onToggleFavorite = { viewModel.toggleFavoritePlaylist(playlist.id) }
+                    onToggleFavorite = { viewModel.toggleFavoritePlaylist(playlist.id) },
+                    artworkUris = playlistArtworks[playlist.id].orEmpty()
                 )
             }
         }
@@ -268,7 +270,8 @@ fun PlaylistsTabContent(
                 onRename = { playlistToRename = playlist },
                 onDelete = { playlistToDelete = playlist },
                 isFavorite = false,
-                onToggleFavorite = { viewModel.toggleFavoritePlaylist(playlist.id) }
+                onToggleFavorite = { viewModel.toggleFavoritePlaylist(playlist.id) },
+                artworkUris = playlistArtworks[playlist.id].orEmpty()
             )
         }
     }

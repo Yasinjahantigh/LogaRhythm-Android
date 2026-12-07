@@ -898,6 +898,7 @@ private fun OnlineArtistTrackRow(
                     com.yasinjahantigh.logarhythm.domain.model.DownloadSource.SOUNDCLOUD -> "SoundCloud"
                     com.yasinjahantigh.logarhythm.domain.model.DownloadSource.SAAVN -> "JioSaavn"
                     com.yasinjahantigh.logarhythm.domain.model.DownloadSource.BANDCAMP -> "Bandcamp"
+                    com.yasinjahantigh.logarhythm.domain.model.DownloadSource.WEB_DIRECT -> "Web"
                 }
                 val metaParts = buildList {
                     if (result.artist.isNotBlank()) add(result.artist)

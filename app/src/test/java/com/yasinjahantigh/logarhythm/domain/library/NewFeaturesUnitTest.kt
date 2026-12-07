@@ -1,5 +1,6 @@
 package com.yasinjahantigh.logarhythm.domain.library
 
+import com.yasinjahantigh.logarhythm.core.utils.LyricSelectionBudget
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsInstrumentalDetector
 import com.yasinjahantigh.logarhythm.domain.model.LyricLine
 import com.yasinjahantigh.logarhythm.domain.model.PlayEvent
@@ -9,6 +10,7 @@ import com.yasinjahantigh.logarhythm.domain.smart.ListeningTimeSlot
 import com.yasinjahantigh.logarhythm.domain.smart.UserTasteEngine
 import com.yasinjahantigh.logarhythm.domain.smart.UserTasteModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -182,8 +184,8 @@ class NewFeaturesUnitTest {
     @Test
     fun uiVisibilityPreferences_allOptionalSectionsEnabledByDefault() {
         val defaults = com.yasinjahantigh.logarhythm.data.datastore.UiVisibilityPreferences()
-        assertTrue(defaults.playerShowFormatBadge)
-        assertTrue(defaults.playerShowSeekButtons)
+        assertFalse(defaults.playerShowFormatBadge)
+        assertFalse(defaults.playerShowSeekButtons)
         assertTrue(defaults.playerWaveformSeekbar)
         assertTrue(defaults.playerShowOutputButton)
         assertTrue(defaults.playerShowUpNextHeader)
@@ -191,12 +193,14 @@ class NewFeaturesUnitTest {
         assertTrue(defaults.homeShowRightNow)
         assertTrue(defaults.homeShowQuickPicks)
         assertTrue(defaults.homeShowQuickActions)
+        assertTrue(defaults.homeShowPlaylists)
+        assertTrue(defaults.homeShowFavorites)
         assertTrue(defaults.homeShowJumpBackIn)
         assertTrue(defaults.homeShowDailyMixes)
         assertTrue(defaults.homeShowMoods)
         assertTrue(defaults.homeShowStatsBanner)
         assertTrue(defaults.showMicroTips)
-        assertTrue(defaults.showArtistPortraitBadges)
+        assertFalse(defaults.showArtistPortraitBadges)
     }
 
     @Test
@@ -254,5 +258,84 @@ class NewFeaturesUnitTest {
         assertEquals("t2", gems.first().id)
         assertTrue(gems.none { it.id == "t1" }) // t1 has 3 completed plays -> not a hidden gem
         assertTrue(gems.none { it.id == "t3" }) // skipped -> excluded
+    }
+
+    @Test
+    fun lyricSelectionBudget_adaptsLineCountToVerseLengthAndAlwaysAllowsFirstLine() {
+        // Short couplets (10 chars + 24 weight = 34 each) -> allows 10 lines (> old 5-line cap!)
+        val shortCouplets = List(12) { "Short line" }
+        val selectedShort = mutableSetOf<Int>()
+        for (i in shortCouplets.indices) {
+            if (LyricSelectionBudget.canAdd(shortCouplets, selectedShort, i)) {
+                selectedShort.add(i)
+            }
+        }
+        assertTrue("Short couplets should allow > 5 lines, got ${selectedShort.size}", selectedShort.size >= 8)
+
+        // Long rap/prose lines (120 chars + 24 = 144 each) -> caps at 2 lines (288 <= 340, 3rd = 432 > 340)
+        val longLines = List(6) { "A".repeat(120) }
+        val selectedLong = mutableSetOf<Int>()
+        for (i in longLines.indices) {
+            if (LyricSelectionBudget.canAdd(longLines, selectedLong, i)) {
+                selectedLong.add(i)
+            }
+        }
+        assertEquals(2, selectedLong.size)
+
+        // Even a single mega-line exceeding MAX_WEIGHTED_CHARS is always allowed as the first line
+        val megaLines = listOf("X".repeat(500), "Second")
+        assertTrue(LyricSelectionBudget.canAdd(megaLines, emptySet(), 0))
+        assertFalse(LyricSelectionBudget.canAdd(megaLines, setOf(0), 1))
+    }
+
+    @Test
+    fun userTasteEngine_buildsUnplayedFreshRediscoverAndNoSkipFlow() {
+        val dayMs = 24L * 3_600_000L
+        val nowMs = 200L * dayMs
+
+        val favoriteRecent = track("t_recent", "Recent Hit", artist = "Shadmehr", genre = "Pop", durationMs = 200_000L)
+        val unplayedFavArtist = track("t_unplayed_fav", "Fresh Song", artist = "Shadmehr", genre = "Pop", durationMs = 200_000L)
+        val unplayedOther = track("t_unplayed_other", "Other Song", artist = "Random", genre = "Jazz", durationMs = 200_000L)
+        val oldLoved = track("t_old_loved", "Old Classic", artist = "Ebi", genre = "Pop", durationMs = 200_000L)
+        val skippedOften = track("t_skipped", "Skip Me", artist = "Skipper", genre = "Rock", durationMs = 200_000L)
+
+        val library = listOf(favoriteRecent, unplayedFavArtist, unplayedOther, oldLoved, skippedOften)
+        val events = listOf(
+            // Recent high-completion plays of favoriteRecent
+            PlayEvent(trackId = "t_recent", timestamp = nowMs - 1 * dayMs, listenedMs = 198_000L, skipped = false),
+            PlayEvent(trackId = "t_recent", timestamp = nowMs - 2 * dayMs, listenedMs = 195_000L, skipped = false),
+            PlayEvent(trackId = "t_recent", timestamp = nowMs - 3 * dayMs, listenedMs = 196_000L, skipped = false),
+            // Loved track from 35 days ago (Rediscover candidate)
+            PlayEvent(trackId = "t_old_loved", timestamp = nowMs - 35 * dayMs, listenedMs = 195_000L, skipped = false),
+            PlayEvent(trackId = "t_old_loved", timestamp = nowMs - 40 * dayMs, listenedMs = 192_000L, skipped = false),
+            // Frequently skipped track
+            PlayEvent(trackId = "t_skipped", timestamp = nowMs - 2 * dayMs, listenedMs = 15_000L, skipped = true),
+            PlayEvent(trackId = "t_skipped", timestamp = nowMs - 4 * dayMs, listenedMs = 10_000L, skipped = true)
+        )
+
+        val model = UserTasteModel.build(
+            tracks = library,
+            events = events,
+            favoriteIds = setOf("t_recent", "t_old_loved"),
+            nowMs = nowMs,
+            utcOffsetMs = 0
+        )
+
+        // 1. UNPLAYED_FRESH: only unplayed tracks, with loved artist ranked first
+        val unplayed = UserTasteEngine.buildUnplayedFresh(library, model)
+        assertEquals(2, unplayed.size)
+        assertEquals("t_unplayed_fav", unplayed.first().id)
+
+        // 2. REDISCOVER: surfaces oldLoved (35 days ago), excludes recent and skipped
+        val rediscover = UserTasteEngine.buildRediscover(library, model)
+        assertTrue(rediscover.any { it.id == "t_old_loved" })
+        assertTrue(rediscover.none { it.id == "t_recent" })
+        assertTrue(rediscover.none { it.id == "t_skipped" })
+
+        // 3. NO_SKIP_FLOW: surfaces high-completion tracks, excludes skipped
+        val noSkip = UserTasteEngine.buildNoSkipFlow(library, model)
+        assertTrue(noSkip.any { it.id == "t_recent" })
+        assertTrue(noSkip.any { it.id == "t_old_loved" })
+        assertTrue(noSkip.none { it.id == "t_skipped" })
     }
 }

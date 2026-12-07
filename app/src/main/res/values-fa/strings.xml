@@ -487,6 +487,7 @@
     <string name="player_action_lyrics">متن آهنگ</string>
     <string name="player_action_queue">صف پخش</string>
     <string name="player_action_timer">تایمر</string>
+    <string name="player_action_jam">جم</string>
     <string name="player_action_speed">سرعت</string>
     <string name="home_jump_back_in">ادامه بده</string>
     <string name="lyrics_remove_in_app">حذف متن اشتباه</string>
@@ -595,6 +596,7 @@
 
     <!-- Music download -->
     <string name="home_download_card_title">دانلود موسیقی</string>
+    <string name="home_jam_devices_cd">دستگاه‌ها و Jam</string>
     <string name="home_download_card_desc">جست‌وجو در یوتیوب و ساندکلود و ذخیرهٔ صدا با کاور</string>
     <string name="home_download_card_action">باز کردن دانلود موسیقی</string>
     <string name="home_ai_banner_title">لیست پخش جادویی با هوش مصنوعی</string>
@@ -857,7 +859,6 @@
     <string name="download_batch_queued">%1$d قطعه از «%2$s» در صف دانلود قرار گرفت</string>
     <string name="download_batch_already_queued">همه قطعات «%1$s» از قبل در صف هستند</string>
     <string name="download_collection_load_failed">بارگذاری قطعات ممکن نشد. اتصال اینترنت را بررسی کنید.</string>
-    <string name="download_status_crawling">در حال کرال روی سرور موزیک‌من (%1$d٪)</string>
     <string name="download_crawl_badge">کرال سرور</string>
 
     <!-- Common & accessibility -->
@@ -875,6 +876,11 @@
     <string name="radar_section_title">رادار انتشار جدید</string>
     <string name="radar_refresh_action">بررسی انتشارهای جدید</string>
     <string name="radar_manage_followed">خواننده‌های دنبال‌شده</string>
+    <string name="radar_add_artists">دنبال کردن خواننده</string>
+    <string name="radar_add_artists_subtitle">از بین خواننده‌های کتابخانه خود چند نفر را دنبال کنید تا آهنگ‌های جدیدشان را ببینید</string>
+    <string name="radar_search_artists_hint">جستجوی خواننده…</string>
+    <string name="radar_following_badge">دنبال‌شده</string>
+    <string name="radar_follow_action">دنبال کردن</string>
     <string name="radar_tracking_summary">دنبال کردن %1$d خواننده</string>
     <string name="radar_background_alerts">اعلان پس‌زمینه</string>
     <string name="radar_unfollow">لغو دنبال کردن</string>
@@ -1103,12 +1109,26 @@
     <string name="download_status_completed">دانلود شده</string>
 
     <!-- Multi-Page Settings Hub -->
+    <string name="settings_category_account">حساب کاربری</string>
+    <string name="settings_hub_account_sub">حساب ابری، ایمیل، بکاپ و پلی‌لیست‌ها</string>
+    <string name="settings_hub_ai_sub">کلید اختیاری هوش مصنوعی Gemini یا OpenAI</string>
     <string name="settings_page_ai_data">هوش مصنوعی و بکاپ</string>
     <string name="settings_hub_playback_sub">فید صدا، ReplayGain، حذف سکوت و ژست‌ها</string>
     <string name="settings_hub_library_sub">اصلاح تگ و کاور، پوشه‌ها، تفکیک خواننده</string>
     <string name="settings_hub_ai_data_sub">کلید هوش مصنوعی، بکاپ JSON و پلی‌لیست M3U</string>
     <string name="settings_hub_about_sub">آپدیت، گیت‌هاب و حمایت مالی</string>
     <string name="settings_hub_eq_sub">اکولایزر، تقویت بیس، بالانس و Auto-EQ</string>
+    <string name="sync_tab_devices">دستگاه‌ها</string>
+    <string name="sync_tab_jam">لایو جم</string>
+    <string name="sync_tab_library">کتابخانه</string>
+    <string name="sync_tab_settings">تنظیمات</string>
+    <string name="download_filters_toggle">فیلترها</string>
+    <string name="download_filter_all">همه (%1$d)</string>
+    <string name="download_filter_active">فعال (%1$d)</string>
+    <string name="download_filter_failed">ناموفق (%1$d)</string>
+    <string name="download_filter_saved">ذخیره‌شده (%1$d)</string>
+    <string name="download_filter_cancelled">لغوشده (%1$d)</string>
+    <string name="download_group_cancelled">لغوشده (%1$d)</string>
 
     <!-- Release Radar Dismiss & Artist Photo / Online Local Badge -->
     <string name="radar_dismiss_release">حذف از رادار</string>
@@ -1349,16 +1369,20 @@
     <string name="settings_ui_player_seek_buttons_desc">نمایش دکمه‌های ±۱۰ ثانیه زیر نوار پیشرفت آهنگ</string>
     <string name="settings_ui_player_waveform_title">نوار پیشرفت ویوفورم</string>
     <string name="settings_ui_player_waveform_desc">در صورت خاموش بودن، اسلایدر خطی ساده متریال ۳ نمایش داده می‌شود</string>
-    <string name="settings_ui_player_output_title">دکمه خروجی صدا / بلوتوث</string>
-    <string name="settings_ui_player_output_desc">نمایش دکمه تغییر خروجی صدا (بلوتوث/اسپیکر) در پلیر</string>
+    <string name="settings_ui_player_output_title">انتخاب خروجی صدا / دستگاه‌ها</string>
+    <string name="settings_ui_player_output_desc">نمایش دکمه انتخاب دستگاه و خروجی صدا (بلوتوث/اسپیکر) در نوار پایین پلیر</string>
     <string name="settings_ui_player_quick_actions_title">نوار ابزار پایین پلیر</string>
-    <string name="settings_ui_player_quick_actions_desc">نمایش دکمه‌های Lyrics، Timer، Speed و Queue در پایین صفحه</string>
+    <string name="settings_ui_player_quick_actions_desc">نمایش دکمه‌های متن آهنگ، تایمر، دستگاه‌ها و صف پخش در پایین صفحه</string>
     <string name="settings_ui_home_right_now_title">کارت Right Now</string>
     <string name="settings_ui_home_right_now_desc">نمایش پیشنهاد هوشمند بر اساس ساعت روز در صفحه خانه</string>
     <string name="settings_ui_home_quick_picks_title">بخش دسترسی سریع (Quick Picks)</string>
     <string name="settings_ui_home_quick_picks_desc">نمایش جدول آهنگ‌های پیشنهادی سریع در صفحه خانه</string>
     <string name="settings_ui_home_quick_actions_title">دکمه‌های میانبر خانه</string>
     <string name="settings_ui_home_quick_actions_desc">نمایش دکمه‌های پخش تصادفی، دانلود، پلی‌لیست جدید و پلی‌لیست هوشمند</string>
+    <string name="settings_ui_home_favorites_title">آهنگ‌های مورد علاقه</string>
+    <string name="settings_ui_home_favorites_desc">نمایش بخش دسترسی سریع آهنگ‌های مورد علاقه در صفحه خانه</string>
+    <string name="settings_ui_home_playlists_title">پلی‌لیست‌ها</string>
+    <string name="settings_ui_home_playlists_desc">نمایش پلی‌لیست‌های شما در صفحه خانه برای دسترسی سریع‌تر</string>
     <string name="settings_ui_home_jump_back_in_title">بخش Jump Back In</string>
     <string name="settings_ui_home_jump_back_in_desc">نمایش ردیف‌های اخیراً پخش‌شده، جدیدترین‌ها و پرتکرارها</string>
     <string name="settings_ui_home_daily_mixes_title">میکس‌های روزانه و پیشنهادها</string>
@@ -1371,7 +1395,333 @@
     <string name="settings_ui_artist_badges_desc">نمایش آواتار کوچک خواننده کنار نام خواننده در پلیر</string>
     <string name="settings_ui_micro_tips_title">نکات و راهنمای کوتاه</string>
     <string name="settings_ui_micro_tips_desc">نمایش پیام‌های راهنمای کوتاه ژست‌ها در بخش‌های مختلف برنامه</string>
-    <string name="settings_ui_reset_all_title">روشن‌کردن همه بخش‌ها (پیش‌فرض)</string>
-    <string name="settings_ui_reset_all_desc">بازگردانی همه بخش‌های اختیاری رابط کاربری به حالت روشن</string>
+    <string name="settings_ui_reset_all_title">بازگردانی به حالت پیش‌فرض</string>
+    <string name="settings_ui_reset_all_desc">بازگردانی چیدمان و نمایش بخش‌ها به تنظیمات پیش‌فرض</string>
+
+    <!-- Player devices dock, speed menu, and Home Playlists / Favorites -->
+    <string name="player_action_devices">دستگاه‌ها</string>
+    <string name="player_menu_speed">سرعت پخش</string>
+    <string name="home_playlists_title">پلی‌لیست‌ها</string>
+    <string name="home_playlists_empty_title">اولین پلی‌لیست خود را بسازید</string>
+    <string name="home_playlists_empty_desc">آهنگ‌های دلخواهتان را برای دسترسی سریع اینجا دسته‌بندی کنید</string>
+    <string name="home_favorites_title">آهنگ‌های مورد علاقه</string>
+    <string name="home_favorites_empty_title">هنوز آهنگ مورد علاقه‌ای ندارید</string>
+    <string name="home_favorites_empty_desc">با لمس قلب روی هر آهنگ، اینجا نمایش داده می‌شود</string>
+    <string name="home_create_playlist">پلی‌لیست جدید</string>
+    <string name="action_shuffle_all">پخش تصادفی</string>
+    <string name="action_undo">بازگردانی</string>
+    <string name="home_section_expand_cd">باز کردن بخش</string>
+    <string name="home_section_collapse_cd">بستن بخش</string>
+    <string name="home_section_hide_cd">برداشتن بخش از صفحه خانه</string>
+    <string name="home_section_hidden_snackbar">این بخش برداشته شد. هر زمان از تنظیمات می‌توانید دوباره فعالش کنید.</string>
+    <plurals name="tracks_count">
+        <item quantity="one">%d آهنگ</item>
+        <item quantity="other">%d آهنگ</item>
+    </plurals>
+
+    <!-- Floating Orb & Frameless Lyrics -->
+    <string name="floating_lyrics_action">حالت شناور و لیریک</string>
+    <string name="floating_lyrics_active_badge">فعال</string>
+    <string name="floating_lyrics_started_toast">حالت شناور و لیریک روی صفحه فعال شد</string>
+    <string name="floating_lyrics_stopped_toast">حالت شناور بسته شد</string>
+    <string name="floating_lyrics_permission_title">مجوز نمایش روی برنامه‌ها</string>
+    <string name="floating_lyrics_permission_desc">برای نمایش دایره کوچک کنترل در گوشه صفحه و نمایش شناور و بدون کادر متن آهنگ روی سایر برنامه‌ها، این مجوز لازم است.</string>
+    <string name="floating_lyrics_permission_grant">باز کردن تنظیمات</string>
+    <string name="floating_lyrics_cd_orb">دایره شناور کنترل پخش</string>
+    <string name="floating_lyrics_cd_toggle_lyrics">نمایش یا مخفی‌کردن متن شناور</string>
+    <string name="floating_lyrics_cd_open_app">باز کردن لوگاریتم</string>
+    <string name="floating_lyrics_cd_close">بستن حالت شناور</string>
+    <string name="settings_floating_lyrics_group">حالت شناور</string>
+    <string name="settings_floating_lyrics_title">دایره شناور و متن روی صفحه</string>
+    <string name="settings_floating_lyrics_desc">دایره کوچک شناور با کنترل‌های دایره‌ای و متن زنده بدون کادر همراه دایره</string>
+    <string name="settings_floating_lyrics_position_title">ارتفاع پیش‌فرض حالت شناور</string>
+    <string name="settings_floating_lyrics_position_top">بالا</string>
+    <string name="settings_floating_lyrics_position_center">وسط</string>
+    <string name="settings_floating_lyrics_position_bottom">پایین</string>
+    <string name="settings_floating_lyrics_size_title">اندازه فونت متن شناور</string>
+    <string name="settings_floating_lyrics_hide_paused_title">مخفی‌شدن متن هنگام توقف</string>
+    <string name="settings_floating_lyrics_hide_paused_desc">هنگام پاز بودن آهنگ، متن شناور به نرمی از صفحه محو شود</string>
+
+    <!-- همگام‌سازی دستگاه‌ها و پارتنر -->
+    <string name="sync_screen_title">همگام‌سازی دستگاه‌ها و پارتنر</string>
+    <string name="sync_settings_unpaired_sub">اتصال گوشی، لپ‌تاپ یا پارتنر با اسکن QR کد</string>
+    <string name="sync_settings_connected_sub">متصل • %1$d دستگاه همگام‌شده</string>
+    <string name="sync_back">بازگشت</string>
+    <string name="sync_reset">پیش‌فرض</string>
+    <string name="sync_download">دانلود</string>
+    <string name="sync_play">پخش</string>
+    <string name="sync_remove">حذف</string>
+    <string name="sync_hero_title">همگام‌سازی با لپ‌تاپ یا پارتنر</string>
+    <string name="sync_hero_subtitle">وضعیت گوش دادن و لیست آهنگ‌ها را تنها با یک اسکن QR کد همگام کنید؛ بدون نیاز به ساخت اکانت و بدون آپلود فایل صوتی.</string>
+    <string name="sync_device_name_label">نام این دستگاه</string>
+    <string name="sync_create_room_action">ساخت اتاق همگام‌سازی و نمایش QR</string>
+    <string name="sync_scan_qr_action">اسکن QR</string>
+    <string name="sync_enter_code_action">وارد کردن کد</string>
+    <string name="sync_pick_qr_image_action">انتخاب اسکرین‌شات QR از گالری</string>
+    <string name="sync_cross_platform_note">آماده برای چندپلتفرمی: همین پروتکل سبک روی اندروید، ویندوز، مک و لینوکس به‌صورت یکسان کار می‌کند.</string>
+    <string name="sync_connected_title">همگام‌سازی فعال است</string>
+    <string name="sync_room_short_id">اتاق %1$s</string>
+    <string name="sync_device_you_suffix">%1$s (شما)</string>
+    <string name="sync_now_action">همگام‌سازی الان</string>
+    <string name="sync_invite_qr_action">نمایش QR</string>
+    <string name="sync_leave_action">قطع اتصال</string>
+    <string name="sync_section_live_listening">در حال گوش دادن</string>
+    <string name="sync_section_library">لیست آهنگ‌های مشترک</string>
+    <string name="sync_section_what_to_sync">چه چیزهایی سینک شود</string>
+    <string name="sync_section_existing_folders">پوشه موزیک‌های قبلی</string>
+    <string name="sync_peer_listening_now">%1$s در حال گوش دادن است</string>
+    <string name="sync_peer_paused">%1$s متوقف کرده</string>
+    <string name="sync_listen_along">گوش دادن همزمان</string>
+    <string name="sync_open_short">مشاهده</string>
+    <string name="sync_toggle_listening_title">وضعیت گوش دادن (Listening State)</string>
+    <string name="sync_toggle_listening_subtitle">اشتراک آهنگ در حال پخش و زمان آن (در حالت Private Session خودکار متوقف می‌شود)</string>
+    <string name="sync_toggle_library_title">لیست آهنگ‌ها (فقط اطلاعات متنی)</string>
+    <string name="sync_toggle_library_subtitle">فقط نام آهنگ و خواننده ارسال می‌شود؛ آهنگ‌های کمبود از آیتونز یا دیزر دریافت می‌شوند</string>
+    <string name="sync_toggle_playlists_title">علاقه‌مندی‌ها و پلی‌لیست‌ها</string>
+    <string name="sync_toggle_playlists_subtitle">اشتراک آهنگ‌های لایک‌شده و لیست پلی‌لیست‌ها با دستگاه‌های متصل</string>
+    <string name="sync_toggle_live_title">همگام‌سازی زنده هنگام باز بودن اپ</string>
+    <string name="sync_toggle_live_subtitle">به‌روزرسانی خودکار وضعیت گوش دادن در پس‌زمینه اجرای برنامه</string>
+    <string name="sync_keepalive_channel_name">کنترل از راه دور پس‌زمینه</string>
+    <string name="sync_keepalive_channel_desc">کنترل پخش از سایر دستگاه‌ها را در پس‌زمینه فعال نگه می‌دارد</string>
+    <string name="sync_keepalive_notif_title">همگام‌سازی پس‌زمینه لوگاریتم</string>
+    <string name="sync_keepalive_notif_desc">آماده دریافت فرمان‌های پخش و Jam</string>
+    <string name="sync_toggle_keepalive_title">کنترل از راه دور در پس‌زمینه (اختیاری)</string>
+    <string name="sync_toggle_keepalive_subtitle">اجازه به ویندوز برای کنترل یا شروع پخش حتی هنگام توقف موسیقی (محدودیت ۶ ساعته در اندروید ۱۵ به بعد)</string>
+    <string name="sync_conn_connected">متصل</string>
+    <string name="sync_conn_degraded">تلاش برای اتصال مجدد…</string>
+    <string name="sync_conn_disconnected">ارتباط قطع شد</string>
+    <string name="sync_account_title">حساب ابری (Offline-First)</string>
+    <string name="sync_account_subtitle">همگام‌سازی پلی‌لیست‌ها، علاقه‌مندی‌ها، آمار و تگ‌های Mood/Vibe با کد بازیابی و بدون رمز عبور</string>
+    <string name="sync_account_email_hint">ایمیل بازیابی (اختیاری)</string>
+    <string name="sync_account_create_btn">ساخت حساب کاربری</string>
+    <string name="sync_account_recover_hint">کد بازیابی (مثال: LG-XXXX-XXXX-XXXX)</string>
+    <string name="sync_account_recover_btn">بازیابی</string>
+    <string name="sync_account_sync_now">همگام‌سازی حساب</string>
+    <string name="sync_account_copy_code">کپی کد</string>
+    <string name="sync_account_code_copied">کد بازیابی کپی شد — در جای امن نگه دارید</string>
+    <string name="sync_account_sign_out">خروج</string>
+    <string name="sync_account_status_active">متصل و همگام</string>
+    <string name="sync_account_recovery_warning">این کد بازیابی را در جای امنی نگه دارید؛ تنها راه بازگردانی اکانت در دستگاه دیگر همین کد است.</string>
+    <string name="sync_account_sign_out_title">خروج از حساب کاربری؟</string>
+    <string name="sync_account_sign_out_body">قبل از خروج مطمئن شوید کد بازیابی خود را ذخیره کرده‌اید.</string>
+    <string name="sync_account_paste_code">چسباندن</string>
+    <string name="sync_account_tab_create">ساخت اکانت</string>
+    <string name="sync_account_tab_recover">بازیابی</string>
+    <string name="sync_catalog_source_title">منبع جستجوی آهنگ برای دانلود</string>
+    <string name="sync_catalog_source_subtitle">انتخاب دیتابیس برای یافتن آهنگ‌های موجود در دستگاه مقابل</string>
+    <string name="sync_catalog_auto">خودکار (اول آیتونز)</string>
+    <string name="sync_catalog_itunes">آیتونز (بدون فیلتر)</string>
+    <string name="sync_catalog_deezer">دیزر</string>
+    <string name="sync_library_diff_title">مقایسه لیست آهنگ‌ها</string>
+    <string name="sync_library_diff_summary">%1$d آهنگ جدید • %2$d آهنگ از قبل روی این دستگاه</string>
+    <string name="sync_tab_missing">موجود نیست (%1$d)</string>
+    <string name="sync_tab_on_device">روی دستگاه (%1$d)</string>
+    <string name="sync_download_all_missing">دانلود موارد جدید (%1$d)</string>
+    <string name="sync_import_playlists_action">افزودن پلی‌لیست‌ها</string>
+    <string name="sync_all_caught_up">همه آهنگ‌های دستگاه‌های متصل از قبل روی این دستگاه موجود هستند.</string>
+    <string name="sync_no_owned_peer_tracks">هنوز آهنگ مشترکی شناسایی نشده است.</string>
+    <string name="sync_already_on_device">از قبل روی دستگاه موجود است</string>
+    <string name="sync_show_less">نمایش کمتر</string>
+    <string name="sync_show_all_tracks">نمایش همه %1$d آهنگ</string>
+    <string name="sync_existing_folders_title">جلوگیری از دانلود تکراری</string>
+    <string name="sync_existing_folders_subtitle">پوشه موزیک‌های قبلی را معرفی کنید تا آهنگ‌هایی که از قبل دارید دوباره دانلود نشوند</string>
+    <string name="sync_existing_folders_detected">%1$d فایل صوتی در پوشه‌های انتخاب‌شده شناسایی شد</string>
+    <string name="sync_add_existing_folder_action">انتخاب پوشه موزیک‌های قبلی</string>
+    <string name="sync_rescan_folders">اسکن مجدد پوشه‌ها</string>
+    <string name="sync_qr_dialog_title">اتصال دستگاه جدید</string>
+    <string name="sync_qr_dialog_subtitle">این QR کد را با گوشی پارتنر یا لپ‌تاپ اسکن کنید یا کد یک‌بارمصرف زیر را وارد نمایید</string>
+    <string name="sync_qr_image_cd">کد QR همگام‌سازی</string>
+    <string name="sync_qr_expired">اعتبار کد به پایان رسید. کد جدید بسازید.</string>
+    <string name="sync_qr_expires_in">اعتبار تا %1$s دیگر</string>
+    <string name="sync_copy_code">کپی کد</string>
+    <string name="sync_share_invite">اشتراک‌گذاری</string>
+    <string name="sync_share_invite_message">با کد %1$s یا این لینک به اتاق همگام‌سازی لوگاریتم من وصل شو: %2$s</string>
+    <string name="sync_generate_new_code">کد جدید</string>
+    <string name="sync_join_dialog_title">پیوستن به همگام‌سازی</string>
+    <string name="sync_join_dialog_hint">کد ۸ کاراکتری یا لینک logarhythm://sync را وارد کنید.</string>
+    <string name="sync_join_code_label">کد یا لینک اتصال</string>
+    <string name="sync_join_action">اتصال</string>
+    <string name="sync_incoming_link_title">اتصال به اتاق همگام‌سازی؟</string>
+    <string name="sync_incoming_link_body">آیا می‌خواهید این دستگاه به اتاق همگام‌سازی (%1$s) متصل شود؟</string>
+    <string name="sync_incoming_custom_server">سرور: %1$s</string>
+    <string name="sync_leave_dialog_title">قطع همگام‌سازی؟</string>
+    <string name="sync_leave_dialog_body">این دستگاه از اتاق همگام‌سازی خارج می‌شود و کلید اتصال آن پاک خواهد شد. فایل‌های موزیک شما دست‌نخورده می‌مانند.</string>
+    <string name="sync_custom_server_title">آدرس سرور همگام‌سازی</string>
+    <string name="sync_custom_server_hint">به‌طور پیش‌فرض از Cloudflare Worker فعلی (%1$s) استفاده می‌شود. برای حالت پیش‌فرض خالی بگذارید.</string>
+    <string name="sync_custom_server_label">آدرس اختصاصی HTTPS</string>
+    <string name="sync_custom_server_https_error">آدرس سرور باید با https:// شروع شود</string>
+    <string name="sync_error_network">اتصال به سرور همگام‌سازی برقرار نشد. اینترنت را بررسی کنید.</string>
+    <string name="sync_error_not_deployed">مسیرهای Sync هنوز روی Cloudflare Worker دیپلوی نشده‌اند. ابتدا server/install-counter/worker.js را دیپلوی کنید.</string>
+    <string name="sync_error_invalid_code">کد اتصال نامعتبر یا منقضی است. روی دستگاه مقابل کد جدید بسازید.</string>
+    <string name="sync_error_unauthorized">نشست همگام‌سازی منقضی شده یا اتاق یافت نشد. دوباره با QR کد متصل شوید.</string>
+    <string name="sync_error_room_full">ظرفیت اتاق همگام‌سازی (حداکثر ۶ دستگاه) پر شده است.</string>
+    <string name="sync_error_invalid_input">کد اتصال یا درخواست همگام‌سازی نامعتبر است.</string>
+    <string name="sync_error_server">خطای غیرمنتظره از سمت سرور. لطفاً کمی بعد دوباره تلاش کنید.</string>
+    <string name="sync_toast_room_created">اتاق همگام‌سازی ساخته شد</string>
+    <string name="sync_toast_room_joined">اتصال همگام‌سازی برقرار شد</string>
+    <string name="sync_toast_room_left">همگام‌سازی قطع شد</string>
+    <string name="sync_toast_synced">همگام‌سازی با موفقیت انجام شد</string>
+    <string name="sync_toast_downloads_queued">%1$d آهنگ به صف دانلود اضافه شد</string>
+    <string name="sync_toast_playlists_imported">%1$d علاقه‌مندی اضافه و %2$d پلی‌لیست به‌روزرسانی شد</string>
+    <string name="sync_toast_listen_along_started">پخش آهنگ همگام‌شده آغاز شد</string>
+    <string name="sync_toast_listen_along_not_local">این آهنگ هنوز روی دستگاه نیست؛ ابتدا دانلود کنید</string>
+    <string name="sync_toast_invalid_qr">کد یا QR همگام‌سازی نامعتبر است</string>
+    <string name="sync_toast_qr_not_found_in_image">کد QR در تصویر انتخاب‌شده پیدا نشد</string>
+    <string name="sync_toast_scanner_unavailable">اسکنر QR در دسترس نیست؛ کد را دستی وارد کنید یا اسکرین‌شات QR را انتخاب کنید</string>
+
+    <!-- لایو جم (پخش هم‌زمان روی کلادفلر) -->
+    <string name="sync_jam_title">لایو جم (پخش هم‌زمان)</string>
+    <string name="sync_jam_subtitle">گوش‌دادن کاملاً هم‌زمان به یک آهنگ با پارتنر یا دستگاه دیگر از طریق اتاق همگام‌سازی</string>
+    <string name="sync_jam_role_host">میزبان لایو جم</string>
+    <string name="sync_jam_role_listener">هم‌زمان با %1$s</string>
+    <string name="sync_jam_partner_live">%1$s یک لایو جم شروع کرده است</string>
+    <string name="sync_jam_playing_badge">زنده</string>
+    <string name="sync_jam_paused_badge">متوقف</string>
+    <string name="sync_jam_missing_track_note">این آهنگ هنوز روی گوشی شما نیست؛ با یک لمس دانلود کنید و وارد پخش هم‌زمان شوید.</string>
+    <string name="sync_jam_download_join">دانلود و پیوستن</string>
+    <string name="sync_jam_join">پیوستن به جم</string>
+    <string name="sync_jam_start_host">شروع لایو جم</string>
+    <string name="sync_jam_end_session">پایان جم</string>
+    <string name="sync_jam_become_dj">گرفتن کنترل پخش</string>
+    <string name="sync_jam_leave">خروج</string>
+    <string name="sync_jam_banner_hosting">لایو جم · میزبان</string>
+    <string name="sync_jam_quick_title">لایو جم</string>
+    <string name="sync_jam_quick_ready">گوش دادن همزمان با دستگاه‌های متصل</string>
+    <string name="sync_jam_settings_btn">تنظیمات جم</string>
+    <string name="sync_jam_settings_title">تنظیمات و منوی جم</string>
+    <string name="sync_jam_pair_required_title">برای شروع جم ابتدا دستگاهی را متصل کنید</string>
+    <string name="sync_jam_pair_required_body">ابتدا در تب دستگاه‌ها اتصال را برقرار کنید تا بتوانید جم و تنظیمات آن را اینجا مدیریت کنید.</string>
+    <string name="sync_jam_go_to_devices">رفتن به دستگاه‌ها</string>
+    <string name="sync_jam_device_name_label">نام نمایشی در جم</string>
+    <string name="sync_jam_save_name">ذخیره</string>
+    <string name="sync_jam_server_settings">سرور و تنظیمات اتصال</string>
+    <string name="jam_next_missing_prompt">آهنگ بعدی «%1$s» را ندارید</string>
+    <string name="jam_next_missing_download">دانلود کن</string>
+    <string name="jam_host_peer_missing_current">%1$s آهنگ «%2$s» را ندارد — رفتن به آهنگ مشترک بعدی؟</string>
+    <string name="jam_host_peer_missing_next">%1$s آهنگ بعدی «%2$s» را ندارد — رفتن به آهنگ مشترک؟</string>
+    <string name="jam_host_skip_shared">رد شدن</string>
+    <string name="jam_cover_lyrics_mode">حالت کاور و متن (بدون فایل صوتی)</string>
+    <string name="sync_jam_banner_synced">لایو جم · هم‌زمان با %1$s</string>
+    <string name="sync_toast_jam_started">لایو جم شروع شد</string>
+    <string name="sync_toast_jam_joined">به لایو جم متصل شدید</string>
+    <string name="sync_toast_jam_stopped">لایو جم پایان یافت</string>
+    <string name="sync_jam_pair_first">ابتدا در همگام‌سازی دستگاه‌ها، یک دستگاه را متصل کنید</string>
+    <string name="sync_jam_no_track">برای شروع لایو جم ابتدا یک آهنگ محلی پخش کنید</string>
+    <string name="sync_jam_missing_on_peers">%1$s هنوز این آهنگ را ندارد</string>
+    <string name="sync_jam_skip_shared">رفتن به آهنگ مشترک</string>
+    <string name="sync_jam_download_autoplay">دانلود و پخش خودکار</string>
+    <string name="sync_jam_waiting_autoplay">در حال دانلود — به محض اتمام پخش می‌شود…</string>
+    <string name="sync_handoff_continue_here">ادامه در گوشی</string>
+    <string name="sync_section_history">تاریخچه پخش در دستگاه‌های شما</string>
+    <string name="sync_history_play">پخش</string>
+
+    <!-- ظرفیت کاراکتری کارت متن و خروجی کلیپ استوری با لیریک -->
+    <string name="lyric_share_mode_photo">کارت عکس</string>
+    <string name="lyric_share_mode_video">کلیپ استوری</string>
+    <string name="lyrics_share_card_hint_budget">انتخاب خطوط بر اساس طول و تعداد کاراکتر بیت‌ها</string>
+    <string name="lyrics_share_budget_counter">%1$d خط · %2$d%%</string>
+    <string name="lyric_video_range_hint">یک خط را برای شروع لمس کنید، سپس خط پایان را بزنید (یا دوباره همان خط را برای تک‌خط)</string>
+    <string name="lyric_video_tap_end_hint">حالا خط پایان را لمس کنید (یا دوباره همان خط را برای یک خط)</string>
+    <string name="lyric_video_fine_tune">تنظیم دقیق</string>
+    <string name="lyric_video_reset_range">بازنشانی</string>
+    <string name="lyric_video_preview_outro">پایان</string>
+    <string name="lyric_video_duration_badge">زمان کلیپ: %1$s</string>
+    <string name="lyric_video_aspect_story">استوری ۹:۱۶</string>
+    <string name="lyric_video_aspect_square">مربعی ۱:۱</string>
+    <string name="lyric_video_theme_gradient">کاور</string>
+    <string name="lyric_video_theme_dark">تیره</string>
+    <string name="lyric_video_theme_light">روشن</string>
+    <string name="lyric_video_rendering">در حال ساخت کلیپ با لیریک…</string>
+    <string name="lyric_video_save">ذخیره در گالری</string>
+    <string name="lyric_video_share">اشتراک‌گذاری کلیپ</string>
+    <string name="lyric_video_saved_gallery">کلیپ در پوشه Movies/LogaRhythm ذخیره شد</string>
+    <string name="lyric_video_share_title">اشتراک‌گذاری کلیپ لیریک</string>
+    <string name="lyric_video_export_failed">ساخت کلیپ ناموفق بود. بازه یا فایل دیگری را امتحان کنید.</string>
+
+    <!-- پلی‌لیست‌های هوشمند جدید -->
+    <string name="smart_mix_unplayed_fresh">تازه‌های شنیده‌نشده</string>
+    <string name="smart_mix_unplayed_fresh_desc">آهنگ‌هایی که هنوز پخش نکرده‌اید، مرتب‌شده بر اساس خواننده‌ها و سبک‌های محبوبتان.</string>
+    <string name="smart_mix_rediscover">دوباره کشف کن</string>
+    <string name="smart_mix_rediscover_desc">آهنگ‌هایی که قبلاً کامل و با علاقه گوش می‌دادید و مدتی است سراغشان نرفته‌اید.</string>
+    <string name="smart_mix_no_skip_flow">پخش پیوسته بی‌ردکردن</string>
+    <string name="smart_mix_no_skip_flow_desc">آهنگ‌هایی با بالاترین نرخ شنیدن کامل که تقریباً هیچ‌وقت ردشان نمی‌کنید.</string>
+
+    <!-- ثبت خاطره روی لحظه آهنگ -->
+    <string name="song_moments_title">خاطره‌های این آهنگ</string>
+    <string name="song_moments_pin_at">ثبت خاطره روی لحظه %1$s</string>
+    <string name="song_moments_note_placeholder">یک یادداشت یا خاطره کوتاه برای این لحظه بنویسید…</string>
+    <string name="song_moments_photo_cd">عکس خاطره</string>
+    <string name="song_moments_add_photo">افزودن عکس</string>
+    <string name="song_moments_change_photo">تغییر عکس</string>
+    <string name="song_moments_save">ثبت خاطره</string>
+    <string name="song_moments_empty">هنوز خاطره‌ای برای این آهنگ ثبت نشده است. روی لحظه دلخواه یادداشت یا عکس بگذارید.</string>
+
+    <!-- تایمر خواب هوشمند (گزینه جمع‌وجور داخل دیالوگ تایمر) -->
+    <string name="sleep_timer_smart_fade_title">کاهش نرم صدا و تکان برای تمدید</string>
+    <string name="sleep_timer_smart_fade_subtitle">محو ۶۰ ثانیه‌ای صدا؛ با تکان گوشی در دقایق پایانی ۱۰ دقیقه اضافه می‌شود</string>
+
+    <!-- دانلود پلی‌لیست اسپاتیفای و جستجوی گوگل داخل اپ -->
+    <string name="download_source_web">وب</string>
+    <string name="download_tool_spotify_playlist">پلی‌لیست اسپاتیفای</string>
+    <string name="download_tool_web_search">جستجو در گوگل</string>
+    <string name="download_no_results_web_cta">جستجو و دانلود از گوگل داخل اپ</string>
+
+    <string name="spotify_import_title">دانلود از پلی‌لیست اسپاتیفای</string>
+    <string name="spotify_import_subtitle">لینک هر پلی‌لیست یا آلبوم عمومی اسپاتیفای را بگذارید و ترک‌های دلخواه را انتخاب کنید</string>
+    <string name="spotify_import_link_hint">https://open.spotify.com/playlist/…</string>
+    <string name="spotify_import_paste">چسباندن لینک</string>
+    <string name="spotify_import_load">بارگذاری</string>
+    <string name="spotify_import_error_invalid">لطفاً لینک معتبر یک پلی‌لیست یا آلبوم اسپاتیفای را وارد کنید.</string>
+    <string name="spotify_import_error_private">خواندن این پلی‌لیست ممکن نشد. مطمئن شوید روی حالت عمومی (Public) باشد.</string>
+    <string name="spotify_import_error_network">اتصال برای دریافت لیست اسپاتیفای برقرار نشد. اینترنت را بررسی و دوباره امتحان کنید.</string>
+    <string name="spotify_import_tracks_count">%1$d آهنگ</string>
+    <string name="spotify_import_owned_count">%1$d روی گوشی</string>
+    <string name="spotify_import_select_missing">نداشته‌ها (%1$d)</string>
+    <string name="spotify_import_select_all">انتخاب همه</string>
+    <string name="spotify_import_clear">پاک کردن</string>
+    <string name="spotify_import_on_device_badge">روی گوشی</string>
+    <string name="spotify_import_create_playlist_title">ساخت خودکار پلی‌لیست داخل اپ</string>
+    <string name="spotify_import_create_playlist_desc">آهنگ‌های موجود و جدیداً دانلودشده را خودکار در یک پلی‌لیست مرتب می‌کند</string>
+    <string name="spotify_import_download_selected">دانلود موارد انتخابی (%1$d)</string>
+    <string name="spotify_import_save_playlist_only">ساخت پلی‌لیست</string>
+    <string name="spotify_import_public_note">برای پلی‌لیست‌ها و آلبوم‌های عمومی اسپاتیفای بدون نیاز به لاگین کار می‌کند.</string>
+
+    <string name="web_browser_search_hint">جستجو در گوگل یا آدرس سایت…</string>
+    <string name="web_browser_forward_cd">جلو</string>
+    <string name="web_browser_reload_cd">بارگذاری مجدد</string>
+    <string name="web_browser_chip_persian">دانلود آهنگ فارسی</string>
+    <string name="web_browser_chip_mp3_320">کیفیت ۳۲۰</string>
+    <string name="web_browser_view_downloads">صف دانلود (%1$d)</string>
+    <string name="web_browser_download_queued">به صف دانلود لوگاریتم اضافه شد</string>
+    <string name="web_browser_not_audio_file">در این بخش فقط فایل‌های صوتی مستقیم (MP3/M4A/FLAC) دانلود می‌شوند</string>
+    <string name="web_browser_audio_found">%1$d لینک صوتی در این صفحه پیدا شد</string>
+    <string name="web_browser_confirm_title">شروع دانلود فایل صوتی؟</string>
+    <string name="web_browser_confirm_desc">این فایل به صف دانلود اضافه شود؟</string>
+    <string name="web_browser_confirm_go_downloads">دانلود و رفتن به صف</string>
+    <string name="web_browser_confirm_stay">دانلود و ماندن در صفحه</string>
+
+    <string name="download_group_active">در حال دانلود (%1$d)</string>
+    <string name="download_group_failed">خطادار (%1$d)</string>
+    <string name="download_group_saved">دانلودشده و تاریخچه (%1$d)</string>
+
+    <string name="lyric_video_set_start">تعیین شروع</string>
+    <string name="lyric_video_set_end">تعیین پایان</string>
+    <string name="lyric_video_single_line">تک‌خط</string>
+    <string name="settings_lyrics_crowdsource_title">اشتراک‌گذاری ناشناس لیریک</string>
+    <string name="settings_lyrics_crowdsource_desc">ارسال ناشناس متن آهنگ‌های واردشده/ویرایش‌شده و استفاده از آرشیو لیریک کاربران</string>
+
+    <string name="settings_folder_visible_badge">نمایش در کتابخانه</string>
+    <string name="settings_folder_action_hide">مخفی کن</string>
+    <string name="settings_folder_action_show">نمایش بده</string>
+    <string name="tag_editor_field_mood">حالت (Mood)</string>
+    <string name="tag_editor_field_vibe">فضا / حس (Vibe)</string>
+    <string name="song_moment_popup_label">لحظه ثبت‌شده</string>
+
+    <!-- کنترل از راه دور دستگاه‌ها و صف جم -->
+    <string name="sync_controlling_remote">در حال کنترل %1$s</string>
+    <string name="sync_open_remote_player">باز کردن پلیر</string>
+    <string name="sync_back_to_this_phone">همین گوشی</string>
+    <string name="sync_remote_devices_header">دستگاه‌های متصل لوگاریتم</string>
+    <string name="sync_auto_download_jam_next">دانلود خودکار آهنگ‌های بعدی جم در پس‌زمینه</string>
 </resources>
 

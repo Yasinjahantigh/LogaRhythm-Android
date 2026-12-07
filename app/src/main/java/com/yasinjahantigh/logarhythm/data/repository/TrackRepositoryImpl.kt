@@ -483,6 +483,8 @@ class TrackRepositoryImpl @Inject constructor(
                 trackNumber = existing.trackNumber,
                 discNumber = existing.discNumber,
                 composer = existing.composer,
+                mood = existing.mood,
+                vibe = existing.vibe,
                 dateModified = existing.dateModified
             )
             musicDao.getTrackByIdOnce(id)?.toDomain()
@@ -503,6 +505,8 @@ class TrackRepositoryImpl @Inject constructor(
             val cleanAlbumArtist = edit.albumArtist.trim()
             val cleanGenre = edit.genre.trim().ifBlank { "Unknown Genre" }
             val cleanComposer = edit.composer.trim()
+            val cleanMood = edit.mood.trim()
+            val cleanVibe = edit.vibe.trim()
 
             fun textEdit(newValue: String, oldValue: String, placeholder: String): String? {
                 val old = oldValue.trim()
@@ -515,9 +519,10 @@ class TrackRepositoryImpl @Inject constructor(
             val year = edit.year.coerceAtLeast(0)
             val trackNumber = edit.trackNumber.coerceAtLeast(0)
             val discNumber = edit.discNumber.coerceAtLeast(0)
+            val editArtwork = edit.artwork
             val artworkEdit: ByteArray? = when {
                 edit.removeArtwork -> ByteArray(0)
-                edit.artwork != null && edit.artwork.isNotEmpty() -> edit.artwork
+                editArtwork != null && editArtwork.isNotEmpty() -> editArtwork
                 else -> null
             }
             val tagEdit = TagEdit(
@@ -530,6 +535,8 @@ class TrackRepositoryImpl @Inject constructor(
                 trackNumber = if (trackNumber == existing.trackNumber) null else trackNumber,
                 discNumber = if (discNumber == existing.discNumber) null else discNumber,
                 composer = rawEdit(cleanComposer, existing.composer),
+                mood = rawEdit(cleanMood, existing.mood),
+                vibe = rawEdit(cleanVibe, existing.vibe),
                 artwork = artworkEdit,
                 artworkMime = edit.artworkMime.takeIf { artworkEdit != null && artworkEdit.isNotEmpty() }
             )
@@ -564,6 +571,8 @@ class TrackRepositoryImpl @Inject constructor(
                 trackNumber = trackNumber,
                 discNumber = discNumber,
                 composer = cleanComposer,
+                mood = cleanMood,
+                vibe = cleanVibe,
                 dateModified = System.currentTimeMillis() / 1000
             )
             ArtworkVersionStore.bump(existing.uri)

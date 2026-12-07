@@ -9,7 +9,9 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.yasinjahantigh.logarhythm.core.logging.SharedLog
 import com.yasinjahantigh.logarhythm.core.utils.AudioArtworkFetcher
+import com.yasinjahantigh.logarhythm.data.analytics.AppLog
 import com.yasinjahantigh.logarhythm.data.analytics.AppLogBuffer
 import com.yasinjahantigh.logarhythm.data.analytics.CrashReportHandler
 import com.yasinjahantigh.logarhythm.data.analytics.CrashUploadWorker
@@ -50,6 +52,14 @@ class LogaRhythmApp : Application(), ImageLoaderFactory, Configuration.Provider 
     override fun onCreate() {
         super.onCreate()
         appLogBuffer.initPersistence(this)
+        SharedLog.sink = SharedLog.Sink { level, tag, message, throwable ->
+            when (level) {
+                SharedLog.Level.DEBUG -> AppLog.d(tag, message)
+                SharedLog.Level.INFO -> AppLog.i(tag, message)
+                SharedLog.Level.WARN -> AppLog.w(tag, message, throwable)
+                SharedLog.Level.ERROR -> AppLog.e(tag, message, throwable)
+            }
+        }
         CrashReportHandler.install(this, appLogBuffer, installReporter.get())
         // Move notification channels, WorkManager initialization, and install ping off the main thread
         // so cold startup reaches the first Compose frame without stalling on disk or binder I/O.

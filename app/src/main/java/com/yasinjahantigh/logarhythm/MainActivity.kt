@@ -40,6 +40,7 @@ import com.yasinjahantigh.logarhythm.data.analytics.InstallReporter
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.data.datastore.ThemePreferences
 import com.yasinjahantigh.logarhythm.data.download.ShareLinkResolver
+import com.yasinjahantigh.logarhythm.data.sync.SyncManager
 import com.yasinjahantigh.logarhythm.data.update.UpdateManager
 import com.yasinjahantigh.logarhythm.feature.onboarding.OnboardingScreen
 import com.yasinjahantigh.logarhythm.feature.settings.PrivacyConsentSheet
@@ -81,7 +82,11 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var diagnosticSnapshotCollector: DiagnosticSnapshotCollector
 
+    @Inject
+    lateinit var syncManager: SyncManager
+
     private var shareEventSeq by mutableStateOf(0)
+    private var syncEventSeq by mutableStateOf(0)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -90,7 +95,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingShare(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_VIEW) {
+            val dataUri = intent.data
+            if (dataUri != null &&
+                dataUri.scheme.equals("logarhythm", ignoreCase = true) &&
+                dataUri.host.equals("sync", ignoreCase = true)
+            ) {
+                syncManager.submitIncomingDeepLink(dataUri.toString())
+                syncEventSeq++
+                return
+            }
+        }
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!shared.isNullOrBlank()) {
                 shareLinkResolver.submitIncomingText(shared)
@@ -102,10 +119,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         librarySync.onForeground()
+        syncManager.onForeground()
         playerController.reconnectIfNeeded()
     }
 
     override fun onStop() {
+        syncManager.onBackground()
         librarySync.onBackground()
         super.onStop()
     }
@@ -285,7 +304,8 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 MainScreen(
                                     seedTint = seedArtworkColor,
-                                    shareEventSeq = shareEventSeq
+                                    shareEventSeq = shareEventSeq,
+                                    syncEventSeq = syncEventSeq
                                 )
                             }
                         }

@@ -72,7 +72,8 @@ class DownloadWorker @AssistedInject constructor(
     private val events: DownloadEvents,
     private val lrclibLyricsSource: LrclibLyricsSource,
     private val sourceRouter: DownloadSourceRouter,
-    private val deezerClient: DeezerClient
+    private val deezerClient: DeezerClient,
+    private val directWebDownloader: DirectWebDownloader
 ) : CoroutineWorker(appContext, params) {
 
     private val downloadId: String
@@ -99,6 +100,7 @@ class DownloadWorker @AssistedInject constructor(
             downloader.cancel(id)
             saavnDownloader.cancel(id)
             radioJavanDownloader.cancel(id)
+            directWebDownloader.cancel(id)
             markCancelled(id)
             throw cancelled
         } catch (_: YoutubeDL.CanceledException) {
@@ -171,6 +173,7 @@ class DownloadWorker @AssistedInject constructor(
                 downloader.cancel(id)
                 saavnDownloader.cancel(id)
                 radioJavanDownloader.cancel(id)
+                directWebDownloader.cancel(id)
                 throw cancelled
             } catch (pipeline: DownloadPipelineException) {
                 metadataJob.cancel()
@@ -202,7 +205,8 @@ class DownloadWorker @AssistedInject constructor(
 
         val finalTitle = resolved?.title ?: outcome.title
         val finalArtist = resolved?.artist ?: outcome.artist
-        val finalAlbum = item.album.ifBlank { resolved?.album.orEmpty() }
+        // Prefer canonical original album from metadata resolver (important for playlist imports like Spotify)
+        val finalAlbum = resolved?.album?.takeIf { it.isNotBlank() } ?: item.album
         val finalArtwork = resolved?.artworkUrl ?: outcome.artworkUrl ?: item.artworkUrl
         val finalTrackNumber = item.trackNumber.takeIf { it > 0 } ?: resolved?.trackNumber
 
@@ -236,6 +240,27 @@ class DownloadWorker @AssistedInject constructor(
         channel: Channel<ProgressEvent>
     ): DownloadOutcome {
         val dir = workspace.dirFor(item.id)
+        if (item.source == DownloadSource.WEB_DIRECT) {
+            val file = directWebDownloader.download(
+                downloadUrl = item.sourceUrl,
+                downloadId = item.id,
+                workspace = dir
+            ) { progress, eta, line ->
+                channel.trySend(ProgressEvent(progress, eta, line))
+            }
+            return DownloadOutcome(
+                file = file,
+                usedFallback = false,
+                title = title,
+                artist = artist,
+                artworkUrl = artwork,
+                candidateTrackId = item.videoId.ifBlank { item.id },
+                candidateSource = DownloadSource.WEB_DIRECT,
+                candidateTitle = title,
+                candidateArtist = artist,
+                candidateDurationMs = item.durationMs
+            )
+        }
         if (item.source == DownloadSource.RADIOJAVAN) {
             val started = System.nanoTime()
             try {
@@ -448,17 +473,46 @@ class DownloadWorker @AssistedInject constructor(
 
         downloader.findUsableFile(dir)?.let { return it }
 
-        if (DownloadErrorClassifier.isSiteChange(firstError.kind)) {
-            AppLog.i("Download", "Site change detected id=${item.id}, updating yt-dlp before retry")
-            runtime.updateAndVerify()
+        if (DownloadErrorClassifier.isFormatUnavailableError(firstError.message)) {
+            AppLog.i("Download", "Format unavailable id=${item.id}, retrying with default yt-dlp clients")
             try {
-                return downloadOnce(item, url, videoId, dir, channel)
+                return downloadOnce(item, url, videoId, dir, channel, useDefaultClients = true)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (canceled: YoutubeDL.CanceledException) {
                 throw canceled
-            } catch (_: DownloadPipelineException) {
+            } catch (retryErr: DownloadPipelineException) {
                 downloader.findUsableFile(dir)?.let { return it }
+                if (!DownloadErrorClassifier.isGenuineUpdateError(retryErr.kind, retryErr.message)) {
+                    throw retryErr
+                }
+            }
+        }
+
+        if (DownloadErrorClassifier.isGenuineUpdateError(firstError.kind, firstError.message)) {
+            AppLog.i("Download", "Site change detected id=${item.id}, verifying yt-dlp before retry")
+            val updateState = runtime.updateAndVerify()
+            try {
+                return downloadOnce(item, url, videoId, dir, channel, useDefaultClients = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (canceled: YoutubeDL.CanceledException) {
+                throw canceled
+            } catch (retryErr: DownloadPipelineException) {
+                downloader.findUsableFile(dir)?.let { return it }
+                val runtimeVerifiedCurrent = updateState is YtdlpUpdateState.UpToDate ||
+                    updateState is YtdlpUpdateState.Ready
+                if (runtimeVerifiedCurrent &&
+                    retryErr.kind == DownloadErrorKind.UPDATE &&
+                    !DownloadErrorClassifier.isBotOrSignInError(retryErr.message)
+                ) {
+                    // yt-dlp is confirmed current; never tell the user to update an already up-to-date binary.
+                    throw DownloadPipelineException(DownloadErrorKind.CONTENT, retryErr.message ?: "Download failed", retryErr.cause)
+                }
+                if (updateState is YtdlpUpdateState.Failed && updateState.kind == DownloadErrorKind.NETWORK) {
+                    throw DownloadPipelineException(DownloadErrorKind.NETWORK, retryErr.message ?: "Download failed", retryErr.cause)
+                }
+                throw retryErr
             }
         }
         throw firstError
@@ -512,10 +566,11 @@ class DownloadWorker @AssistedInject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
-                YtDlpSearchService.Outcome(emptyList(), DownloadErrorClassifier.classify(err.message, err))
+                ExternalSearchOutcome(emptyList(), DownloadErrorClassifier.classify(err.message, err))
             }
-            if (scOutcome.failure != null && scOutcome.results.isEmpty()) {
-                failureOut?.record(DownloadPipelineException(scOutcome.failure, "SoundCloud search failed (${scOutcome.failure.raw})"))
+            val scFailure = scOutcome.failure
+            if (scFailure != null && scOutcome.results.isEmpty()) {
+                failureOut?.record(DownloadPipelineException(scFailure, "SoundCloud search failed (${scFailure.raw})"))
             }
             val scMatch = DownloadSafetyVerifier.findBestMatch(
                 expectedSource = DownloadSource.SOUNDCLOUD,
@@ -570,10 +625,11 @@ class DownloadWorker @AssistedInject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
-                YtDlpSearchService.Outcome(emptyList(), DownloadErrorClassifier.classify(err.message, err))
+                ExternalSearchOutcome(emptyList(), DownloadErrorClassifier.classify(err.message, err))
             }
-            if (ytOutcome.failure != null && ytOutcome.results.isEmpty()) {
-                failureOut?.record(DownloadPipelineException(ytOutcome.failure, "YouTube search failed (${ytOutcome.failure.raw})"))
+            val ytFailure = ytOutcome.failure
+            if (ytFailure != null && ytOutcome.results.isEmpty()) {
+                failureOut?.record(DownloadPipelineException(ytFailure, "YouTube search failed (${ytFailure.raw})"))
             }
             val ytMatch = DownloadSafetyVerifier.findBestMatch(
                 expectedSource = expectedSource,
@@ -746,11 +802,12 @@ class DownloadWorker @AssistedInject constructor(
         url: String,
         videoId: String,
         dir: File,
-        channel: Channel<ProgressEvent>
+        channel: Channel<ProgressEvent>,
+        useDefaultClients: Boolean = false
     ): File {
         val abr = item.quality.prefValue.toIntOrNull()?.takeIf { it > 0 }
         return try {
-            downloader.download(url, videoId, item.id, dir, abr) { p, e, line ->
+            downloader.download(url, videoId, item.id, dir, abr, useDefaultClients) { p, e, line ->
                 channel.trySend(ProgressEvent(p, e, line))
             }
         } catch (cancelled: CancellationException) {
@@ -866,7 +923,14 @@ class DownloadWorker @AssistedInject constructor(
                 "Saved id=$id src=${outcome.candidateSource ?: item.source} fallback=${outcome.usedFallback} bytes=${saved.sizeBytes} tag=${tagOutcome.status}"
             )
             notifications.notifyFinished(id, outcome.title, true, null)
-            events.emitSaved(DownloadSavedEvent(outcome.title, outcome.usedFallback))
+            events.emitSaved(
+                DownloadSavedEvent(
+                    title = outcome.title,
+                    usedFallback = outcome.usedFallback,
+                    mediaStoreId = saved.mediaStoreId,
+                    downloadId = id
+                )
+            )
             workspace.cleanup(id)
         }
 

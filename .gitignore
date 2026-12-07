@@ -5,8 +5,11 @@
 
 # Gradle / Kotlin
 .gradle/
+.gradle-home/
+.gradle-acl-report/
 .kotlin/
 build/
+*/build/
 app/build/
 app/release/
 captures/
@@ -17,13 +20,28 @@ gradle/gradle-daemon-jvm.properties
 # Local configuration
 local.properties
 .env
+.env.*
+!.env.example
 
 # Signing and secrets
 *.jks
 *.keystore
+*.p12
+*.pem
+*.key
 keystore.properties
 keystore_base64.txt
 KEYSTORE_INFO.txt
+
+# Local release builder & logs
+build-release.ps1
+Build-LogaRhythm.bat
+.build-timings.json
+release-out/
+release-win/
+*.log
+hs_err_pid*.log
+replay_pid*.log
 
 # Build outputs
 *.apk

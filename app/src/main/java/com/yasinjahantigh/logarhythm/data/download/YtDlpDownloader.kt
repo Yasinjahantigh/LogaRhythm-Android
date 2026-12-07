@@ -25,12 +25,13 @@ class YtDlpDownloader @Inject constructor(
         downloadId: String,
         workspace: File,
         qualityAbrKbps: Int? = null,
+        useDefaultClients: Boolean = false,
         onProgress: (Float, Long, String) -> Unit
     ): File {
         val safeId = DownloadTitleParser.sanitizeFileName(videoId)
         cookies.withTempCookieFile { cookiePath ->
             val request = YoutubeDLRequest(url).apply {
-                DownloadCommand.downloadOptions(workspace, safeId, cookiePath, qualityAbrKbps)
+                DownloadCommand.downloadOptions(workspace, safeId, cookiePath, qualityAbrKbps, useDefaultClients)
                     .forEach { (option, argument) ->
                         if (argument == null) addOption(option) else addOption(option, argument)
                     }

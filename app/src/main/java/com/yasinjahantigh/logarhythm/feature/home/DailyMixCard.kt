@@ -142,9 +142,21 @@ fun DailyMixCard(
 }
 
 @Composable
-private fun MixArtworkCollage(tracks: List<Track>, modifier: Modifier = Modifier) {
+fun MixArtworkCollage(tracks: List<Track>, modifier: Modifier = Modifier) {
+    MixArtworkCollageFromUris(
+        artworkUris = tracks.map { it.artworkUri },
+        modifier = modifier
+    )
+}
+
+@Composable
+fun MixArtworkCollageFromUris(
+    artworkUris: List<String?>,
+    modifier: Modifier = Modifier,
+    cornerRadius: androidx.compose.ui.unit.Dp = 16.dp
+) {
     Row(
-        modifier = modifier.clip(RoundedCornerShape(16.dp)),
+        modifier = modifier.clip(RoundedCornerShape(cornerRadius)),
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         repeat(2) { column ->
@@ -154,11 +166,11 @@ private fun MixArtworkCollage(tracks: List<Track>, modifier: Modifier = Modifier
             ) {
                 repeat(2) { row ->
                     val index = column * 2 + row
-                    val track = tracks.getOrNull(index)
+                    val uri = artworkUris.getOrNull(index)
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        if (!track?.artworkUri.isNullOrBlank()) {
+                        if (!uri.isNullOrBlank()) {
                             AsyncImage(
-                                model = track?.artworkUri,
+                                model = uri,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
@@ -197,7 +209,9 @@ fun DailyMixDetailBottomSheet(
     onPlayAll: () -> Unit,
     onShufflePlay: () -> Unit,
     onTrackClick: (Int) -> Unit,
-    onRebuildWithAi: () -> Unit = {}
+    onRebuildWithAi: () -> Unit = {},
+    titleOverride: String? = null,
+    descriptionOverride: String? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val titleRes = when (mix.id) {
@@ -210,8 +224,8 @@ fun DailyMixDetailBottomSheet(
         "daily_mix_2" -> R.string.daily_mix_desc_rediscover
         else -> R.string.daily_mix_desc_discovery
     }
-    val displayTitle = stringResource(titleRes)
-    val displayDescription = stringResource(descriptionRes)
+    val displayTitle = titleOverride?.takeIf { it.isNotBlank() } ?: stringResource(titleRes)
+    val displayDescription = descriptionOverride ?: stringResource(descriptionRes)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,

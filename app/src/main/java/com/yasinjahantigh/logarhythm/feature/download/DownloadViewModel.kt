@@ -15,12 +15,18 @@ import com.yasinjahantigh.logarhythm.data.download.StreamPreviewPlayer
 import com.yasinjahantigh.logarhythm.data.download.StreamPreviewState
 import com.yasinjahantigh.logarhythm.data.download.YtDlpRuntime
 import com.yasinjahantigh.logarhythm.data.download.YtdlpUpdateState
+import com.yasinjahantigh.logarhythm.data.download.DirectWebDownloader
 import com.yasinjahantigh.logarhythm.data.download.metadata.DeezerClient
+import com.yasinjahantigh.logarhythm.data.download.metadata.SpotifyImportErrorKind
+import com.yasinjahantigh.logarhythm.data.download.metadata.SpotifyImportResult
+import com.yasinjahantigh.logarhythm.data.download.metadata.SpotifyImportedPlaylist
+import com.yasinjahantigh.logarhythm.data.download.metadata.SpotifyPlaylistClient
 import com.yasinjahantigh.logarhythm.data.download.radiojavan.RadioJavanClient
 import com.yasinjahantigh.logarhythm.data.download.saavn.SaavnClient
 import com.yasinjahantigh.logarhythm.data.radar.ArtistFollowRepository
 import com.yasinjahantigh.logarhythm.data.radar.ReleaseRadarService
 import com.yasinjahantigh.logarhythm.domain.download.ArtistMerger
+import com.yasinjahantigh.logarhythm.domain.download.DownloadTitleParser
 import com.yasinjahantigh.logarhythm.domain.download.PersonalizedDiscoveryFeed
 import com.yasinjahantigh.logarhythm.domain.model.DownloadErrorKind
 import com.yasinjahantigh.logarhythm.domain.model.DownloadItem
@@ -31,6 +37,7 @@ import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
 import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.repository.DownloadRepository
+import com.yasinjahantigh.logarhythm.domain.repository.PlaylistRepository
 import com.yasinjahantigh.logarhythm.domain.repository.StatsRepository
 import com.yasinjahantigh.logarhythm.domain.repository.TrackRepository
 import com.yasinjahantigh.logarhythm.playback.PlayerController
@@ -78,6 +85,8 @@ class DownloadViewModel @Inject constructor(
     private val sourceRouter: com.yasinjahantigh.logarhythm.data.download.DownloadSourceRouter,
     private val trackRepository: TrackRepository,
     private val statsRepository: StatsRepository,
+    private val spotifyPlaylistClient: SpotifyPlaylistClient,
+    private val playlistRepository: PlaylistRepository,
     savedStateHandle: androidx.lifecycle.SavedStateHandle
 ) : ViewModel() {
 
@@ -204,6 +213,7 @@ class DownloadViewModel @Inject constructor(
             sourceRouter.ensureFreshRanking(force = false)
         }
         loadDiscoveryFeeds()
+        observeCompletedSpotifyPlaylistTracks()
         val initialQuery = savedStateHandle.get<String>("query")?.trim().orEmpty()
         if (initialQuery.isNotBlank()) {
             _query.value = initialQuery
@@ -240,6 +250,9 @@ class DownloadViewModel @Inject constructor(
                     _query.value = resolved.query
                     search(resolved.query)
                 }
+                is ResolvedShareAction.ImportSpotifyPlaylist -> {
+                    openSpotifyImport(resolved.url)
+                }
                 null -> Unit
             }
         }
@@ -269,6 +282,10 @@ class DownloadViewModel @Inject constructor(
     fun search(term: String = _query.value) {
         val trimmed = term.trim()
         if (trimmed.isBlank()) return
+        if (SpotifyPlaylistClient.isSpotifyPlaylistOrAlbumLink(trimmed)) {
+            openSpotifyImport(trimmed)
+            return
+        }
         val category = _categoryFilter.value
         val source = _sourceFilter.value
         _query.value = trimmed
@@ -623,6 +640,240 @@ class DownloadViewModel @Inject constructor(
 
     fun clearAlbumSummary() {
         _albumSummary.value = null
+    }
+
+    // ── Spotify Playlist / Album Importer ────────────────────────────────────────
+
+    data class SpotifyImportUiState(
+        val isOpen: Boolean = false,
+        val linkInput: String = "",
+        val loading: Boolean = false,
+        val queueing: Boolean = false,
+        val playlist: SpotifyImportedPlaylist? = null,
+        val ownedTrackIds: Map<String, String> = emptyMap(),
+        val error: SpotifyImportErrorKind? = null
+    )
+
+    private val _spotifyImport = MutableStateFlow(SpotifyImportUiState())
+    val spotifyImport: StateFlow<SpotifyImportUiState> = _spotifyImport.asStateFlow()
+
+    /** Maps normalized track titles of pending Spotify imports to the target local playlist ID. */
+    private val pendingSpotifyPlaylistTargets = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private var spotifyFetchJob: Job? = null
+
+    fun openSpotifyImport(initialUrl: String = "") {
+        val clean = initialUrl.trim()
+        _spotifyImport.value = SpotifyImportUiState(
+            isOpen = true,
+            linkInput = clean.ifBlank { _spotifyImport.value.linkInput },
+            playlist = if (clean.isNotBlank()) null else _spotifyImport.value.playlist,
+            ownedTrackIds = if (clean.isNotBlank()) emptyMap() else _spotifyImport.value.ownedTrackIds
+        )
+        if (clean.isNotBlank()) {
+            loadSpotifyPlaylist(clean)
+        }
+    }
+
+    fun onSpotifyLinkChange(value: String) {
+        _spotifyImport.value = _spotifyImport.value.copy(linkInput = value, error = null)
+    }
+
+    fun dismissSpotifyImport() {
+        if (_spotifyImport.value.queueing) return
+        spotifyFetchJob?.cancel()
+        _spotifyImport.value = _spotifyImport.value.copy(isOpen = false, loading = false)
+    }
+
+    fun loadSpotifyPlaylist(rawUrl: String = _spotifyImport.value.linkInput) {
+        val input = rawUrl.trim()
+        if (input.isBlank()) {
+            _spotifyImport.value = _spotifyImport.value.copy(error = SpotifyImportErrorKind.INVALID_LINK)
+            return
+        }
+        spotifyFetchJob?.cancel()
+        spotifyFetchJob = viewModelScope.launch {
+            _spotifyImport.value = _spotifyImport.value.copy(
+                linkInput = input,
+                loading = true,
+                error = null
+            )
+            when (val res = spotifyPlaylistClient.fetchPlaylist(input)) {
+                is SpotifyImportResult.Success -> {
+                    val owned = matchOwnedSpotifyTracks(res.playlist)
+                    _spotifyImport.value = _spotifyImport.value.copy(
+                        loading = false,
+                        playlist = res.playlist,
+                        ownedTrackIds = owned,
+                        error = null
+                    )
+                }
+                is SpotifyImportResult.Failure -> {
+                    _spotifyImport.value = _spotifyImport.value.copy(
+                        loading = false,
+                        playlist = null,
+                        ownedTrackIds = emptyMap(),
+                        error = res.kind
+                    )
+                }
+            }
+        }
+    }
+
+    fun confirmSpotifyDownload(
+        selectedIndices: Set<Int>,
+        createLocalPlaylist: Boolean,
+        onQueued: () -> Unit = {}
+    ) {
+        val state = _spotifyImport.value
+        val playlist = state.playlist ?: return
+        if (state.queueing || selectedIndices.isEmpty()) return
+
+        viewModelScope.launch {
+            _spotifyImport.value = state.copy(queueing = true)
+            val chosenTracks = selectedIndices.sorted().mapNotNull { playlist.tracks.getOrNull(it) }
+            val ownedMap = state.ownedTrackIds
+
+            var targetPlaylistId: Long? = null
+            if (createLocalPlaylist && playlist.title.isNotBlank()) {
+                val existing = runCatching { playlistRepository.getAllPlaylists().first() }
+                    .getOrDefault(emptyList())
+                    .firstOrNull { it.name.equals(playlist.title, ignoreCase = true) }
+                targetPlaylistId = existing?.id ?: runCatching {
+                    playlistRepository.createPlaylist(playlist.title)
+                }.getOrNull()
+
+                if (targetPlaylistId != null) {
+                    val alreadyOwnedIds = chosenTracks.mapNotNull { ownedMap[it.id] }.distinct()
+                    if (alreadyOwnedIds.isNotEmpty()) {
+                        runCatching { playlistRepository.addTracksToPlaylist(targetPlaylistId, alreadyOwnedIds) }
+                    }
+                }
+            }
+
+            val toDownload = chosenTracks.mapIndexedNotNull { idx, spTrack ->
+                if (ownedMap.containsKey(spTrack.id)) return@mapIndexedNotNull null
+                if (targetPlaylistId != null) {
+                    val normKey = ReleaseRadarService.normalizeTrackTitle(spTrack.title)
+                    if (normKey.isNotBlank()) {
+                        pendingSpotifyPlaylistTargets[normKey] = targetPlaylistId
+                    }
+                }
+                DownloadSearchResult(
+                    id = "sp_${spTrack.id}",
+                    title = spTrack.title,
+                    artist = spTrack.artist,
+                    source = DownloadSource.ITUNES,
+                    url = "https://open.spotify.com/track/${spTrack.id}",
+                    durationMs = spTrack.durationMs,
+                    thumbnailUrl = spTrack.artworkUrl
+                        ?: if (playlist.type.equals("album", ignoreCase = true)) playlist.artworkUrl else null,
+                    kind = DownloadResultKind.TRACK,
+                    album = spTrack.album,
+                    albumArtist = "",
+                    trackNumber = idx + 1,
+                    hasReadyAudio = false
+                )
+            }
+
+            val queued = if (toDownload.isNotEmpty()) {
+                runCatching { repository.enqueueBatch(toDownload) }.getOrDefault(0)
+            } else {
+                0
+            }
+            if (queued > 0) {
+                notifications.notifyAlbumQueued(playlist.title, queued)
+                _albumSummary.value = AlbumDownloadSummary(playlist.title, queued, 0, found = true)
+            }
+            _spotifyImport.value = _spotifyImport.value.copy(queueing = false, isOpen = false)
+            if (queued > 0) onQueued()
+        }
+    }
+
+    private fun matchOwnedSpotifyTracks(playlist: SpotifyImportedPlaylist): Map<String, String> {
+        val map = ownedTrackMap.value
+        if (map.isEmpty()) return emptyMap()
+        val matched = LinkedHashMap<String, String>()
+        for (spTrack in playlist.tracks) {
+            val probe = DownloadSearchResult(
+                id = spTrack.id,
+                title = spTrack.title,
+                artist = spTrack.artist,
+                source = DownloadSource.ITUNES,
+                url = "",
+                durationMs = spTrack.durationMs,
+                thumbnailUrl = null
+            )
+            findLocalTrack(probe)?.let { local ->
+                matched[spTrack.id] = local.id
+            }
+        }
+        return matched
+    }
+
+    private fun observeCompletedSpotifyPlaylistTracks() {
+        viewModelScope.launch {
+            events.saved.collect { saved ->
+                if (pendingSpotifyPlaylistTargets.isEmpty()) return@collect
+                val mediaId = saved.mediaStoreId ?: return@collect
+                val normTitle = ReleaseRadarService.normalizeTrackTitle(saved.title)
+                val playlistId = pendingSpotifyPlaylistTargets.remove(normTitle) ?: return@collect
+                runCatching {
+                    playlistRepository.addTrackToPlaylist(playlistId, "local:$mediaId")
+                }
+            }
+        }
+    }
+
+    // ── Direct Web Audio Download (In-App Google / Web Music Browser) ───────────
+
+    fun enqueueDirectWebAudio(
+        audioUrl: String,
+        suggestedTitle: String = "",
+        pageTitle: String = ""
+    ): Boolean {
+        val cleanUrl = audioUrl.trim()
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
+            !cleanUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return false
+        }
+        val rawName = suggestedTitle.trim()
+            .ifBlank { deriveTitleFromUrl(cleanUrl) }
+            .ifBlank { pageTitle.trim() }
+            .ifBlank { "Web Track" }
+        val (parsedArtist, parsedTitle) = DownloadTitleParser.parse(rawName, "", "")
+        val finalTitle = parsedTitle.ifBlank { rawName }
+        val finalArtist = parsedArtist.ifBlank {
+            pageTitle.trim().takeIf { it.isNotBlank() && !it.equals(finalTitle, ignoreCase = true) }
+                ?.substringBefore('|')?.substringBefore('–')?.trim().orEmpty()
+        }
+
+        val result = DownloadSearchResult(
+            id = "web_${cleanUrl.hashCode().toUInt().toString(16)}",
+            title = finalTitle.take(120),
+            artist = finalArtist.take(100),
+            source = DownloadSource.WEB_DIRECT,
+            url = cleanUrl,
+            durationMs = 0L,
+            thumbnailUrl = null,
+            kind = DownloadResultKind.TRACK,
+            hasReadyAudio = true
+        )
+        viewModelScope.launch { repository.enqueue(result) }
+        return true
+    }
+
+    private fun deriveTitleFromUrl(url: String): String {
+        val path = url.substringBefore('?').substringBefore('#')
+        val segment = path.substringAfterLast('/', "")
+        if (segment.isBlank()) return ""
+        val decoded = runCatching { java.net.URLDecoder.decode(segment, "UTF-8") }.getOrDefault(segment)
+        return decoded
+            .substringBeforeLast('.')
+            .replace(Regex("""[_\-]+"""), " ")
+            .replace(Regex("""\b(128|192|256|320)\s*(kbps)?\b""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
     }
 
     fun cancel(item: DownloadItem) {

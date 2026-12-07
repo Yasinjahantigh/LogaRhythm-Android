@@ -32,6 +32,7 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,6 +66,8 @@ fun SleepTimerDialog(
     onSetTimerTracks: (Int) -> Unit = {},
     onSetEndOfTrack: () -> Unit = { onSetTimerTracks(1) },
     onCancelTimer: () -> Unit,
+    smartFadeEnabled: Boolean = true,
+    onToggleSmartFade: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val isTimerActive = remainingMs != null || remainingTracks != null
@@ -375,6 +378,36 @@ fun SleepTimerDialog(
                             }
                         }
                     }
+                }
+
+                // Subtle optional Smart Fade & Shake-to-Extend toggle (kept strictly inside this dialog)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleSmartFade(!smartFadeEnabled) }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .testTag("sleep_timer_smart_fade_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.sleep_timer_smart_fade_title),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.sleep_timer_smart_fade_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = smartFadeEnabled,
+                        onCheckedChange = onToggleSmartFade,
+                        modifier = Modifier.testTag("sleep_timer_smart_fade_switch")
+                    )
                 }
             }
         },

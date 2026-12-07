@@ -6,13 +6,18 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.data.lyrics.LyricsTranslationService
+import com.yasinjahantigh.logarhythm.data.sync.SyncManager
 import com.yasinjahantigh.logarhythm.domain.model.LyricLine
 import com.yasinjahantigh.logarhythm.domain.model.Lyrics
+import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.lyrics.LrcParser
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsInstrumentalDetector
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsMismatch
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.repository.LyricsRepository
+import com.yasinjahantigh.logarhythm.domain.repository.TrackRepository
+import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
+import com.yasinjahantigh.logarhythm.domain.sync.TrackKeyNormalizer
 import com.yasinjahantigh.logarhythm.playback.PlayerController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -21,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -40,11 +47,53 @@ class LyricsViewModel @Inject constructor(
     private val lyricsRepository: LyricsRepository,
     private val preferencesManager: PreferencesManager,
     private val lyricsTranslationService: LyricsTranslationService,
+    private val syncManager: SyncManager,
+    private val trackRepository: TrackRepository,
     @param:ApplicationContext private val context: Context
 ) : ViewModel() {
 
-    val currentTrack: StateFlow<Track?> = playerController.currentTrack
-    private val positionMs: StateFlow<Long> = playerController.position
+    val currentTrack: StateFlow<Track?> = combine(
+        playerController.currentTrack,
+        syncManager.controlledRemoteDeviceId,
+        syncManager.state,
+        trackRepository.getAllTracks()
+    ) { localTrack, remoteId, syncState, allTracks ->
+        val remotePeer = remoteId?.let { id -> syncState.room?.devices?.firstOrNull { it.deviceId == id } }
+        val rls = remotePeer?.listeningState
+        if (remoteId != null && rls != null) {
+            val matchedId = SyncTrackMatcher.buildIndex(allTracks).match(rls.artist, rls.title, rls.durationMs).localTrackId
+            val matched = matchedId?.let { mid -> allTracks.firstOrNull { it.id == mid } }
+            matched ?: Track(
+                id = "remote_${TrackKeyNormalizer.titleKey(rls.artist, rls.title)}",
+                title = rls.title,
+                artist = rls.artist,
+                album = rls.album,
+                durationMs = rls.durationMs,
+                artworkUri = rls.artworkUrl.takeIf { it.startsWith("https://") },
+                sourceType = SourceType.WEB,
+                uri = ""
+            )
+        } else {
+            localTrack
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), playerController.currentTrack.value)
+
+    private val remoteClockTicker = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(250L)
+        }
+    }
+
+    private val positionMs: StateFlow<Long> = combine(
+        playerController.position,
+        syncManager.controlledRemoteDeviceId,
+        syncManager.state,
+        remoteClockTicker
+    ) { localPos, remoteId, syncState, nowMs ->
+        val rls = remoteId?.let { id -> syncState.room?.devices?.firstOrNull { it.deviceId == id }?.listeningState }
+        rls?.estimatedPositionMs(nowMs) ?: localPos
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), playerController.position.value)
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
@@ -269,7 +318,14 @@ class LyricsViewModel @Inject constructor(
     }
 
     fun seekTo(positionMs: Long) {
-        playerController.seekTo(positionMs)
+        val remoteId = syncManager.controlledRemoteDeviceId.value
+        if (remoteId != null) {
+            viewModelScope.launch {
+                syncManager.sendDeviceCommand(remoteId, "seek", positionMs.coerceAtLeast(0L))
+            }
+        } else {
+            playerController.seekTo(positionMs)
+        }
     }
 
     fun setManualEditOpen(open: Boolean) {

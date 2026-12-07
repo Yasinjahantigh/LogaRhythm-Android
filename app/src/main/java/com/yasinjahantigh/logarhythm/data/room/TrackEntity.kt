@@ -37,7 +37,9 @@ data class TrackEntity(
     @ColumnInfo(defaultValue = "0") val year: Int = 0,
     @ColumnInfo(defaultValue = "0") val trackNumber: Int = 0,
     @ColumnInfo(defaultValue = "0") val discNumber: Int = 0,
-    @ColumnInfo(defaultValue = "''") val composer: String = ""
+    @ColumnInfo(defaultValue = "''") val composer: String = "",
+    @ColumnInfo(defaultValue = "''") val mood: String = "",
+    @ColumnInfo(defaultValue = "''") val vibe: String = ""
 ) {
     fun toDomain(): Track = Track(
         id = id,
@@ -57,7 +59,9 @@ data class TrackEntity(
         year = year,
         trackNumber = trackNumber,
         discNumber = discNumber,
-        composer = composer
+        composer = composer,
+        mood = mood,
+        vibe = vibe
     )
 
     companion object {
@@ -79,7 +83,9 @@ data class TrackEntity(
             year = track.year,
             trackNumber = track.trackNumber,
             discNumber = track.discNumber,
-            composer = track.composer
+            composer = track.composer,
+            mood = track.mood,
+            vibe = track.vibe
         )
     }
 }

@@ -110,6 +110,7 @@ class PlayerControllerImpl @Inject constructor(
     override val sleepTimerRemainingMs: StateFlow<Long?> = sleepTimerManager.remainingMs
     override val sleepTimerRemainingTracks: StateFlow<Int?> = sleepTimerManager.remainingTracks
     override val isSleepTimerEndOfTrack: StateFlow<Boolean> = sleepTimerManager.isEndOfTrack
+    override val sleepTimerSmartFadeEnabled: StateFlow<Boolean> = sleepTimerManager.smartFadeEnabled
     override val equalizerState: StateFlow<EqualizerState> = equalizerManager.equalizerState
 
     init {
@@ -935,6 +936,7 @@ class PlayerControllerImpl @Inject constructor(
     override fun setSleepTimerTracks(tracks: Int) = sleepTimerManager.startTimerTracks(tracks)
     override fun setSleepTimerEndOfTrack() = sleepTimerManager.startEndOfTrack()
     override fun cancelSleepTimer() = sleepTimerManager.cancelTimer()
+    override fun setSleepTimerSmartFadeEnabled(enabled: Boolean) = sleepTimerManager.setSmartFadeEnabled(enabled)
 
     override fun setEqualizerEnabled(enabled: Boolean) = equalizerManager.setEqualizerEnabled(enabled)
     override fun setEqualizerPreset(presetIndex: Short) = equalizerManager.setPreset(presetIndex)

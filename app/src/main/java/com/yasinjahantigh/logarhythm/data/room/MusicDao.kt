@@ -147,7 +147,7 @@ interface MusicDao {
     @Query(
         "UPDATE tracks SET title = :title, artist = :artist, album = :album, albumArtist = :albumArtist, " +
             "genre = :genre, year = :year, trackNumber = :trackNumber, discNumber = :discNumber, " +
-            "composer = :composer, dateModified = :dateModified WHERE id = :id"
+            "composer = :composer, mood = :mood, vibe = :vibe, dateModified = :dateModified WHERE id = :id"
     )
     suspend fun updateTrackMetadata(
         id: String,
@@ -160,6 +160,8 @@ interface MusicDao {
         trackNumber: Int,
         discNumber: Int,
         composer: String,
+        mood: String = "",
+        vibe: String = "",
         dateModified: Long
     )
 

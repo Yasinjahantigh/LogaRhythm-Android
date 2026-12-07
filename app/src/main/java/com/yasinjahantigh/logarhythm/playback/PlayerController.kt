@@ -22,6 +22,8 @@ interface PlayerController {
     val sleepTimerRemainingMs: StateFlow<Long?>
     val sleepTimerRemainingTracks: StateFlow<Int?>
     val isSleepTimerEndOfTrack: StateFlow<Boolean>
+    val sleepTimerSmartFadeEnabled: StateFlow<Boolean>
+        get() = kotlinx.coroutines.flow.MutableStateFlow(true)
     val equalizerState: StateFlow<EqualizerState>
 
     fun play(list: List<Track>, startIndex: Int = 0)
@@ -57,6 +59,7 @@ interface PlayerController {
     fun setSleepTimerTracks(tracks: Int)
     fun setSleepTimerEndOfTrack()
     fun cancelSleepTimer()
+    fun setSleepTimerSmartFadeEnabled(enabled: Boolean) {}
     fun setEqualizerEnabled(enabled: Boolean)
     fun setEqualizerPreset(presetIndex: Short)
     fun setEqualizerBandLevel(bandIndex: Short, levelMb: Short)

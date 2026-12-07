@@ -70,10 +70,13 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.RoundedCorner
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TouchApp
@@ -88,6 +91,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -123,12 +127,13 @@ private enum class SettingsCategory(
     val titleRes: Int,
     val icon: ImageVector
 ) {
+    ACCOUNT(R.string.settings_category_account, Icons.Filled.Person),
     APPEARANCE(R.string.settings_category_appearance, Icons.Filled.ColorLens),
     CUSTOMIZATION(R.string.settings_category_customization, Icons.Filled.Tune),
     PLAYBACK(R.string.settings_category_playback, Icons.AutoMirrored.Filled.VolumeUp),
     LIBRARY(R.string.settings_category_library, Icons.Filled.LibraryMusic),
     LYRICS(R.string.settings_category_lyrics, Icons.Filled.Lyrics),
-    AI_DATA(R.string.settings_page_ai_data, Icons.Filled.Backup),
+    AI_DATA(R.string.settings_category_ai, Icons.Filled.AutoAwesome),
     PRIVACY_FEEDBACK(R.string.settings_category_privacy_feedback, Icons.Filled.Shield),
     ABOUT(R.string.settings_category_about, Icons.Filled.Info)
 }
@@ -142,6 +147,7 @@ fun SettingsScreen(
     onNavigateToLibraryTools: () -> Unit = {},
     onNavigateToTheme: () -> Unit = {},
     onNavigateToDownload: () -> Unit = {},
+    onNavigateToSync: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
@@ -183,8 +189,19 @@ fun SettingsScreen(
     val autoCheckEnabled by viewModel.autoCheckEnabled.collectAsStateWithLifecycle()
     val crashReportsEnabled by viewModel.crashReportsEnabled.collectAsStateWithLifecycle()
     val weeklyStatsEnabled by viewModel.weeklyStatsEnabled.collectAsStateWithLifecycle()
+    val lyricsCrowdsourceEnabled by viewModel.lyricsCrowdsourceEnabled.collectAsStateWithLifecycle()
     val totalDeviceInstalls by viewModel.totalDeviceInstalls.collectAsStateWithLifecycle()
     val uiVisibility by viewModel.uiVisibility.collectAsStateWithLifecycle()
+    val isFloatingModeActive by viewModel.isFloatingModeActive.collectAsStateWithLifecycle()
+    val floatingLyricsPrefs by viewModel.floatingLyricsPrefs.collectAsStateWithLifecycle()
+    val syncPrefs by viewModel.syncPreferences.collectAsStateWithLifecycle()
+    val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+    val syncPeerCount by viewModel.syncPeerCount.collectAsStateWithLifecycle()
+    val onToggleFloatingMode = com.yasinjahantigh.logarhythm.feature.floating.rememberFloatingModeController(
+        isFloatingActive = isFloatingModeActive,
+        onToggleFloating = viewModel::toggleFloatingMode,
+        onStartFloating = viewModel::startFloatingMode
+    )
     val message by viewModel.message.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -522,6 +539,8 @@ fun SettingsScreen(
         uiVisibility.homeShowRightNow,
         uiVisibility.homeShowQuickPicks,
         uiVisibility.homeShowQuickActions,
+        uiVisibility.homeShowPlaylists,
+        uiVisibility.homeShowFavorites,
         uiVisibility.homeShowJumpBackIn,
         uiVisibility.homeShowDailyMixes,
         uiVisibility.homeShowMoods,
@@ -530,14 +549,21 @@ fun SettingsScreen(
         uiVisibility.showArtistPortraitBadges
     ).count { it }
 
+    val accountSubtitle = when {
+        !syncPrefs.accountEmail.isNullOrBlank() -> syncPrefs.accountEmail!!
+        syncPrefs.hasAccount -> syncPrefs.recoveryCodePreview ?: stringResource(R.string.settings_hub_account_sub)
+        else -> stringResource(R.string.settings_hub_account_sub)
+    }
+
     val categorySubtitles: Map<SettingsCategory, String> = mapOf(
+        SettingsCategory.ACCOUNT to accountSubtitle,
         SettingsCategory.APPEARANCE to "$themeStyleLabel · $languageLabel",
-        SettingsCategory.CUSTOMIZATION to stringResource(R.string.settings_hub_customization_sub, formatCount(uiEnabledCount), formatCount(15)),
+        SettingsCategory.CUSTOMIZATION to stringResource(R.string.settings_hub_customization_sub, formatCount(uiEnabledCount), formatCount(17)),
         SettingsCategory.PLAYBACK to stringResource(R.string.settings_hub_playback_sub),
         SettingsCategory.LIBRARY to stringResource(R.string.settings_hub_library_sub),
         SettingsCategory.LYRICS to "${formatCount(enabledLyricsCount)}/${formatCount(6)} · " +
             stringResource(R.string.settings_lyrics_sources_desc),
-        SettingsCategory.AI_DATA to stringResource(R.string.settings_hub_ai_data_sub),
+        SettingsCategory.AI_DATA to stringResource(R.string.settings_hub_ai_sub),
         SettingsCategory.PRIVACY_FEEDBACK to stringResource(R.string.settings_hub_privacy_feedback_sub),
         SettingsCategory.ABOUT to "v${viewModel.installedVersion} · " + stringResource(R.string.settings_hub_about_sub)
     )
@@ -672,6 +698,22 @@ fun SettingsScreen(
                                 checked = uiVisibility.homeShowQuickActions,
                                 onCheckedChange = { viewModel.setUiVisibility(UiVisibilityToggle.HOME_SHOW_QUICK_ACTIONS, it) },
                                 rowTag = "settings_ui_home_quick_actions"
+                            )
+                            SettingsSwitchItem(
+                                title = stringResource(R.string.settings_ui_home_favorites_title),
+                                subtitle = stringResource(R.string.settings_ui_home_favorites_desc),
+                                icon = Icons.Filled.Favorite,
+                                checked = uiVisibility.homeShowFavorites,
+                                onCheckedChange = { viewModel.setUiVisibility(UiVisibilityToggle.HOME_SHOW_FAVORITES, it) },
+                                rowTag = "settings_ui_home_favorites"
+                            )
+                            SettingsSwitchItem(
+                                title = stringResource(R.string.settings_ui_home_playlists_title),
+                                subtitle = stringResource(R.string.settings_ui_home_playlists_desc),
+                                icon = Icons.Filled.LibraryMusic,
+                                checked = uiVisibility.homeShowPlaylists,
+                                onCheckedChange = { viewModel.setUiVisibility(UiVisibilityToggle.HOME_SHOW_PLAYLISTS, it) },
+                                rowTag = "settings_ui_home_playlists"
                             )
                             SettingsSwitchItem(
                                 title = stringResource(R.string.settings_ui_home_jump_back_in_title),
@@ -893,6 +935,97 @@ fun SettingsScreen(
 
                 SettingsCategory.LYRICS -> {
                     item {
+                        SettingsGroup(title = stringResource(R.string.settings_floating_lyrics_group)) {
+                            SettingsSwitchItem(
+                                title = stringResource(R.string.settings_floating_lyrics_title),
+                                subtitle = stringResource(R.string.settings_floating_lyrics_desc),
+                                icon = Icons.Filled.PictureInPictureAlt,
+                                checked = isFloatingModeActive,
+                                onCheckedChange = { onToggleFloatingMode() },
+                                rowTag = "settings_floating_lyrics_item",
+                                switchTag = "settings_floating_lyrics_switch"
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_floating_lyrics_position_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = when {
+                                            floatingLyricsPrefs.verticalBias < 0.34f -> stringResource(R.string.settings_floating_lyrics_position_top)
+                                            floatingLyricsPrefs.verticalBias > 0.62f -> stringResource(R.string.settings_floating_lyrics_position_bottom)
+                                            else -> stringResource(R.string.settings_floating_lyrics_position_center)
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Slider(
+                                    value = floatingLyricsPrefs.verticalBias,
+                                    onValueChange = viewModel::setFloatingLyricsVerticalBias,
+                                    valueRange = 0.18f..0.78f,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_floating_lyrics_position_slider")
+                                )
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_floating_lyrics_size_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "${(floatingLyricsPrefs.fontScale * 100).toInt()}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Slider(
+                                    value = floatingLyricsPrefs.fontScale,
+                                    onValueChange = viewModel::setFloatingLyricsFontScale,
+                                    valueRange = 0.8f..1.4f,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_floating_lyrics_size_slider")
+                                )
+                            }
+                            SettingsSwitchItem(
+                                title = stringResource(R.string.settings_floating_lyrics_hide_paused_title),
+                                subtitle = stringResource(R.string.settings_floating_lyrics_hide_paused_desc),
+                                icon = Icons.Filled.VisibilityOff,
+                                checked = floatingLyricsPrefs.hideWhenPaused,
+                                onCheckedChange = viewModel::setFloatingLyricsHideWhenPaused,
+                                rowTag = "settings_floating_lyrics_hide_paused_item",
+                                switchTag = "settings_floating_lyrics_hide_paused_switch"
+                            )
+                        }
+                    }
+                    item {
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
@@ -1049,31 +1182,28 @@ fun SettingsScreen(
                     }
                 }
 
-                SettingsCategory.AI_DATA -> {
+                SettingsCategory.ACCOUNT -> {
                     item {
-                        SettingsGroup(title = stringResource(R.string.settings_category_ai)) {
-                            SettingsActionItem(
-                                title = stringResource(R.string.settings_ai_title),
-                                subtitle = if (aiSettings.hasKey) {
-                                    stringResource(
-                                        R.string.settings_ai_configured,
-                                        stringResource(
-                                            if (aiSettings.provider == AiProvider.GEMINI) {
-                                                R.string.settings_ai_provider_gemini
-                                            } else {
-                                                R.string.settings_ai_provider_openai
-                                            }
-                                        )
-                                    )
-                                } else {
-                                    stringResource(R.string.settings_ai_not_configured)
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                            com.yasinjahantigh.logarhythm.feature.sync.OfflineFirstAccountCard(
+                                accountId = syncPrefs.accountId,
+                                recoveryPreview = syncPrefs.recoveryCodePreview,
+                                revealedRecoveryCode = syncState.revealedRecoveryCode,
+                                accountEmail = syncPrefs.accountEmail,
+                                isBusy = syncState.isAccountBusy,
+                                isSyncing = syncState.isAccountSyncing,
+                                onCreateAccount = viewModel::createSyncAccount,
+                                onRecoverAccount = viewModel::recoverSyncAccount,
+                                onCopyRecoveryCode = {
+                                    val raw = viewModel.storedRecoveryCode()
+                                        ?: syncState.revealedRecoveryCode
+                                        ?: return@OfflineFirstAccountCard
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("recovery_code", raw))
+                                    Toast.makeText(context, context.getString(R.string.sync_account_code_copied), Toast.LENGTH_SHORT).show()
                                 },
-                                icon = Icons.Filled.AutoAwesome,
-                                onClick = {
-                                    viewModel.resetAiTestState()
-                                    showAiDialog = true
-                                },
-                                testTag = "settings_ai_item"
+                                onSyncNow = viewModel::syncAccountNow,
+                                onSignOut = viewModel::signOutSyncAccount
                             )
                         }
                     }
@@ -1109,6 +1239,51 @@ fun SettingsScreen(
                                 icon = Icons.AutoMirrored.Filled.PlaylistAdd,
                                 onClick = { importPlaylistsLauncher.launch(arrayOf("*/*")) },
                                 testTag = "settings_import_m3u_item"
+                            )
+                        }
+                    }
+                    item {
+                        SettingsGroup(title = stringResource(R.string.sync_screen_title)) {
+                            SettingsActionItem(
+                                title = stringResource(R.string.sync_screen_title),
+                                subtitle = if (syncPrefs.isPaired) {
+                                    stringResource(R.string.sync_settings_connected_sub, syncPeerCount)
+                                } else {
+                                    stringResource(R.string.sync_settings_unpaired_sub)
+                                },
+                                icon = Icons.Filled.Sync,
+                                onClick = onNavigateToSync,
+                                testTag = "settings_sync_data_item"
+                            )
+                        }
+                    }
+                }
+
+                SettingsCategory.AI_DATA -> {
+                    item {
+                        SettingsGroup(title = stringResource(R.string.settings_category_ai)) {
+                            SettingsActionItem(
+                                title = stringResource(R.string.settings_ai_title),
+                                subtitle = if (aiSettings.hasKey) {
+                                    stringResource(
+                                        R.string.settings_ai_configured,
+                                        stringResource(
+                                            if (aiSettings.provider == AiProvider.GEMINI) {
+                                                R.string.settings_ai_provider_gemini
+                                            } else {
+                                                R.string.settings_ai_provider_openai
+                                            }
+                                        )
+                                    )
+                                } else {
+                                    stringResource(R.string.settings_ai_not_configured)
+                                },
+                                icon = Icons.Filled.AutoAwesome,
+                                onClick = {
+                                    viewModel.resetAiTestState()
+                                    showAiDialog = true
+                                },
+                                testTag = "settings_ai_item"
                             )
                         }
                     }
@@ -1159,6 +1334,15 @@ fun SettingsScreen(
                                 onCheckedChange = viewModel::setWeeklyStatsEnabled,
                                 rowTag = "settings_weekly_stats_item",
                                 switchTag = "settings_weekly_stats_switch"
+                            )
+                            SettingsSwitchItem(
+                                title = stringResource(R.string.settings_lyrics_crowdsource_title),
+                                subtitle = stringResource(R.string.settings_lyrics_crowdsource_desc),
+                                icon = Icons.Filled.Shield,
+                                checked = lyricsCrowdsourceEnabled,
+                                onCheckedChange = viewModel::setLyricsCrowdsourceEnabled,
+                                rowTag = "settings_lyrics_crowdsource_item",
+                                switchTag = "settings_lyrics_crowdsource_switch"
                             )
                         }
                     }
@@ -1338,6 +1522,9 @@ fun SettingsScreen(
                                 onStats = onNavigateToStats,
                                 onTagFixer = onNavigateToLibraryTools,
                                 onDownload = onNavigateToDownload,
+                                onSync = onNavigateToSync,
+                                syncConnected = syncPrefs.isPaired,
+                                syncPeerCount = syncPeerCount,
                                 onGuide = { showFeatureGuide = true }
                             )
                             Spacer(modifier = Modifier.height(14.dp))
@@ -1419,6 +1606,9 @@ fun SettingsScreen(
                                     onStats = onNavigateToStats,
                                     onTagFixer = onNavigateToLibraryTools,
                                     onDownload = onNavigateToDownload,
+                                    onSync = onNavigateToSync,
+                                    syncConnected = syncPrefs.isPaired,
+                                    syncPeerCount = syncPeerCount,
                                     onGuide = { showFeatureGuide = true },
                                     modifier = Modifier.staggeredEntrance(1)
                                 )
@@ -1479,6 +1669,9 @@ private fun SettingsQuickShortcutsGrid(
     onStats: () -> Unit,
     onTagFixer: () -> Unit,
     onDownload: () -> Unit,
+    onSync: () -> Unit,
+    syncConnected: Boolean,
+    syncPeerCount: Int,
     onGuide: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1525,6 +1718,62 @@ private fun SettingsQuickShortcutsGrid(
                 modifier = Modifier.weight(1f),
                 testTag = "settings_download_item"
             )
+        }
+        val syncInteraction = remember { MutableInteractionSource() }
+        Surface(
+            onClick = onSync,
+            interactionSource = syncInteraction,
+            shape = RoundedCornerShape(18.dp),
+            color = if (syncConnected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            },
+            border = BorderStroke(
+                0.8.dp,
+                if (syncConnected) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                }
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bounceOnPress(syncInteraction)
+                .testTag("settings_sync_shortcut_item")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SettingsIconTile(Icons.Filled.Sync)
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.sync_screen_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (syncConnected) {
+                            stringResource(R.string.sync_settings_connected_sub, syncPeerCount)
+                        } else {
+                            stringResource(R.string.sync_settings_unpaired_sub)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         val guideInteraction = remember { MutableInteractionSource() }
         Surface(

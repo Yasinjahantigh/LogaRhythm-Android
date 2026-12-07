@@ -23,6 +23,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -54,7 +56,9 @@ fun HomeHeader(
     onSearchClick: () -> Unit,
     modifier: Modifier = Modifier,
     onDownloadClick: (() -> Unit)? = null,
-    onStatsClick: (() -> Unit)? = null
+    onStatsClick: (() -> Unit)? = null,
+    onSyncClick: (() -> Unit)? = null,
+    isJamActive: Boolean = false
 ) {
     Column(
         modifier = modifier
@@ -74,6 +78,20 @@ fun HomeHeader(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (onSyncClick != null) {
+                IconButton(
+                    onClick = onSyncClick,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("home_jam_devices_button")
+                ) {
+                    Icon(
+                        imageVector = if (isJamActive) Icons.Filled.GraphicEq else Icons.Filled.Devices,
+                        contentDescription = stringResource(R.string.home_jam_devices_cd),
+                        tint = if (isJamActive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             if (onDownloadClick != null) {
                 IconButton(
                     onClick = onDownloadClick,

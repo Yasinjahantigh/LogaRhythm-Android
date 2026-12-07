@@ -147,22 +147,17 @@ fun ExcludedFoldersDialog(
                     LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                         items(allFolders, key = { it }) { folder ->
                             val isChecked = if (whitelistMode) whitelistedFolders.contains(folder) else excludedFolders.contains(folder)
+                            val toggleAction = {
+                                if (whitelistMode) onToggleWhitelistFolder(folder) else onToggleFolder(folder)
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        if (whitelistMode) onToggleWhitelistFolder(folder) else onToggleFolder(folder)
-                                    }
+                                    .clickable(onClick = toggleAction)
                                     .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Checkbox(
-                                    checked = isChecked,
-                                    onCheckedChange = {
-                                        if (whitelistMode) onToggleWhitelistFolder(folder) else onToggleFolder(folder)
-                                    }
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = folder,
@@ -170,16 +165,34 @@ fun ExcludedFoldersDialog(
                                         maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                     )
-                                    if (isChecked) {
-                                        Text(
-                                            text = stringResource(
-                                                if (whitelistMode) R.string.settings_folder_included_badge
-                                                else R.string.settings_folder_excluded_badge
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (whitelistMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                    Text(
+                                        text = stringResource(
+                                            when {
+                                                whitelistMode && isChecked -> R.string.settings_folder_included_badge
+                                                whitelistMode -> R.string.settings_folder_excluded_badge
+                                                isChecked -> R.string.settings_folder_excluded_badge
+                                                else -> R.string.settings_folder_visible_badge
+                                            }
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = when {
+                                            whitelistMode && isChecked -> MaterialTheme.colorScheme.primary
+                                            !whitelistMode && !isChecked -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.error
+                                        }
+                                    )
+                                }
+                                androidx.compose.material3.OutlinedButton(onClick = toggleAction) {
+                                    Text(
+                                        text = stringResource(
+                                            when {
+                                                whitelistMode && isChecked -> R.string.settings_folder_action_hide
+                                                whitelistMode -> R.string.settings_folder_action_show
+                                                isChecked -> R.string.settings_folder_action_show
+                                                else -> R.string.settings_folder_action_hide
+                                            }
                                         )
-                                    }
+                                    )
                                 }
                             }
                         }

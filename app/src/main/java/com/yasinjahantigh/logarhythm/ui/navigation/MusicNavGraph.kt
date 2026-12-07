@@ -28,6 +28,7 @@ import com.yasinjahantigh.logarhythm.feature.settings.SettingsScreen
 import com.yasinjahantigh.logarhythm.feature.smart.SmartMixDetailScreen
 import com.yasinjahantigh.logarhythm.feature.tools.LibraryToolsScreen
 import com.yasinjahantigh.logarhythm.feature.stats.StatsScreen
+import com.yasinjahantigh.logarhythm.feature.sync.SyncScreen
 import com.yasinjahantigh.logarhythm.feature.theme.ThemeScreen
 
 @Composable
@@ -77,6 +78,14 @@ fun MusicNavGraph(
                 },
                 onNavigateToTagEditor = { trackId ->
                     navController.navigate(NavDestination.createTagEditorRoute(trackId))
+                },
+                onNavigateToSync = {
+                    navController.navigate(NavDestination.ROUTE_SYNC) {
+                        launchSingleTop = true
+                    }
+                },
+                onNavigateToPlaylist = { playlistId ->
+                    navController.navigate(NavDestination.createPlaylistDetailRoute(playlistId))
                 }
             )
         }
@@ -149,8 +158,16 @@ fun MusicNavGraph(
                 },
                 onNavigateToDownload = {
                     navController.navigate(NavDestination.ROUTE_DOWNLOAD)
+                },
+                onNavigateToSync = {
+                    navController.navigate(NavDestination.ROUTE_SYNC) {
+                        launchSingleTop = true
+                    }
                 }
             )
+        }
+        composable(NavDestination.ROUTE_SYNC) {
+            SyncScreen(onBack = { navController.popBackStack() })
         }
         composable(NavDestination.ROUTE_THEME) {
             ThemeScreen(onNavigateBack = { navController.popBackStack() })

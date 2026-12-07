@@ -42,6 +42,14 @@ class PlaylistViewModel @Inject constructor(
             initialValue = emptyList()
         )
 
+    val playlistArtworks: StateFlow<Map<Long, List<String>>> = playlistRepository
+        .getAllPlaylistArtworkUris()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyMap()
+        )
+
     fun toggleFavoritePlaylist(playlistId: Long) {
         viewModelScope.launch {
             preferencesManager.toggleFavoritePlaylist(playlistId)

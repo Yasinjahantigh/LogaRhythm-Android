@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.FormatLineSpacing
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
@@ -130,7 +131,9 @@ fun LyricsView(
     viewModel: LyricsViewModel,
     modifier: Modifier = Modifier,
     onNext: () -> Unit = {},
-    onPrevious: () -> Unit = {}
+    onPrevious: () -> Unit = {},
+    isFloatingModeActive: Boolean = false,
+    onToggleFloatingMode: (() -> Unit)? = null
 ) {
     val lyrics by viewModel.currentLyrics.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
@@ -582,11 +585,12 @@ fun LyricsView(
                         Box {
                             IconButton(
                                 onClick = { showTranslateMenu = true },
-                                modifier = Modifier.size(48.dp).testTag("lyrics_translate_button")
+                                modifier = Modifier.size(36.dp).testTag("lyrics_translate_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Translate,
                                     contentDescription = stringResource(R.string.lyrics_translate_action),
+                                    modifier = Modifier.size(20.dp),
                                     tint = if (translateLang.isNotBlank()) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -632,24 +636,44 @@ fun LyricsView(
                             }
                         }
 
+                        if (onToggleFloatingMode != null) {
+                            IconButton(
+                                onClick = onToggleFloatingMode,
+                                modifier = Modifier.size(36.dp).testTag("lyrics_floating_mode_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PictureInPictureAlt,
+                                    contentDescription = stringResource(R.string.floating_lyrics_action),
+                                    modifier = Modifier.size(20.dp),
+                                    tint = if (isFloatingModeActive) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+
                         IconButton(
                             onClick = { showLyricCardDialog = true },
-                            modifier = Modifier.size(48.dp).testTag("lyrics_top_share_button")
+                            modifier = Modifier.size(36.dp).testTag("lyrics_top_share_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Share,
                                 contentDescription = stringResource(R.string.lyrics_share_card_title),
+                                modifier = Modifier.size(20.dp),
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
 
                         IconButton(
                             onClick = { viewModel.searchCandidatesOnline() },
-                            modifier = Modifier.size(48.dp).testTag("lyrics_candidates_search_button")
+                            modifier = Modifier.size(36.dp).testTag("lyrics_candidates_search_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ManageSearch,
                                 contentDescription = stringResource(R.string.lyrics_search_candidates_btn),
+                                modifier = Modifier.size(20.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -659,11 +683,12 @@ fun LyricsView(
                                 trackForLyricsDeletion = currentTrack
                                 showDeleteConfirmDialog = trackForLyricsDeletion != null
                             },
-                            modifier = Modifier.size(48.dp).testTag("lyrics_delete_button")
+                            modifier = Modifier.size(36.dp).testTag("lyrics_delete_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Delete,
                                 contentDescription = stringResource(R.string.action_delete_lyrics),
+                                modifier = Modifier.size(20.dp),
                                 tint = MaterialTheme.colorScheme.error
                             )
                         }
@@ -671,11 +696,12 @@ fun LyricsView(
                         Box {
                             IconButton(
                                 onClick = { showLyricsMenu = true },
-                                modifier = Modifier.size(48.dp).testTag("lyrics_more_button")
+                                modifier = Modifier.size(36.dp).testTag("lyrics_more_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.MoreVert,
                                     contentDescription = stringResource(R.string.player_more_options),
+                                    modifier = Modifier.size(20.dp),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }

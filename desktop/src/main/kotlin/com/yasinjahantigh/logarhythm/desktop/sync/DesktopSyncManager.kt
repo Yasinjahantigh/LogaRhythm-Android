@@ -1,0 +1,1492 @@
+package com.yasinjahantigh.logarhythm.desktop.sync
+
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.yasinjahantigh.logarhythm.data.download.metadata.MetadataResolver
+import com.yasinjahantigh.logarhythm.data.sources.LrclibLyricsSource
+import com.yasinjahantigh.logarhythm.data.sync.SyncApiClient
+import com.yasinjahantigh.logarhythm.data.sync.SyncApiResult
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopDatabase
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopSettingsStore
+import com.yasinjahantigh.logarhythm.desktop.download.DesktopDownloadManager
+import com.yasinjahantigh.logarhythm.desktop.playback.DesktopPlaybackController
+import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsQuery
+import com.yasinjahantigh.logarhythm.domain.model.DownloadResultKind
+import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult
+import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
+import com.yasinjahantigh.logarhythm.domain.model.SourceType
+import com.yasinjahantigh.logarhythm.domain.model.Track
+import com.yasinjahantigh.logarhythm.domain.sync.JamFallbackDisplay
+import com.yasinjahantigh.logarhythm.domain.sync.SyncCatalogSource
+import com.yasinjahantigh.logarhythm.domain.sync.SyncConnectionState
+import com.yasinjahantigh.logarhythm.domain.sync.SyncErrorKind
+import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackTagRef
+import com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole
+import com.yasinjahantigh.logarhythm.domain.sync.SyncJamSession
+import com.yasinjahantigh.logarhythm.domain.sync.SyncJamTrack
+import com.yasinjahantigh.logarhythm.domain.sync.SyncListeningHistoryEntry
+import com.yasinjahantigh.logarhythm.domain.sync.SyncListeningState
+import com.yasinjahantigh.logarhythm.domain.sync.SyncPairingPayload
+import com.yasinjahantigh.logarhythm.domain.sync.SyncPlatform
+import com.yasinjahantigh.logarhythm.domain.sync.SyncRemoteCommand
+import com.yasinjahantigh.logarhythm.domain.sync.SyncRoomSnapshot
+import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackDiffItem
+import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
+import com.yasinjahantigh.logarhythm.domain.sync.SyncedPlaylistRef
+import com.yasinjahantigh.logarhythm.domain.sync.SyncedTrackRef
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.awt.image.BufferedImage
+import kotlin.math.abs
+
+data class DesktopPeerHistoryItem(
+    val key: String,
+    val entry: SyncListeningHistoryEntry,
+    val fromDeviceName: String,
+    val fromPlatform: SyncPlatform,
+    val matchedLocalTrackId: String?,
+    val isDownloading: Boolean
+)
+
+data class DesktopSyncState(
+    val room: SyncRoomSnapshot? = null,
+    val activePairCode: String? = null,
+    val pairCodeExpiresAtMs: Long = 0L,
+    val isBusy: Boolean = false,
+    val isSyncingNow: Boolean = false,
+    val lastError: SyncErrorKind? = null,
+    val lastErrorDetail: String? = null,
+    val connectionState: SyncConnectionState = SyncConnectionState.UNPAIRED,
+    val consecutiveFailures: Int = 0,
+    val isAccountBusy: Boolean = false,
+    val isAccountSyncing: Boolean = false,
+    val revealedRecoveryCode: String? = null,
+    val activeJam: SyncJamSession? = null,
+    val jamRole: SyncJamRole = SyncJamRole.NONE,
+    val jamClockOffsetMs: Long = 0L,
+    val jamMissingTrack: SyncJamTrack? = null,
+    val jamMissingQueueTracks: List<SyncJamTrack> = emptyList(),
+    val jamFallbackDisplay: JamFallbackDisplay? = null,
+    val autoDownloadJamQueue: Boolean = false,
+    val jamMissingOnPeers: List<String> = emptyList(),
+    val jamNextMissingOnPeers: List<String> = emptyList(),
+    val jamNextMissingTitle: String? = null,
+    val jamPendingAutoPlay: Boolean = false,
+    val isJamBusy: Boolean = false,
+    val downloadingKeys: Set<String> = emptySet(),
+    val diffTracks: List<SyncTrackDiffItem> = emptyList(),
+    val peerPlaylists: List<SyncedPlaylistRef> = emptyList(),
+    val peerHistory: List<DesktopPeerHistoryItem> = emptyList()
+)
+
+class DesktopSyncManager(
+    private val apiClient: SyncApiClient,
+    private val database: DesktopDatabase,
+    private val settingsStore: DesktopSettingsStore,
+    private val playbackController: DesktopPlaybackController,
+    private val downloadManager: DesktopDownloadManager,
+    private val scope: CoroutineScope,
+    private val appVersion: String = "2.2.6",
+    private val metadataResolver: MetadataResolver? = null,
+    private val lrclibLyricsSource: LrclibLyricsSource? = null
+) {
+    private val _state = MutableStateFlow(DesktopSyncState())
+    val state: StateFlow<DesktopSyncState> = _state.asStateFlow()
+
+    private var pollJob: Job? = null
+    private var playbackJob: Job? = null
+    private var jamHostJob: Job? = null
+    private var jamEventJob: Job? = null
+    private var jamListenerJob: Job? = null
+    private var jamFallbackJob: Job? = null
+
+    private var lastFullSyncAtMs = 0L
+    private var lastJamHostPushAtMs = 0L
+
+    @Volatile
+    private var localStopLatchUntilMs = 0L
+
+    private fun updateConnectionHealth(
+        isPaired: Boolean,
+        success: Boolean,
+        errorKind: SyncErrorKind? = null,
+        detail: String? = null
+    ) {
+        _state.update { st ->
+            if (!isPaired) {
+                st.copy(
+                    connectionState = SyncConnectionState.UNPAIRED,
+                    consecutiveFailures = 0,
+                    lastError = null,
+                    lastErrorDetail = null
+                )
+            } else if (success) {
+                st.copy(
+                    connectionState = SyncConnectionState.CONNECTED,
+                    consecutiveFailures = 0,
+                    lastError = null,
+                    lastErrorDetail = null
+                )
+            } else {
+                val failures = st.consecutiveFailures + 1
+                val conn = if (failures >= 3 || errorKind == SyncErrorKind.UNAUTHORIZED) {
+                    SyncConnectionState.DISCONNECTED
+                } else {
+                    SyncConnectionState.DEGRADED
+                }
+                st.copy(
+                    connectionState = conn,
+                    consecutiveFailures = failures,
+                    lastError = errorKind,
+                    lastErrorDetail = detail
+                )
+            }
+        }
+    }
+    private var lastJamHostPosMs = 0L
+    private var lastJamHostPlaying: Boolean? = null
+    private var lastJamHostTrackKey: String? = null
+
+    @Volatile
+    private var remoteApplyLatchUntilMs: Long = 0L
+
+    @Volatile
+    private var localPushLatchUntilMs: Long = 0L
+
+    @Volatile
+    private var pendingAutoPlayJamKey: String? = null
+
+    init {
+        scope.launch {
+            combine(
+                _state,
+                database.tracks,
+                database.downloads
+            ) { st, localTracks, downloads ->
+                Triple(st.room to st.activeJam, localTracks, downloads)
+            }.distinctUntilChanged().collect { (roomAndJam, localTracks, downloads) ->
+                val (room, activeJam) = roomAndJam
+                if (room == null) {
+                    _state.update {
+                        it.copy(
+                            diffTracks = emptyList(),
+                            peerPlaylists = emptyList(),
+                            peerHistory = emptyList(),
+                            jamMissingOnPeers = emptyList()
+                        )
+                    }
+                    return@collect
+                }
+                val selfId = settingsStore.current.syncDeviceId
+                val peers = room.devices.filter { it.deviceId != selfId }
+                val index = SyncTrackMatcher.buildIndex(localTracks, emptyList(), downloads)
+                val seenKeys = HashSet<String>()
+                val diff = ArrayList<SyncTrackDiffItem>()
+                for (peer in peers) {
+                    for (ref in peer.tracks) {
+                        val key = SyncTrackMatcher.trackKey(ref.artist, ref.title)
+                        if (key.isBlank() || !seenKeys.add(key)) continue
+                        val localMatch = index.match(ref.artist, ref.title, ref.durationMs)
+                        diff += SyncTrackDiffItem(
+                            key = key,
+                            track = ref,
+                            fromDeviceName = peer.deviceName,
+                            fromPlatform = peer.platform,
+                            isOwnedLocally = localMatch.isOwned,
+                            matchedLocalTrackId = localMatch.localTrackId,
+                            matchedFolderName = localMatch.folderName,
+                            isDownloading = index.isDownloading(ref.artist, ref.title)
+                        )
+                    }
+                }
+                val playlists = peers.flatMap { it.playlists }.distinctBy { it.name.lowercase() }
+
+                val historySeen = HashSet<String>()
+                val mergedHistory = peers.flatMap { peer ->
+                    peer.recentHistory.map { h -> Triple(peer, h, "${h.playedAtMs}|${SyncTrackMatcher.trackKey(h.artist, h.title)}") }
+                }.sortedByDescending { it.second.playedAtMs }
+                    .mapNotNull { (peer, h, dedup) ->
+                        val k = SyncTrackMatcher.trackKey(h.artist, h.title)
+                        if (k.isBlank() || !historySeen.add(dedup)) return@mapNotNull null
+                        val m = index.match(h.artist, h.title, h.durationMs)
+                        DesktopPeerHistoryItem(
+                            key = k,
+                            entry = h,
+                            fromDeviceName = peer.deviceName,
+                            fromPlatform = peer.platform,
+                            matchedLocalTrackId = m.localTrackId,
+                            isDownloading = index.isDownloading(h.artist, h.title)
+                        )
+                    }.take(30)
+
+                val missingPeers = if (activeJam != null) {
+                    peers.filter { peer ->
+                        peer.tracks.isNotEmpty() && !peerOwnsTrack(peer.tracks, activeJam.track.artist, activeJam.track.title, activeJam.track.durationMs)
+                    }.map { it.deviceName }
+                } else emptyList()
+                val nextJamTrack = activeJam?.queue?.getOrNull(activeJam.queueIndex + 1)
+                val nextMissingPeers = if (nextJamTrack != null) {
+                    peers.filter { peer ->
+                        peer.tracks.isNotEmpty() && !peerOwnsTrack(peer.tracks, nextJamTrack.artist, nextJamTrack.title, nextJamTrack.durationMs)
+                    }.map { it.deviceName }
+                } else emptyList()
+
+                _state.update {
+                    it.copy(
+                        diffTracks = diff,
+                        peerPlaylists = playlists,
+                        peerHistory = mergedHistory,
+                        jamMissingOnPeers = missingPeers,
+                        jamNextMissingOnPeers = nextMissingPeers,
+                        jamNextMissingTitle = if (nextMissingPeers.isNotEmpty()) nextJamTrack?.title else null
+                    )
+                }
+
+                // Auto-play Jam track as soon as a requested download completes and scans in
+                val autoKey = pendingAutoPlayJamKey
+                if (activeJam != null && autoKey != null && _state.value.jamRole != SyncJamRole.NONE) {
+                    val jamKey = SyncTrackMatcher.trackKey(activeJam.track.artist, activeJam.track.title)
+                    if (jamKey == autoKey && index.match(activeJam.track.artist, activeJam.track.title, activeJam.track.durationMs).localTrackId != null) {
+                        pendingAutoPlayJamKey = null
+                        _state.update { it.copy(jamMissingTrack = null, jamPendingAutoPlay = false) }
+                        applyJamToPlayer(activeJam, _state.value.jamClockOffsetMs)
+                    }
+                }
+            }
+        }
+        startLoops()
+    }
+
+    private fun peerOwnsTrack(peerTracks: List<SyncedTrackRef>, artist: String, title: String, durationMs: Long): Boolean {
+        val asLocal = peerTracks.mapIndexed { idx, ref ->
+            Track(
+                id = "peer_$idx",
+                title = ref.title,
+                artist = ref.artist,
+                album = ref.album,
+                durationMs = ref.durationMs,
+                artworkUri = null,
+                sourceType = SourceType.LOCAL,
+                uri = ""
+            )
+        }
+        return SyncTrackMatcher.buildIndex(asLocal).match(artist, title, durationMs).localTrackId != null
+    }
+
+    private fun activeBaseUrl(): String =
+        apiClient.resolveBaseUrl(settingsStore.current.syncCustomServerBaseUrl)
+
+    suspend fun createRoom(): Boolean {
+        val cfg = settingsStore.current
+        _state.update { it.copy(isBusy = true, lastError = null, lastErrorDetail = null) }
+        return when (val res = apiClient.createRoom(
+            baseUrl = activeBaseUrl(),
+            deviceId = cfg.syncDeviceId,
+            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            appVersion = appVersion
+        )) {
+            is SyncApiResult.Success -> {
+                settingsStore.update {
+                    it.copy(
+                        syncRoomId = res.data.roomId,
+                        syncRoomSecret = res.data.roomSecret,
+                        syncLastSyncedAtMs = res.data.serverTimeMs
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        room = res.data.room,
+                        activePairCode = res.data.pairCode,
+                        pairCodeExpiresAtMs = res.data.pairCodeExpiresAtMs,
+                        isBusy = false
+                    )
+                }
+                syncNow(includeLibrary = true)
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isBusy = false, lastError = res.kind, lastErrorDetail = res.detail) }
+                false
+            }
+        }
+    }
+
+    suspend fun joinRoom(rawInput: String): Boolean {
+        val payload = SyncPairingPayload.parse(rawInput)
+        if (payload == null || !payload.isValid) {
+            _state.update { it.copy(lastError = SyncErrorKind.INVALID_INPUT, lastErrorDetail = "Invalid pair code or link") }
+            return false
+        }
+        val cfg = settingsStore.current
+        val targetBase = payload.baseUrl?.takeIf { it.startsWith("https://") } ?: activeBaseUrl()
+        _state.update { it.copy(isBusy = true, lastError = null, lastErrorDetail = null) }
+        return when (val res = apiClient.joinRoom(
+            baseUrl = targetBase,
+            payload = payload,
+            deviceId = cfg.syncDeviceId,
+            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            appVersion = appVersion
+        )) {
+            is SyncApiResult.Success -> {
+                settingsStore.update {
+                    it.copy(
+                        syncRoomId = res.data.roomId,
+                        syncRoomSecret = res.data.roomSecret,
+                        syncCustomServerBaseUrl = payload.baseUrl ?: it.syncCustomServerBaseUrl,
+                        syncLastSyncedAtMs = res.data.serverTimeMs
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        room = res.data.room,
+                        activePairCode = null,
+                        pairCodeExpiresAtMs = 0L,
+                        isBusy = false
+                    )
+                }
+                syncNow(includeLibrary = true)
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isBusy = false, lastError = res.kind, lastErrorDetail = res.detail) }
+                false
+            }
+        }
+    }
+
+    suspend fun requestNewInviteCode(): Boolean {
+        val cfg = settingsStore.current
+        val roomId = cfg.syncRoomId ?: return false
+        val secret = cfg.syncRoomSecret ?: return false
+        _state.update { it.copy(isBusy = true, lastError = null) }
+        return when (val res = apiClient.requestInviteCode(activeBaseUrl(), roomId, secret)) {
+            is SyncApiResult.Success -> {
+                _state.update {
+                    it.copy(
+                        activePairCode = res.data.pairCode,
+                        pairCodeExpiresAtMs = res.data.pairCodeExpiresAtMs,
+                        isBusy = false
+                    )
+                }
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isBusy = false, lastError = res.kind, lastErrorDetail = res.detail) }
+                false
+            }
+        }
+    }
+
+    suspend fun leaveRoom() {
+        stopJamJobs()
+        pendingAutoPlayJamKey = null
+        val cfg = settingsStore.current
+        val roomId = cfg.syncRoomId
+        val secret = cfg.syncRoomSecret
+        if (!roomId.isNullOrBlank() && !secret.isNullOrBlank()) {
+            runCatching { apiClient.leaveRoom(activeBaseUrl(), roomId, secret, cfg.syncDeviceId) }
+        }
+        settingsStore.update {
+            it.copy(syncRoomId = null, syncRoomSecret = null, syncLastSyncedAtMs = 0L)
+        }
+        _state.value = DesktopSyncState()
+    }
+
+    suspend fun syncNow(includeLibrary: Boolean = true): Boolean {
+        val cfg = settingsStore.current
+        val roomId = cfg.syncRoomId ?: return false
+        val secret = cfg.syncRoomSecret ?: return false
+        _state.update { it.copy(isSyncingNow = true, lastError = null) }
+
+        val listening = if (cfg.syncListeningState) buildListeningState() else null
+        val favIds = database.favoriteIds.value
+        val allTracks = database.tracks.value
+        val recentHistory = if (cfg.syncListeningState) buildRecentHistory(allTracks) else null
+        val playEvents = if (includeLibrary) database.buildLocalSyncPlayEvents(cfg.syncDeviceId, 1000) else null
+
+        val trackRefs = if (includeLibrary && cfg.syncLibraryTracks) {
+            allTracks.take(1500).map { t ->
+                SyncedTrackRef(
+                    title = t.title,
+                    artist = t.artist,
+                    album = t.album,
+                    durationMs = t.durationMs,
+                    isFavorite = t.id in favIds,
+                    mood = t.mood,
+                    vibe = t.vibe
+                )
+            }
+        } else null
+
+        val playlistRefs = if (includeLibrary && cfg.syncPlaylists) {
+            val map = database.playlistTracks.value
+            database.playlists.value.take(80).map { pl ->
+                val tracks = map[pl.id].orEmpty().take(300).map { t ->
+                    SyncedTrackRef(t.title, t.artist, t.album, t.durationMs, isFavorite = t.id in favIds)
+                }
+                SyncedPlaylistRef(pl.name, tracks)
+            }
+        } else null
+
+        val favRefs = if (includeLibrary && cfg.syncPlaylists) {
+            allTracks.filter { it.id in favIds }.take(500).map { t ->
+                SyncedTrackRef(t.title, t.artist, t.album, t.durationMs, isFavorite = true)
+            }
+        } else null
+
+        return when (val res = apiClient.push(
+            baseUrl = activeBaseUrl(),
+            roomId = roomId,
+            roomSecret = secret,
+            deviceId = cfg.syncDeviceId,
+            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            appVersion = appVersion,
+            listeningState = listening,
+            clearListeningState = !cfg.syncListeningState || listening == null,
+            recentHistory = recentHistory,
+            playEvents = playEvents,
+            tracks = trackRefs,
+            playlists = playlistRefs,
+            favorites = favRefs
+        )) {
+            is SyncApiResult.Success -> {
+                if (includeLibrary) lastFullSyncAtMs = System.currentTimeMillis()
+                settingsStore.update { it.copy(syncLastSyncedAtMs = res.data.serverTimeMs) }
+                _state.update { it.copy(room = res.data.room, isSyncingNow = false) }
+                updateConnectionHealth(isPaired = true, success = true)
+                onRoomReceived(res.data.room)
+                handleIncomingCommands(res.data.pendingCommands)
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isSyncingNow = false) }
+                updateConnectionHealth(isPaired = true, success = false, errorKind = res.kind, detail = res.detail)
+                false
+            }
+        }
+    }
+
+    suspend fun pullOnly() {
+        val cfg = settingsStore.current
+        val roomId = cfg.syncRoomId ?: return
+        val secret = cfg.syncRoomSecret ?: return
+        when (val res = apiClient.pull(activeBaseUrl(), roomId, secret, deviceId = cfg.syncDeviceId)) {
+            is SyncApiResult.Success -> {
+                settingsStore.update { it.copy(syncLastSyncedAtMs = res.data.serverTimeMs) }
+                _state.update { it.copy(room = res.data.room) }
+                updateConnectionHealth(isPaired = true, success = true)
+                onRoomReceived(res.data.room)
+                handleIncomingCommands(res.data.pendingCommands)
+            }
+            is SyncApiResult.Failure -> {
+                updateConnectionHealth(isPaired = true, success = false, errorKind = res.kind, detail = res.detail)
+            }
+        }
+    }
+
+    private suspend fun handleIncomingCommands(commands: List<SyncRemoteCommand>) {
+        if (commands.isEmpty()) return
+        for (cmd in commands) {
+            when (cmd.command.lowercase()) {
+                "play" -> playbackController.resume()
+                "pause" -> playbackController.pause()
+                "toggle" -> playbackController.togglePlayPause()
+                "next" -> playbackController.playNext(false)
+                "previous" -> playbackController.playPrevious()
+                "seek" -> playbackController.seekTo(cmd.positionMs)
+                "play_track" -> {
+                    val t = cmd.track ?: continue
+                    val tracks = database.tracks.value
+                    val matchedId = SyncTrackMatcher.buildIndex(tracks).match(t.artist, t.title, t.durationMs).localTrackId
+                    val local = matchedId?.let { id -> tracks.firstOrNull { it.id == id } }
+                    if (local == null) {
+                        scope.launch { downloadMissingTrack(t.toTrackRef()) }
+                        continue
+                    }
+                    playbackController.play(listOf(local), 0)
+                    if (cmd.positionMs > 1_000L) {
+                        playbackController.seekTo(cmd.positionMs)
+                    }
+                }
+                "add_to_queue" -> {
+                    val t = cmd.track ?: continue
+                    val tracks = database.tracks.value
+                    val matchedId = SyncTrackMatcher.buildIndex(tracks).match(t.artist, t.title, t.durationMs).localTrackId
+                    val local = matchedId?.let { id -> tracks.firstOrNull { it.id == id } }
+                    if (local == null) {
+                        scope.launch { downloadMissingTrack(t.toTrackRef()) }
+                        continue
+                    }
+                    playbackController.addToQueue(local)
+                }
+                "play_queue_index" -> {
+                    val idx = cmd.positionMs.toInt()
+                    val q = playbackController.queue.value
+                    if (idx in q.indices) {
+                        playbackController.play(q, idx)
+                    }
+                }
+                "download_track" -> {
+                    val t = cmd.track ?: continue
+                    scope.launch { downloadMissingTrack(t.toTrackRef()) }
+                }
+            }
+        }
+        delay(180L)
+        syncNow(includeLibrary = false)
+    }
+
+    private fun onRoomReceived(room: SyncRoomSnapshot) {
+        val cfg = settingsStore.current
+        val selfId = cfg.syncDeviceId
+        val peers = room.devices.filter { it.deviceId != selfId }
+        if (peers.isEmpty()) return
+
+        // 1. Merge peer play events for shared Listening Statistics parity
+        val incomingEvents = peers.flatMap { it.playEvents }
+        if (incomingEvents.isNotEmpty()) {
+            database.mergeRemotePlayEvents(selfId, incomingEvents)
+        }
+
+        // 2. Auto-sync Liked Songs (favorites) across devices
+        if (cfg.syncPlaylists) {
+            val localTracks = database.tracks.value
+            if (localTracks.isNotEmpty()) {
+                val favIds = database.favoriteIds.value
+                val matcher = SyncTrackMatcher.buildIndex(localTracks)
+                for (peer in peers) {
+                    val refs = peer.favorites + peer.tracks.filter { it.isFavorite }
+                    for (ref in refs) {
+                        val localId = matcher.match(ref.artist, ref.title, ref.durationMs).localTrackId ?: continue
+                        if (localId !in favIds) {
+                            database.setFavorite(localId, true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun sendDeviceCommand(
+        targetDeviceId: String,
+        command: String,
+        positionMs: Long = 0L,
+        track: SyncJamTrack? = null
+    ): Boolean {
+        val cfg = settingsStore.current
+        val roomId = cfg.syncRoomId ?: return false
+        val secret = cfg.syncRoomSecret ?: return false
+        // Optimistically reflect play/pause/seek in local peer snapshot so UI responds immediately.
+        val nowMs = System.currentTimeMillis()
+        _state.update { st ->
+            val currentRoom = st.room ?: return@update st
+            val updatedDevices = currentRoom.devices.map { dev ->
+                if (dev.deviceId != targetDeviceId) dev
+                else {
+                    val ls = dev.listeningState ?: return@map dev
+                    val nextLs = when (command.lowercase()) {
+                        "play" -> ls.copy(isPlaying = true, updatedAtMs = nowMs)
+                        "pause" -> ls.copy(positionMs = ls.estimatedPositionMs(nowMs), isPlaying = false, updatedAtMs = nowMs)
+                        "toggle" -> ls.copy(positionMs = ls.estimatedPositionMs(nowMs), isPlaying = !ls.isPlaying, updatedAtMs = nowMs)
+                        "seek" -> ls.copy(positionMs = positionMs.coerceAtLeast(0L), updatedAtMs = nowMs)
+                        else -> ls
+                    }
+                    dev.copy(listeningState = nextLs)
+                }
+            }
+            st.copy(room = currentRoom.copy(devices = updatedDevices))
+        }
+        val res = apiClient.sendRemoteCommand(
+            baseUrl = activeBaseUrl(),
+            roomId = roomId,
+            roomSecret = secret,
+            fromDeviceId = cfg.syncDeviceId,
+            fromDeviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            targetDeviceId = targetDeviceId,
+            command = command,
+            positionMs = positionMs,
+            track = track
+        )
+        if (res is SyncApiResult.Success) {
+            delay(450L)
+            pullOnly()
+            return true
+        }
+        return false
+    }
+
+    suspend fun handoffFromPeer(
+        peerDeviceId: String,
+        listening: SyncListeningState,
+        matchedLocalTrackId: String?
+    ): Boolean {
+        val started = listenAlong(listening, matchedLocalTrackId)
+        if (started && listening.isPlaying) {
+            sendDeviceCommand(peerDeviceId, "pause")
+        }
+        return started
+    }
+
+    suspend fun downloadMissingTrack(track: SyncedTrackRef) {
+        val key = SyncTrackMatcher.trackKey(track.artist, track.title)
+        _state.update { it.copy(downloadingKeys = it.downloadingKeys + key) }
+        try {
+            val catalog = settingsStore.current.syncPreferredCatalog
+            val source = if (catalog == SyncCatalogSource.DEEZER) DownloadSource.DEEZER else DownloadSource.ITUNES
+            val syntheticId = "sync_${key.hashCode().toUInt()}"
+            downloadManager.enqueue(
+                DownloadSearchResult(
+                    id = syntheticId,
+                    title = track.title,
+                    artist = track.artist,
+                    source = source,
+                    url = "https://music.apple.com/song/$syntheticId",
+                    durationMs = track.durationMs,
+                    thumbnailUrl = null,
+                    kind = DownloadResultKind.TRACK,
+                    album = track.album
+                )
+            )
+        } finally {
+            _state.update { it.copy(downloadingKeys = it.downloadingKeys - key) }
+        }
+    }
+
+    suspend fun downloadAllMissing() {
+        val missing = _state.value.diffTracks.filter { !it.isOwnedLocally }.take(50)
+        for (item in missing) {
+            downloadMissingTrack(item.track)
+        }
+    }
+
+    fun importPeerPlaylist(peerPlaylist: SyncedPlaylistRef): Int {
+        val playlistId = database.createPlaylist(peerPlaylist.name)
+        val index = SyncTrackMatcher.buildIndex(database.tracks.value)
+        var added = 0
+        for (ref in peerPlaylist.tracks) {
+            val localId = index.match(ref.artist, ref.title, ref.durationMs).localTrackId ?: continue
+            database.addTrackToPlaylist(playlistId, localId)
+            added++
+        }
+        return added
+    }
+
+    suspend fun listenAlong(listening: SyncListeningState, matchedLocalTrackId: String?): Boolean {
+        val tracks = database.tracks.value
+        val matcher = SyncTrackMatcher.buildIndex(tracks)
+        val track = if (matchedLocalTrackId != null) {
+            tracks.firstOrNull { it.id == matchedLocalTrackId }
+        } else {
+            val id = matcher.match(listening.artist, listening.title, listening.durationMs).localTrackId
+            tracks.firstOrNull { it.id == id }
+        } ?: return false
+
+        val mappedQueue = if (listening.queue.size > 1) {
+            listening.queue.mapNotNull { qt ->
+                matcher.match(qt.artist, qt.title, qt.durationMs).localTrackId?.let { id ->
+                    tracks.firstOrNull { it.id == id }
+                }
+            }
+        } else emptyList()
+        val playQueue = if (mappedQueue.any { it.id == track.id }) mappedQueue else listOf(track)
+        val playIdx = playQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+
+        playbackController.play(playQueue, playIdx)
+        val targetPos = listening.estimatedPositionMs()
+        if (targetPos > 1_200L && (track.durationMs <= 0L || targetPos < track.durationMs - 1_500L)) {
+            delay(220L)
+            playbackController.seekTo(targetPos)
+        }
+        if (!listening.isPlaying) {
+            delay(100L)
+            playbackController.pause()
+        }
+        return true
+    }
+
+    // ── Live Jam ──────────────────────────────────────────────────────────
+
+    suspend fun startLiveJam(): Boolean {
+        val cfg = settingsStore.current
+        val roomId = cfg.syncRoomId ?: return false
+        val secret = cfg.syncRoomSecret ?: return false
+        val track = buildCurrentJamTrack() ?: return false
+
+        _state.update { it.copy(isJamBusy = true, lastError = null) }
+        localPushLatchUntilMs = System.currentTimeMillis() + 2_200L
+        localStopLatchUntilMs = 0L
+        val (jamQueue, jamQIdx, jamQOffset) = buildCurrentQueueSnapshot()
+        val res = apiClient.pushJam(
+            baseUrl = activeBaseUrl(),
+            roomId = roomId,
+            roomSecret = secret,
+            deviceId = cfg.syncDeviceId,
+            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            action = "start",
+            track = track,
+            queue = jamQueue,
+            queueIndex = jamQIdx,
+            queueOffset = jamQOffset,
+            isPlaying = playbackController.isPlaying.value,
+            positionMs = playbackController.positionMs.value,
+            playbackSpeed = playbackController.playbackSpeed.value,
+            appVersion = appVersion
+        )
+        return when (res) {
+            is SyncApiResult.Success -> {
+                stopJamJobs()
+                pendingAutoPlayJamKey = null
+                _state.update {
+                    it.copy(
+                        activeJam = res.data.jam,
+                        jamRole = SyncJamRole.HOST,
+                        jamClockOffsetMs = res.data.clockOffsetMs,
+                        jamMissingTrack = null,
+                        jamPendingAutoPlay = false,
+                        isJamBusy = false
+                    )
+                }
+                startJamSessionLoops(asHost = true)
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isJamBusy = false, lastError = res.kind, lastErrorDetail = res.detail) }
+                false
+            }
+        }
+    }
+
+    suspend fun joinLiveJam(): Boolean {
+        val cfg = settingsStore.current
+        val roomId = cfg.syncRoomId ?: return false
+        val secret = cfg.syncRoomSecret ?: return false
+        _state.update { it.copy(isJamBusy = true, lastError = null) }
+        val res = apiClient.pullJam(activeBaseUrl(), roomId, secret)
+        return when (res) {
+            is SyncApiResult.Success -> {
+                val jam = res.data.jam
+                if (jam == null || !jam.isActive(res.data.serverTimeMs)) {
+                    _state.update { it.copy(activeJam = null, jamRole = SyncJamRole.NONE, isJamBusy = false) }
+                    return false
+                }
+                stopJamJobs()
+                pendingAutoPlayJamKey = null
+                val role = if (jam.hostDeviceId == cfg.syncDeviceId) SyncJamRole.HOST else SyncJamRole.LISTENER
+                _state.update {
+                    it.copy(
+                        activeJam = jam,
+                        jamRole = role,
+                        jamClockOffsetMs = res.data.clockOffsetMs,
+                        jamMissingTrack = null,
+                        jamPendingAutoPlay = false,
+                        isJamBusy = false
+                    )
+                }
+                if (role == SyncJamRole.LISTENER) {
+                    applyJamToPlayer(jam, res.data.clockOffsetMs)
+                }
+                startJamSessionLoops(asHost = role == SyncJamRole.HOST)
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isJamBusy = false, lastError = res.kind, lastErrorDetail = res.detail) }
+                false
+            }
+        }
+    }
+
+    suspend fun takeOverJamHost(): Boolean = startLiveJam()
+
+    fun leaveLiveJam() {
+        stopJamJobs()
+        pendingAutoPlayJamKey = null
+        _state.update { it.copy(jamRole = SyncJamRole.NONE, jamMissingTrack = null, jamPendingAutoPlay = false) }
+    }
+
+    suspend fun stopLiveJam(): Boolean {
+        val wasListener = _state.value.jamRole == SyncJamRole.LISTENER
+        stopJamJobs()
+        pendingAutoPlayJamKey = null
+        localStopLatchUntilMs = System.currentTimeMillis() + 3_500L
+        if (wasListener && playbackController.isPlaying.value) {
+            playbackController.pause()
+        }
+        val cfg = settingsStore.current
+        val roomId = cfg.syncRoomId
+        val secret = cfg.syncRoomSecret
+        if (roomId.isNullOrBlank() || secret.isNullOrBlank()) {
+            _state.update { it.copy(activeJam = null, jamRole = SyncJamRole.NONE, jamMissingTrack = null, jamPendingAutoPlay = false, isJamBusy = false) }
+            return true
+        }
+        _state.update { it.copy(isJamBusy = true) }
+        val res = apiClient.pushJam(
+            baseUrl = activeBaseUrl(),
+            roomId = roomId,
+            roomSecret = secret,
+            deviceId = cfg.syncDeviceId,
+            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            action = "stop",
+            appVersion = appVersion
+        )
+        return when (res) {
+            is SyncApiResult.Success -> {
+                _state.update { it.copy(activeJam = null, jamRole = SyncJamRole.NONE, jamMissingTrack = null, jamPendingAutoPlay = false, isJamBusy = false) }
+                updateConnectionHealth(isPaired = true, success = true)
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(activeJam = null, jamRole = SyncJamRole.NONE, jamMissingTrack = null, jamPendingAutoPlay = false, isJamBusy = false) }
+                updateConnectionHealth(isPaired = true, success = false, errorKind = res.kind, detail = res.detail)
+                false
+            }
+        }
+    }
+
+    suspend fun downloadJamTrack(autoPlayWhenReady: Boolean = true) {
+        val missing = _state.value.jamMissingTrack ?: _state.value.activeJam?.track ?: return
+        if (autoPlayWhenReady) {
+            pendingAutoPlayJamKey = SyncTrackMatcher.trackKey(missing.artist, missing.title)
+            _state.update { it.copy(jamPendingAutoPlay = true) }
+        }
+        downloadMissingTrack(missing.toTrackRef())
+    }
+
+    suspend fun skipJamToSharedTrack(): Boolean {
+        val room = _state.value.room ?: return false
+        val selfId = settingsStore.current.syncDeviceId
+        val peersWithLibrary = room.devices.filter { it.deviceId != selfId && it.tracks.isNotEmpty() }
+        val currentId = playbackController.currentTrack.value?.id
+        val q = playbackController.queue.value
+        val curIdx = playbackController.currentIndex.value
+        val orderedCandidates = buildList {
+            if (curIdx in q.indices && curIdx + 1 < q.size) addAll(q.subList(curIdx + 1, q.size))
+            addAll(database.tracks.value)
+        }.distinctBy { it.id }.filter { it.id != currentId }
+
+        val shared = orderedCandidates.firstOrNull { local ->
+            peersWithLibrary.all { peer ->
+                peerOwnsTrack(peer.tracks, local.artist, local.title, local.durationMs)
+            }
+        } ?: return false
+
+        val qIdx = q.indexOfFirst { it.id == shared.id }
+        if (qIdx >= 0) {
+            playbackController.play(q, qIdx)
+        } else {
+            playbackController.play(listOf(shared), 0)
+        }
+        if (_state.value.jamRole == SyncJamRole.NONE) {
+            return startLiveJam()
+        }
+        pushJamUpdateNow()
+        return true
+    }
+
+    fun buildQrBitmap(pairCode: String, sizePx: Int = 280): ImageBitmap? = runCatching {
+        val uri = SyncPairingPayload.buildQrUri(pairCode, settingsStore.current.syncCustomServerBaseUrl)
+        val matrix = QRCodeWriter().encode(
+            uri,
+            BarcodeFormat.QR_CODE,
+            sizePx,
+            sizePx,
+            mapOf(EncodeHintType.MARGIN to 1)
+        )
+        val img = BufferedImage(sizePx, sizePx, BufferedImage.TYPE_INT_ARGB)
+        for (y in 0 until sizePx) {
+            for (x in 0 until sizePx) {
+                img.setRGB(x, y, if (matrix[x, y]) 0xFF0E1013.toInt() else 0xFFFFFFFF.toInt())
+            }
+        }
+        img.toComposeImageBitmap()
+    }.getOrNull()
+
+    private fun startLoops() {
+        pollJob = scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val cfg = settingsStore.current
+                val paired = !cfg.syncRoomId.isNullOrBlank() && !cfg.syncRoomSecret.isNullOrBlank()
+                if (paired && cfg.autoSyncForeground) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastFullSyncAtMs > 5 * 60_000L || _state.value.room == null) {
+                        syncNow(includeLibrary = true)
+                    } else {
+                        pullOnly()
+                    }
+                    if (_state.value.jamRole == SyncJamRole.NONE && System.currentTimeMillis() >= localStopLatchUntilMs) {
+                        val res = apiClient.pullJam(activeBaseUrl(), cfg.syncRoomId!!, cfg.syncRoomSecret!!)
+                        if (res is SyncApiResult.Success) {
+                            val jam = res.data.jam?.takeIf { it.isActive(res.data.serverTimeMs) }
+                            _state.update { it.copy(activeJam = jam, jamClockOffsetMs = res.data.clockOffsetMs) }
+                        }
+                    }
+                } else if (!paired) {
+                    updateConnectionHealth(isPaired = false, success = true)
+                }
+                val failures = _state.value.consecutiveFailures
+                val stepDelay = when {
+                    !paired -> 10_000L
+                    failures >= 3 -> 6_000L
+                    else -> 1_600L
+                }
+                delay(stepDelay)
+            }
+        }
+
+        playbackJob = scope.launch(Dispatchers.IO) {
+            combine(
+                playbackController.currentTrack,
+                playbackController.isPlaying,
+                playbackController.seekRevision
+            ) { t, playing, seekRev -> Triple(t?.id, playing, seekRev) }
+                .distinctUntilChanged()
+                .collect {
+                    val cfg = settingsStore.current
+                    if (cfg.syncRoomId.isNullOrBlank() || cfg.syncRoomSecret.isNullOrBlank()) return@collect
+                    if (!cfg.autoSyncForeground || !cfg.syncListeningState) return@collect
+                    delay(450L)
+                    syncNow(includeLibrary = false)
+                }
+        }
+    }
+
+    private fun stopJamJobs() {
+        jamHostJob?.cancel()
+        jamHostJob = null
+        jamEventJob?.cancel()
+        jamEventJob = null
+        jamListenerJob?.cancel()
+        jamListenerJob = null
+    }
+
+    private suspend fun pushJamUpdateNow() {
+        if (_state.value.jamRole == SyncJamRole.NONE) return
+        val cfg = settingsStore.current
+        val roomId = cfg.syncRoomId
+        val secret = cfg.syncRoomSecret
+        if (roomId.isNullOrBlank() || secret.isNullOrBlank()) {
+            leaveLiveJam()
+            return
+        }
+        val track = buildCurrentJamTrack() ?: return
+        val now = System.currentTimeMillis()
+        localPushLatchUntilMs = now + 2_000L
+        val pos = playbackController.positionMs.value.coerceAtLeast(0L)
+        val playing = playbackController.isPlaying.value
+        val speed = playbackController.playbackSpeed.value
+        val trackKey = playbackController.currentTrack.value?.let { "${it.id}|${it.title}|${it.artist}" }
+        val (jamQueue, jamQIdx, jamQOffset) = buildCurrentQueueSnapshot()
+        val res = apiClient.pushJam(
+            baseUrl = activeBaseUrl(),
+            roomId = roomId,
+            roomSecret = secret,
+            deviceId = cfg.syncDeviceId,
+            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            action = "update",
+            track = track,
+            queue = jamQueue,
+            queueIndex = jamQIdx,
+            queueOffset = jamQOffset,
+            isPlaying = playing,
+            positionMs = pos,
+            playbackSpeed = speed,
+            appVersion = appVersion
+        )
+        if (res is SyncApiResult.Success) {
+            lastJamHostPushAtMs = now
+            lastJamHostPosMs = pos
+            lastJamHostPlaying = playing
+            lastJamHostTrackKey = trackKey
+            _state.update {
+                it.copy(
+                    activeJam = res.data.jam,
+                    jamRole = SyncJamRole.HOST,
+                    jamClockOffsetMs = res.data.clockOffsetMs
+                )
+            }
+        }
+    }
+
+    fun setAutoDownloadJamQueue(enabled: Boolean) {
+        _state.update { it.copy(autoDownloadJamQueue = enabled) }
+    }
+
+    private fun startJamSessionLoops(asHost: Boolean) {
+        stopJamJobs()
+        lastJamHostPushAtMs = System.currentTimeMillis()
+        lastJamHostPosMs = playbackController.positionMs.value
+        lastJamHostPlaying = playbackController.isPlaying.value
+        lastJamHostTrackKey = playbackController.currentTrack.value?.let { "${it.id}|${it.title}|${it.artist}" }
+
+        // Mutual shared-control observer: any local play/pause/seek/track/queue change updates Jam immediately
+        jamEventJob = scope.launch(Dispatchers.IO) {
+            var initialized = false
+            combine(
+                combine(
+                    playbackController.currentTrack,
+                    playbackController.isPlaying,
+                    playbackController.seekRevision
+                ) { track, playing, seekRev -> Triple(track, playing, seekRev) },
+                combine(
+                    playbackController.playbackSpeed,
+                    playbackController.queue,
+                    playbackController.currentIndex
+                ) { speed, q, idx -> Triple(speed, q.map { it.id }, idx) }
+            ) { left, right ->
+                listOf(left.first?.id, left.first?.title, left.second, left.third, right.first, right.second, right.third)
+            }.distinctUntilChanged().collect {
+                if (!initialized) {
+                    initialized = true
+                    return@collect
+                }
+                if (_state.value.jamRole == SyncJamRole.NONE) return@collect
+                if (System.currentTimeMillis() <= remoteApplyLatchUntilMs) return@collect
+                // Only push if we have a local track (don't overwrite Jam while missing track)
+                if (_state.value.jamMissingTrack != null) return@collect
+                pushJamUpdateNow()
+            }
+        }
+
+        // Fast seek detector for BOTH Host and Listener (+ heartbeat when HOST) so either side can scrub cleanly
+        jamHostJob = scope.launch(Dispatchers.IO) {
+            var prevTickPos = playbackController.positionMs.value.coerceAtLeast(0L)
+            var prevTickAt = System.currentTimeMillis()
+            while (isActive && _state.value.jamRole != SyncJamRole.NONE) {
+                delay(1_000L)
+                val now = System.currentTimeMillis()
+                val pos = playbackController.positionMs.value.coerceAtLeast(0L)
+                val playing = playbackController.isPlaying.value
+                val speed = playbackController.playbackSpeed.value
+                if (now <= remoteApplyLatchUntilMs || _state.value.jamMissingTrack != null) {
+                    prevTickPos = pos
+                    prevTickAt = now
+                    continue
+                }
+                val dtTick = (now - prevTickAt).coerceAtLeast(0L)
+                val expectedStepPos = if (playing) prevTickPos + (dtTick * speed).toLong() else prevTickPos
+                val jumped = abs(pos - expectedStepPos) > 1_500L
+                prevTickPos = pos
+                prevTickAt = now
+
+                val isHostNow = _state.value.jamRole == SyncJamRole.HOST
+                val trackKey = playbackController.currentTrack.value?.let { "${it.id}|${it.title}|${it.artist}" }
+                val dt = (now - lastJamHostPushAtMs).coerceAtLeast(0L)
+                val changed = isHostNow && (trackKey != lastJamHostTrackKey || playing != lastJamHostPlaying)
+                val heartbeat = isHostNow && dt >= 10_000L
+
+                if (jumped || changed || heartbeat) {
+                    pushJamUpdateNow()
+                }
+            }
+        }
+
+        // Poll server even if we're HOST? Yes! So if the OTHER device takes over control (shared Jam), we follow immediately!
+        jamListenerJob = scope.launch(Dispatchers.IO) {
+            while (isActive && _state.value.jamRole != SyncJamRole.NONE) {
+                delay(1_000L)
+                if (System.currentTimeMillis() < localPushLatchUntilMs) continue
+                val cfg = settingsStore.current
+                val roomId = cfg.syncRoomId
+                val secret = cfg.syncRoomSecret
+                if (roomId.isNullOrBlank() || secret.isNullOrBlank()) {
+                    leaveLiveJam()
+                    break
+                }
+                val res = apiClient.pullJam(activeBaseUrl(), roomId, secret)
+                if (res is SyncApiResult.Success) {
+                    val jam = res.data.jam
+                    if (jam == null || !jam.isActive(res.data.serverTimeMs)) {
+                        val wasListener = _state.value.jamRole == SyncJamRole.LISTENER
+                        _state.update { it.copy(activeJam = null, jamRole = SyncJamRole.NONE, jamMissingTrack = null, jamPendingAutoPlay = false) }
+                        if (wasListener && playbackController.isPlaying.value) {
+                            playbackController.pause()
+                        }
+                        stopJamJobs()
+                        break
+                    }
+                    if (System.currentTimeMillis() < localPushLatchUntilMs) continue
+
+                    val isSelfHost = jam.hostDeviceId == cfg.syncDeviceId
+                    if (isSelfHost) {
+                        if (_state.value.jamRole != SyncJamRole.HOST) {
+                            _state.update { it.copy(activeJam = jam, jamRole = SyncJamRole.HOST, jamClockOffsetMs = res.data.clockOffsetMs) }
+                            startJamSessionLoops(asHost = true)
+                            break
+                        } else {
+                            _state.update { it.copy(activeJam = jam, jamClockOffsetMs = res.data.clockOffsetMs) }
+                        }
+                    } else {
+                        if (_state.value.jamRole == SyncJamRole.HOST) {
+                            // Peer took DJ control — seamlessly switch to listener mode
+                            _state.update { it.copy(activeJam = jam, jamRole = SyncJamRole.LISTENER, jamClockOffsetMs = res.data.clockOffsetMs) }
+                            applyJamToPlayer(jam, res.data.clockOffsetMs)
+                            startJamSessionLoops(asHost = false)
+                            break
+                        } else {
+                            _state.update { it.copy(activeJam = jam, jamClockOffsetMs = res.data.clockOffsetMs) }
+                            applyJamToPlayer(jam, res.data.clockOffsetMs)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun downloadUpcomingJamTrack(track: SyncJamTrack) {
+        downloadMissingTrack(track.toTrackRef())
+    }
+
+    private fun fetchJamFallbackDisplay(track: SyncJamTrack) {
+        val current = _state.value.jamFallbackDisplay
+        if (current != null &&
+            SyncTrackMatcher.trackKey(current.track.artist, current.track.title) ==
+            SyncTrackMatcher.trackKey(track.artist, track.title)
+        ) {
+            return
+        }
+        jamFallbackJob?.cancel()
+        _state.update {
+            it.copy(
+                jamFallbackDisplay = JamFallbackDisplay(
+                    track = track,
+                    artworkUrl = track.artworkUrl.ifBlank { null },
+                    lyrics = null,
+                    isLoading = true
+                )
+            )
+        }
+        jamFallbackJob = scope.launch(Dispatchers.IO) {
+            val resolvedArt = track.artworkUrl.takeIf { it.isNotBlank() } ?: runCatching {
+                metadataResolver?.resolve(track.title, track.artist, track.durationMs)?.artworkUrl
+            }.getOrNull()
+            val resolvedLyrics = runCatching {
+                val res = lrclibLyricsSource?.search(
+                    LyricsQuery(
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        durationMs = track.durationMs
+                    )
+                )
+                res?.candidates?.firstOrNull { it.isSynced }?.lyrics
+                    ?: res?.candidates?.firstOrNull()?.lyrics
+            }.getOrNull()
+            _state.update { st ->
+                if (st.jamMissingTrack == null) st
+                else st.copy(
+                    jamFallbackDisplay = JamFallbackDisplay(
+                        track = track,
+                        artworkUrl = resolvedArt,
+                        lyrics = resolvedLyrics,
+                        isLoading = false
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun applyJamToPlayer(jam: SyncJamSession, clockOffsetMs: Long) {
+        val localTracks = database.tracks.value
+        val matcher = SyncTrackMatcher.buildIndex(localTracks)
+        val missingQueue = jam.queue
+            .drop((jam.queueIndex + 1).coerceAtLeast(0))
+            .filter { qt -> matcher.match(qt.artist, qt.title, qt.durationMs).localTrackId == null }
+        val match = matcher.match(jam.track.artist, jam.track.title, jam.track.durationMs)
+        val matchedTrack: Track? = match.localTrackId?.let { id -> localTracks.firstOrNull { it.id == id } }
+        if (matchedTrack == null) {
+            _state.update { it.copy(jamMissingTrack = jam.track, jamMissingQueueTracks = missingQueue) }
+            if (playbackController.isPlaying.value) {
+                playbackController.pause()
+            }
+            fetchJamFallbackDisplay(jam.track)
+            return
+        }
+        jamFallbackJob?.cancel()
+        _state.update {
+            it.copy(
+                jamMissingTrack = null,
+                jamMissingQueueTracks = missingQueue,
+                jamFallbackDisplay = null,
+                jamPendingAutoPlay = false
+            )
+        }
+        if (_state.value.autoDownloadJamQueue && missingQueue.isNotEmpty()) {
+            val nextMissing = missingQueue.first()
+            val key = SyncTrackMatcher.trackKey(nextMissing.artist, nextMissing.title)
+            if (key.isNotBlank() && key !in _state.value.downloadingKeys) {
+                scope.launch { downloadMissingTrack(nextMissing.toTrackRef()) }
+            }
+        }
+        pendingAutoPlayJamKey = null
+
+        val mappedQueue = if (jam.queue.size > 1) {
+            jam.queue.mapNotNull { qt ->
+                matcher.match(qt.artist, qt.title, qt.durationMs).localTrackId?.let { id ->
+                    localTracks.firstOrNull { it.id == id }
+                }
+            }
+        } else emptyList()
+        val playQueue = if (mappedQueue.any { it.id == matchedTrack.id }) mappedQueue else listOf(matchedTrack)
+        val playIdx = playQueue.indexOfFirst { it.id == matchedTrack.id }.coerceAtLeast(0)
+
+        val current = playbackController.currentTrack.value
+        val nowServerMs = System.currentTimeMillis() + clockOffsetMs
+        val targetPos = jam.expectedPositionMs(nowServerMs)
+
+        remoteApplyLatchUntilMs = System.currentTimeMillis() + 1_400L
+
+        if (current == null || current.id != matchedTrack.id) {
+            playbackController.play(playQueue, playIdx)
+            if (targetPos > 1_000L && (matchedTrack.durationMs <= 0L || targetPos < matchedTrack.durationMs - 1_500L)) {
+                playbackController.seekTo(targetPos)
+            }
+            if (!jam.isPlaying) {
+                playbackController.pause()
+            }
+            return
+        }
+
+        if (playQueue.size > 1 && playbackController.queue.value.map { it.id } != playQueue.map { it.id }) {
+            playbackController.replaceQueueKeepingCurrent(playQueue, playIdx)
+        }
+
+        val localPlaying = playbackController.isPlaying.value
+        if (jam.isPlaying && !localPlaying) playbackController.resume()
+        else if (!jam.isPlaying && localPlaying) playbackController.pause()
+
+        val localPos = playbackController.positionMs.value
+        if (abs(localPos - targetPos) > 1_200L) {
+            val safeTarget = if (matchedTrack.durationMs > 0L) {
+                targetPos.coerceIn(0L, (matchedTrack.durationMs - 1_000L).coerceAtLeast(0L))
+            } else {
+                targetPos.coerceAtLeast(0L)
+            }
+            playbackController.seekTo(safeTarget)
+        }
+    }
+
+    private fun Track.toJamTrack(): SyncJamTrack = SyncJamTrack(
+        title = title,
+        artist = artist,
+        album = album,
+        durationMs = durationMs.coerceAtLeast(0L)
+    )
+
+    private fun buildCurrentQueueSnapshot(): Triple<List<SyncJamTrack>, Int, Int> {
+        val q = playbackController.queue.value
+        val curIdx = playbackController.currentIndex.value.coerceAtLeast(0)
+        if (q.isEmpty()) return Triple(emptyList(), 0, 0)
+        val start = (curIdx - 5).coerceAtLeast(0)
+        val end = (start + 35).coerceAtMost(q.size)
+        val sliced = q.subList(start, end).map { it.toJamTrack() }
+        return Triple(sliced, (curIdx - start).coerceAtLeast(0), start)
+    }
+
+    private fun buildListeningState(): SyncListeningState? {
+        val track = playbackController.currentTrack.value ?: return null
+        if (track.title.isBlank()) return null
+        val dur = playbackController.durationMs.value.takeIf { it > 0L } ?: track.durationMs
+        val (queueSlice, relIdx, queueOffset) = buildCurrentQueueSnapshot()
+        return SyncListeningState(
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            durationMs = dur.coerceAtLeast(0L),
+            positionMs = playbackController.positionMs.value.coerceAtLeast(0L),
+            isPlaying = playbackController.isPlaying.value,
+            updatedAtMs = System.currentTimeMillis(),
+            queue = queueSlice,
+            queueIndex = relIdx,
+            queueOffset = queueOffset
+        )
+    }
+
+    private fun buildRecentHistory(tracks: List<Track>): List<SyncListeningHistoryEntry> {
+        val byId = tracks.associateBy { it.id }
+        val seen = HashSet<String>()
+        val out = ArrayList<SyncListeningHistoryEntry>(25)
+        for (ev in database.playEvents.value) {
+            val t = byId[ev.trackId] ?: continue
+            if (t.title.isBlank()) continue
+            val key = SyncTrackMatcher.trackKey(t.artist, t.title)
+            if (!seen.add(key)) continue
+            out += SyncListeningHistoryEntry(
+                title = t.title,
+                artist = t.artist,
+                album = t.album,
+                durationMs = t.durationMs,
+                positionMs = ev.listenedMs.coerceIn(0L, t.durationMs.coerceAtLeast(0L)),
+                playedAtMs = ev.timestamp
+            )
+            if (out.size >= 25) break
+        }
+        return out
+    }
+
+    private fun buildCurrentJamTrack(): SyncJamTrack? {
+        val track = playbackController.currentTrack.value ?: return null
+        if (track.title.isBlank()) return null
+        val dur = playbackController.durationMs.value.takeIf { it > 0L } ?: track.durationMs
+        return SyncJamTrack(
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            durationMs = dur.coerceAtLeast(0L)
+        )
+    }
+
+    // ── Offline-First Cloud Account (Recovery Code + optional email) ──────────────
+
+    suspend fun createAccount(optionalEmail: String = ""): Boolean {
+        _state.update { it.copy(isAccountBusy = true, lastError = null, lastErrorDetail = null) }
+        val cfg = settingsStore.current
+        return when (val res = apiClient.createAccount(
+            baseUrl = activeBaseUrl(),
+            deviceId = cfg.syncDeviceId,
+            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            optionalEmail = optionalEmail
+        )) {
+            is SyncApiResult.Success -> {
+                val s = res.data
+                settingsStore.update {
+                    it.copy(
+                        syncAccountId = s.accountId,
+                        syncAccountAuthToken = s.authToken,
+                        syncAccountRecoveryCode = s.recoveryCode,
+                        syncAccountEmail = s.optionalEmail.ifBlank { null },
+                        syncLastAccountSyncAtMs = 0L
+                    )
+                }
+                _state.update { it.copy(isAccountBusy = false, revealedRecoveryCode = s.recoveryCode) }
+                scope.launch(Dispatchers.IO) { syncAccountNow(silent = true) }
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isAccountBusy = false, lastError = res.kind, lastErrorDetail = res.detail) }
+                false
+            }
+        }
+    }
+
+    suspend fun recoverAccount(recoveryCode: String): Boolean {
+        _state.update { it.copy(isAccountBusy = true, lastError = null, lastErrorDetail = null) }
+        val cfg = settingsStore.current
+        return when (val res = apiClient.recoverAccount(
+            baseUrl = activeBaseUrl(),
+            recoveryCode = recoveryCode,
+            deviceId = cfg.syncDeviceId,
+            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" }
+        )) {
+            is SyncApiResult.Success -> {
+                val s = res.data
+                settingsStore.update {
+                    it.copy(
+                        syncAccountId = s.accountId,
+                        syncAccountAuthToken = s.authToken,
+                        syncAccountRecoveryCode = s.recoveryCode,
+                        syncAccountEmail = s.optionalEmail.ifBlank { null },
+                        syncLastAccountSyncAtMs = 0L
+                    )
+                }
+                _state.update { it.copy(isAccountBusy = false, revealedRecoveryCode = null) }
+                syncAccountNow(silent = false)
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isAccountBusy = false, lastError = res.kind, lastErrorDetail = res.detail) }
+                false
+            }
+        }
+    }
+
+    fun signOutAccount() {
+        settingsStore.update {
+            it.copy(
+                syncAccountId = null,
+                syncAccountAuthToken = null,
+                syncAccountRecoveryCode = null,
+                syncAccountEmail = null,
+                syncLastAccountSyncAtMs = 0L
+            )
+        }
+        _state.update { it.copy(revealedRecoveryCode = null, isAccountBusy = false, isAccountSyncing = false) }
+    }
+
+    suspend fun syncAccountNow(silent: Boolean = false): Boolean {
+        val cfg = settingsStore.current
+        val token = cfg.syncAccountAuthToken
+        if (cfg.syncAccountId.isNullOrBlank() || token.isNullOrBlank()) return false
+        _state.update { it.copy(isAccountSyncing = true) }
+        val allTracks = database.tracks.value
+        val favIds = database.favoriteIds.value
+        val favRefs = allTracks.filter { it.id in favIds }.take(500).map { t ->
+            SyncedTrackRef(t.title, t.artist, t.album, t.durationMs, isFavorite = true)
+        }
+        val plMap = database.playlistTracks.value
+        val playlists = database.playlists.value.take(80).map { pl ->
+            val tracks = plMap[pl.id].orEmpty().take(300).map { t ->
+                SyncedTrackRef(t.title, t.artist, t.album, t.durationMs)
+            }
+            SyncedPlaylistRef(pl.name, tracks)
+        }
+        val events = database.buildLocalSyncPlayEvents(cfg.syncDeviceId, 1000)
+            .filter { it.timestamp > cfg.syncLastAccountSyncAtMs }
+        val tags = allTracks.filter { it.mood.isNotBlank() || it.vibe.isNotBlank() }.take(500).map { t ->
+            SyncTrackTagRef(
+                title = t.title,
+                artist = t.artist,
+                album = t.album,
+                durationMs = t.durationMs,
+                mood = t.mood,
+                vibe = t.vibe,
+                updatedAtMs = t.dateModified.coerceAtLeast(1L)
+            )
+        }
+        return when (val res = apiClient.syncAccountDelta(
+            baseUrl = activeBaseUrl(),
+            authToken = token,
+            deviceId = cfg.syncDeviceId,
+            sinceMs = cfg.syncLastAccountSyncAtMs,
+            playlists = playlists,
+            favorites = favRefs,
+            playEvents = events,
+            trackTags = tags
+        )) {
+            is SyncApiResult.Success -> {
+                val delta = res.data
+                if (delta.playEvents.isNotEmpty()) {
+                    database.mergeRemotePlayEvents(cfg.syncDeviceId, delta.playEvents)
+                }
+                if (allTracks.isNotEmpty() && delta.favorites.isNotEmpty()) {
+                    val matcher = SyncTrackMatcher.buildIndex(allTracks)
+                    for (fav in delta.favorites) {
+                        matcher.match(fav.artist, fav.title, fav.durationMs).localTrackId?.let { id ->
+                            if (id !in favIds) database.setFavorite(id, true)
+                        }
+                    }
+                }
+                settingsStore.update { it.copy(syncLastAccountSyncAtMs = delta.serverTimeMs) }
+                _state.update { it.copy(isAccountSyncing = false) }
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update {
+                    if (silent) it.copy(isAccountSyncing = false)
+                    else it.copy(isAccountSyncing = false, lastError = res.kind, lastErrorDetail = res.detail)
+                }
+                false
+            }
+        }
+    }
+}

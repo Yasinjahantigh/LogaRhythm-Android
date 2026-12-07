@@ -24,12 +24,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -55,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.R
+import com.yasinjahantigh.logarhythm.core.utils.LyricSelectionBudget
 import com.yasinjahantigh.logarhythm.core.utils.ShareCardGenerator
 import com.yasinjahantigh.logarhythm.core.utils.ShareCardOptions
 import com.yasinjahantigh.logarhythm.domain.model.Lyrics
@@ -104,7 +109,9 @@ fun LyricCardShareDialog(
         )
     }
 
-    // 0 = Pick lines, 1 = Live Customize & Preview Studio
+    // 0 = Photo Card, 1 = Video Clip
+    var shareMode by remember { mutableIntStateOf(0) }
+    // 0 = Pick lines, 1 = Live Customize & Preview Studio (for Photo Card mode)
     var step by remember { mutableIntStateOf(0) }
     val (defaultFontKey, defaultCustomPath) = com.yasinjahantigh.logarhythm.ui.components.rememberShareDefaultFont()
     var userPickedFont by remember(snapshotTrack.id) { mutableStateOf(false) }
@@ -176,69 +183,142 @@ fun LyricCardShareDialog(
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = stringResource(R.string.lyrics_share_card_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
 
-                    Spacer(modifier = Modifier.height(12.dp))
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 340.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        itemsIndexed(candidateLines) { index, line ->
-                            val checked = index in selectedIndices
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                                else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        selectedIndices = if (checked) {
-                                            selectedIndices - index
-                                        } else if (selectedIndices.size < 5) {
-                                            selectedIndices + index
-                                        } else {
-                                            selectedIndices
+                        FilterChip(
+                            selected = shareMode == 0,
+                            onClick = { shareMode = 0 },
+                            leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            label = { Text(stringResource(R.string.lyric_share_mode_photo)) },
+                            modifier = Modifier.testTag("lyric_share_mode_photo")
+                        )
+                        FilterChip(
+                            selected = shareMode == 1,
+                            onClick = { shareMode = 1 },
+                            leadingIcon = { Icon(Icons.Rounded.Movie, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            label = { Text(stringResource(R.string.lyric_share_mode_video)) },
+                            modifier = Modifier.testTag("lyric_share_mode_video")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    if (shareMode == 1) {
+                        LyricVideoExportPanel(
+                            track = snapshotTrack,
+                            syncedLines = lyrics.lines,
+                            fallbackPlainLines = chosenLines.ifEmpty { candidateLines.take(6) },
+                            initialFocusIndex = initialSnapshotIndex,
+                            accentColor = options.accentColor,
+                            fontKey = options.fontKey,
+                            customFontPath = options.customFontPath,
+                            onDismiss = onDismiss
+                        )
+                    } else {
+                        val budgetFraction = remember(selectedIndices, candidateLines) {
+                            LyricSelectionBudget.fillFraction(candidateLines, selectedIndices)
+                        }
+                        val rawChars = remember(selectedIndices, candidateLines) {
+                            LyricSelectionBudget.totalRawChars(candidateLines, selectedIndices)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.lyrics_share_card_hint_budget),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.lyrics_share_budget_counter,
+                                    selectedIndices.size,
+                                    rawChars
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (budgetFraction >= 0.92f) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { budgetFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            itemsIndexed(candidateLines) { index, line ->
+                                val checked = index in selectedIndices
+                                val canSelect = checked || LyricSelectionBudget.canAdd(candidateLines, selectedIndices, index)
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = canSelect) {
+                                            selectedIndices = if (checked) {
+                                                selectedIndices - index
+                                            } else if (LyricSelectionBudget.canAdd(candidateLines, selectedIndices, index)) {
+                                                selectedIndices + index
+                                            } else {
+                                                selectedIndices
+                                            }
                                         }
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Checkbox(
-                                        checked = checked,
-                                        onCheckedChange = null
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = line,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = checked,
+                                            enabled = canSelect,
+                                            onCheckedChange = null
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = line,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (canSelect) MaterialTheme.colorScheme.onSurface
+                                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = { step = 1 },
-                        enabled = selectedIndices.isNotEmpty(),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("lyric_share_preview_next_button")
-                    ) {
-                        Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.share_card_preview_customize))
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Button(
+                            onClick = { step = 1 },
+                            enabled = selectedIndices.isNotEmpty(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("lyric_share_preview_next_button")
+                        ) {
+                            Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.share_card_preview_customize))
+                        }
                     }
                 }
             } else {

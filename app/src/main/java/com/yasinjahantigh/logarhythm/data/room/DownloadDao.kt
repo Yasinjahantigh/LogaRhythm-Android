@@ -86,10 +86,10 @@ interface DownloadDao {
     )
     suspend fun markCancelledIfActive(id: String, now: Long)
 
-    /** Clears rows left active by a process kill or crash; live workers refresh updatedAt often. */
+    /** Clears rows left active in flight by a process kill/crash; leaves waiting queued rows intact. */
     @Query(
         "UPDATE download_history SET status = 'cancelled', updatedAt = :now " +
-            "WHERE status IN ('queued','downloading','converting','saving') AND updatedAt < :cutoff"
+            "WHERE status IN ('downloading','converting','saving') AND updatedAt < :cutoff"
     )
     suspend fun markStaleActive(now: Long, cutoff: Long)
 

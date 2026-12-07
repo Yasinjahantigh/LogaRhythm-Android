@@ -972,12 +972,12 @@ object ShareCardGenerator {
     private fun drawFooter(canvas: Canvas, w: Int, h: Int, palette: CardPalette, boldTf: Typeface) {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.footerText
-            textSize = 26f
-            letterSpacing = 0.08f
+            textSize = 24f
+            letterSpacing = 0f
             typeface = boldTf
             textAlign = Paint.Align.CENTER
         }
-        canvas.drawText("LOGARHYTHM", w / 2f, h - 46f, paint)
+        canvas.drawText("LOGARHYTHM · لوگاریتم", w / 2f, h - 46f, paint)
     }
 
     private fun buildTextLayout(

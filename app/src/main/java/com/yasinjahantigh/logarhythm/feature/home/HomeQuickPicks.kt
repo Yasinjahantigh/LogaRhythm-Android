@@ -171,9 +171,15 @@ private fun QuickPickTile(
                         modifier = Modifier.size(22.dp)
                     )
                 }
+            } else if (item.artworkUris.size >= 2 || item.kind == QuickPickKind.DAILY_MIX) {
+                MixArtworkCollageFromUris(
+                    artworkUris = item.artworkUris,
+                    cornerRadius = 12.dp,
+                    modifier = Modifier.size(56.dp)
+                )
             } else {
                 ArtworkImage(
-                    uri = item.artworkUri,
+                    uri = item.artworkUri ?: item.artworkUris.firstOrNull(),
                     fallbackKey = displayTitle,
                     shape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp),
                     glyphSize = 20.sp,

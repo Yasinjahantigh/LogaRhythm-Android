@@ -10,12 +10,27 @@
  *   POST /report            Shake-to-report bug -> KV (30d TTL) + Telegram alert
  *   POST /feedback          In-app Suggestions -> KV (30d TTL) + Telegram alert
  *   POST /listening-weekly  Anonymous weekly play summary -> KV aggregate + Telegram alert
+ *   POST /sync/pair         Create / join / invite / leave Sync room (Durable Object)
+ *   POST /sync/push         Push device listening state, history & metadata library snapshot
+ *   GET  /sync/pull         Pull Sync room snapshot & pending remote commands
+ *   POST /sync/jam          Host / update / stop Live Jam session
+ *   GET  /sync/jam          Poll Live Jam session (strongly consistent)
+ *   POST /sync/command      Send remote playback command / handoff to a paired device
+ *   GET  /spotify/playlist  Extract public Spotify playlist / album tracklist via embed
+ *   POST /lyrics/contribute Anonymous crowdsourced lyrics submission (rate-limited, size-capped)
+ *   GET  /lyrics/lookup     Lookup crowdsourced lyrics
+ *   POST /account/create    Create passwordless Offline-First account with Recovery Code (D1)
+ *   POST /account/recover   Recover account via Recovery Code -> new device authToken (D1)
+ *   POST /account/sync      Delta sync playlists, favorites, playEvents & trackTags (D1)
  *   GET  /admin/*           ADMIN_TOKEN-protected endpoints (/admin/summary, /admin/crashes, /admin/reports, /admin/feedback, /admin/weekly)
  *   GET  /                  Minimal public install counter dashboard
  */
 
 const MAX_BODY_SMALL = 4096;
 const MAX_BODY_REPORT = 24576;
+const MAX_BODY_LYRICS = 40960;
+const MAX_LYRICS_CHARS = 32000;
+const LYRICS_RATE_LIMIT_PER_HOUR = 30;
 const MAX_FIELD = 64;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TTL_30_DAYS = 30 * 24 * 60 * 60;
@@ -40,6 +55,21 @@ export default {
     if (url.pathname === "/report" && request.method === "POST") return submitReport(request, env);
     if (url.pathname === "/feedback" && request.method === "POST") return submitFeedback(request, env);
     if (url.pathname === "/listening-weekly" && request.method === "POST") return submitWeeklyListening(request, env);
+
+    if (url.pathname === "/sync/pair" && request.method === "POST") return handleSyncPair(request, env);
+    if (url.pathname === "/sync/push" && request.method === "POST") return handleSyncPush(request, env);
+    if (url.pathname === "/sync/pull" && request.method === "GET") return handleSyncPull(url, request, env);
+    if (url.pathname === "/sync/jam" && request.method === "POST") return handleSyncJamPost(request, env);
+    if (url.pathname === "/sync/jam" && request.method === "GET") return handleSyncJamGet(url, request, env);
+    if (url.pathname === "/sync/command" && request.method === "POST") return handleSyncCommand(request, env);
+
+    if (url.pathname === "/spotify/playlist" && request.method === "GET") return handleSpotifyPlaylist(url, env);
+    if (url.pathname === "/lyrics/contribute" && request.method === "POST") return handleLyricsContribute(request, env);
+    if (url.pathname === "/lyrics/lookup" && request.method === "GET") return handleLyricsLookup(url, env);
+
+    if (url.pathname === "/account/create" && request.method === "POST") return handleAccountCreate(request, env);
+    if (url.pathname === "/account/recover" && request.method === "POST") return handleAccountRecover(request, env);
+    if (url.pathname === "/account/sync" && request.method === "POST") return handleAccountSync(request, env);
 
     if ((url.pathname === "/admin" || url.pathname === "/admin/") && request.method === "GET") {
       return adminDashboard();
@@ -823,4 +853,1213 @@ function json(body, status = 200) {
     status,
     headers: { ...CORS, "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }
   });
+}
+
+// ---------------- Cross-Platform Sync, Live Jam & Device Handoff (Durable Objects) ----------------
+
+const SYNC_MAX_DEVICES = 6;
+const SYNC_PAIR_TTL_SEC = 600;
+const SYNC_JAM_TTL_MS = 24 * 60 * 60 * 1000;
+const SYNC_COMMAND_TTL_MS = 45 * 1000;
+const SYNC_BODY_LARGE = 320 * 1024;
+const SYNC_BODY_SMALL = 32 * 1024;
+
+function randomHex(bytesLen) {
+  const bytes = new Uint8Array(bytesLen);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function generatePairCode() {
+  const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let raw = "";
+  for (let i = 0; i < 8; i++) {
+    raw += alphabet[bytes[i] % alphabet.length];
+  }
+  return `${raw.slice(0, 4)}-${raw.slice(4)}`;
+}
+
+function normalizePairCode(code) {
+  return String(code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+function extractBearer(request) {
+  const auth = request.headers.get("authorization") || "";
+  if (auth.toLowerCase().startsWith("bearer ")) return auth.slice(7).trim();
+  return "";
+}
+
+function publicRoom(stored) {
+  return {
+    roomId: stored.roomId,
+    createdAtMs: stored.createdAtMs,
+    updatedAtMs: stored.updatedAtMs,
+    devices: Array.isArray(stored.devices) ? stored.devices : []
+  };
+}
+
+function sanitizeSyncTrack(t) {
+  if (!t || typeof t !== "object") return null;
+  const title = field(t.title, 120);
+  if (!title) return null;
+  const out = {
+    title,
+    artist: field(t.artist, 120),
+    album: field(t.album, 120),
+    durationMs: Math.max(0, Number(t.durationMs) || 0)
+  };
+  if (t.isFavorite === true) out.isFavorite = true;
+  const mood = field(t.mood, 40);
+  const vibe = field(t.vibe, 40);
+  if (mood) out.mood = mood;
+  if (vibe) out.vibe = vibe;
+  return out;
+}
+
+function sanitizeSyncTrackList(arr, limit) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (let i = 0; i < arr.length && out.length < limit; i++) {
+    const item = sanitizeSyncTrack(arr[i]);
+    if (item) out.push(item);
+  }
+  return out;
+}
+
+function sanitizeSyncPlaylists(arr) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (let i = 0; i < arr.length && out.length < 100; i++) {
+    const p = arr[i];
+    if (!p || typeof p !== "object") continue;
+    const name = field(p.name, 80);
+    if (!name) continue;
+    out.push({
+      name,
+      tracks: sanitizeSyncTrackList(p.tracks, 500)
+    });
+  }
+  return out;
+}
+
+function sanitizeRecentHistory(arr, now) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (let i = 0; i < arr.length && out.length < 30; i++) {
+    const h = arr[i];
+    if (!h || typeof h !== "object") continue;
+    const title = field(h.title, 120);
+    if (!title) continue;
+    const artworkUrl = typeof h.artworkUrl === "string" && h.artworkUrl.startsWith("https://")
+      ? h.artworkUrl.slice(0, 400)
+      : "";
+    out.push({
+      title,
+      artist: field(h.artist, 120),
+      album: field(h.album, 120),
+      durationMs: Math.max(0, Number(h.durationMs) || 0),
+      positionMs: Math.max(0, Number(h.positionMs) || 0),
+      playedAtMs: Number(h.playedAtMs) || now,
+      artworkUrl
+    });
+  }
+  return out;
+}
+
+function sanitizeListeningState(ls, now) {
+  if (!ls || typeof ls !== "object") return null;
+  const title = field(ls.title, 120);
+  if (!title) return null;
+  const artworkUrl = typeof ls.artworkUrl === "string" && ls.artworkUrl.startsWith("https://")
+    ? ls.artworkUrl.slice(0, 400)
+    : "";
+  const rawQueue = Array.isArray(ls.queue) ? ls.queue : [];
+  const queue = [];
+  for (let i = 0; i < rawQueue.length && queue.length < 40; i++) {
+    const qt = sanitizeJamTrack(rawQueue[i]);
+    if (qt) queue.push(qt);
+  }
+  return {
+    title,
+    artist: field(ls.artist, 120),
+    album: field(ls.album, 120),
+    durationMs: Math.max(0, Number(ls.durationMs) || 0),
+    positionMs: Math.max(0, Number(ls.positionMs) || 0),
+    isPlaying: Boolean(ls.isPlaying),
+    updatedAtMs: Number(ls.updatedAtMs) || now,
+    artworkUrl,
+    queue,
+    queueIndex: Math.max(0, Number(ls.queueIndex) || 0),
+    queueOffset: Math.max(0, Number(ls.queueOffset) || 0)
+  };
+}
+
+function sanitizePlayEvents(arr, fallbackDeviceId) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (let i = 0; i < arr.length && out.length < 1000; i++) {
+    const e = arr[i];
+    if (!e || typeof e !== "object") continue;
+    const title = field(e.title, 120);
+    const ts = Number(e.timestamp) || 0;
+    const listenedMs = Math.max(0, Number(e.listenedMs) || 0);
+    if (!title || ts <= 0 || listenedMs <= 0) continue;
+    out.push({
+      sourceDeviceId: field(e.sourceDeviceId, 80) || fallbackDeviceId,
+      title,
+      artist: field(e.artist, 120),
+      album: field(e.album, 120),
+      durationMs: Math.max(0, Number(e.durationMs) || 0),
+      timestamp: ts,
+      listenedMs,
+      skipped: Boolean(e.skipped)
+    });
+  }
+  return out;
+}
+
+function mergePlayEvents(existingArr, incomingArr, fallbackDeviceId) {
+  const map = new Map();
+  const add = (list) => {
+    for (const e of list || []) {
+      const dev = field(e.sourceDeviceId, 80) || fallbackDeviceId;
+      const ts = Number(e.timestamp) || 0;
+      if (ts <= 0) continue;
+      map.set(`${dev}:${ts}`, e);
+    }
+  };
+  add(existingArr);
+  add(sanitizePlayEvents(incomingArr, fallbackDeviceId));
+  return Array.from(map.values())
+    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+    .slice(0, 1500);
+}
+
+function sanitizeJamTrack(t) {
+  if (!t || typeof t !== "object") return null;
+  const title = field(t.title, 120);
+  if (!title) return null;
+  return {
+    title,
+    artist: field(t.artist, 120),
+    album: field(t.album, 120),
+    durationMs: Math.max(0, Number(t.durationMs) || 0),
+    artworkUrl: typeof t.artworkUrl === "string" && t.artworkUrl.startsWith("https://")
+      ? t.artworkUrl.slice(0, 400)
+      : ""
+  };
+}
+
+function roomStub(env, roomId) {
+  return env.SYNC_ROOMS.get(env.SYNC_ROOMS.idFromName(`room:${roomId}`));
+}
+
+function pairStub(env, normCode) {
+  return env.SYNC_ROOMS.get(env.SYNC_ROOMS.idFromName(`pair:${normCode}`));
+}
+
+async function handleSyncPair(request, env) {
+  const parsed = await parseBody(request, SYNC_BODY_SMALL);
+  if (parsed.error) return parsed.error;
+  const body = parsed.data || {};
+  const action = field(body.action, 24);
+  const now = Date.now();
+
+  if (action === "create") {
+    const deviceId = field(body.deviceId, 80);
+    if (!deviceId) return json({ error: "invalid deviceId" }, 400);
+    const roomId = randomHex(12);
+    const roomSecret = randomHex(24);
+    const pairCode = generatePairCode();
+    const pairCodeExpiresAtMs = now + SYNC_PAIR_TTL_SEC * 1000;
+
+    const doRes = await roomStub(env, roomId).fetch("https://do/create", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...body, roomId, roomSecret })
+    });
+    if (!doRes.ok) return doRes;
+    const roomPayload = await doRes.json();
+
+    await pairStub(env, normalizePairCode(pairCode)).fetch("https://do/pair-put", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ roomId, roomSecret, expiresAtMs: pairCodeExpiresAtMs })
+    });
+
+    return json({
+      roomId,
+      roomSecret,
+      pairCode,
+      pairCodeExpiresAtMs,
+      serverTimeMs: roomPayload.serverTimeMs || now,
+      room: roomPayload.room
+    });
+  }
+
+  if (action === "join") {
+    const deviceId = field(body.deviceId, 80);
+    if (!deviceId) return json({ error: "invalid deviceId" }, 400);
+    let targetRoomId = "";
+    let targetSecret = "";
+
+    if (body.pairCode) {
+      const normCode = normalizePairCode(body.pairCode);
+      if (!normCode) return json({ error: "pair code invalid" }, 404);
+      const pRes = await pairStub(env, normCode).fetch("https://do/pair-consume", { method: "POST" });
+      if (!pRes.ok) {
+        // Fallback to legacy KV pair codes if created before DO migration
+        const pairKey = `sync:pair:${normCode}`;
+        const pairRecord = await env.INSTALLS.get(pairKey, { type: "json" });
+        if (!pairRecord || (pairRecord.expiresAtMs && pairRecord.expiresAtMs < now)) {
+          return json({ error: "pair code invalid or expired" }, 404);
+        }
+        await env.INSTALLS.delete(pairKey);
+        targetRoomId = pairRecord.roomId;
+        targetSecret = pairRecord.roomSecret;
+      } else {
+        const pairRecord = await pRes.json();
+        targetRoomId = pairRecord.roomId;
+        targetSecret = pairRecord.roomSecret;
+      }
+    } else if (body.roomId && body.roomSecret) {
+      targetRoomId = field(body.roomId, 64);
+      targetSecret = String(body.roomSecret || "").trim();
+    } else {
+      return json({ error: "invalid input" }, 400);
+    }
+
+    return roomStub(env, targetRoomId).fetch("https://do/join", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...body, roomId: targetRoomId, roomSecret: targetSecret })
+    });
+  }
+
+  if (action === "invite") {
+    const cleanRoomId = field(body.roomId, 64);
+    if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
+    const auth = request.headers.get("authorization") || "";
+    const verifyRes = await roomStub(env, cleanRoomId).fetch("https://do/verify", {
+      method: "POST",
+      headers: { authorization: auth, "content-type": "application/json" },
+      body: JSON.stringify({ roomId: cleanRoomId })
+    });
+    if (!verifyRes.ok) return verifyRes;
+    const { roomSecret } = await verifyRes.json();
+    const pairCode = generatePairCode();
+    const pairCodeExpiresAtMs = now + SYNC_PAIR_TTL_SEC * 1000;
+    await pairStub(env, normalizePairCode(pairCode)).fetch("https://do/pair-put", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ roomId: cleanRoomId, roomSecret, expiresAtMs: pairCodeExpiresAtMs })
+    });
+    return json({
+      roomId: cleanRoomId,
+      pairCode,
+      pairCodeExpiresAtMs,
+      serverTimeMs: now
+    });
+  }
+
+  if (action === "leave") {
+    const cleanRoomId = field(body.roomId, 64);
+    if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
+    return roomStub(env, cleanRoomId).fetch("https://do/leave", {
+      method: "POST",
+      headers: {
+        authorization: request.headers.get("authorization") || "",
+        "content-type": "application/json"
+      },
+      body: JSON.stringify(body)
+    });
+  }
+
+  return json({ error: "unsupported action" }, 400);
+}
+
+async function handleSyncPush(request, env) {
+  const parsed = await parseBody(request, SYNC_BODY_LARGE);
+  if (parsed.error) return parsed.error;
+  const body = parsed.data || {};
+  const cleanRoomId = field(body.roomId, 64);
+  if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
+  return roomStub(env, cleanRoomId).fetch("https://do/push", {
+    method: "POST",
+    headers: {
+      authorization: request.headers.get("authorization") || "",
+      "content-type": "application/json"
+    },
+    body: JSON.stringify(body)
+  });
+}
+
+async function handleSyncPull(url, request, env) {
+  const cleanRoomId = field(url.searchParams.get("room") || "", 64);
+  if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
+  const deviceId = field(url.searchParams.get("deviceId") || "", 80);
+  const query = new URLSearchParams({ room: cleanRoomId });
+  if (deviceId) query.set("deviceId", deviceId);
+  return roomStub(env, cleanRoomId).fetch(`https://do/pull?${query.toString()}`, {
+    method: "GET",
+    headers: { authorization: request.headers.get("authorization") || "" }
+  });
+}
+
+async function handleSyncJamPost(request, env) {
+  const parsed = await parseBody(request, SYNC_BODY_SMALL);
+  if (parsed.error) return parsed.error;
+  const body = parsed.data || {};
+  const cleanRoomId = field(body.roomId, 64);
+  if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
+  return roomStub(env, cleanRoomId).fetch("https://do/jam", {
+    method: "POST",
+    headers: {
+      authorization: request.headers.get("authorization") || "",
+      "content-type": "application/json"
+    },
+    body: JSON.stringify(body)
+  });
+}
+
+async function handleSyncJamGet(url, request, env) {
+  const cleanRoomId = field(url.searchParams.get("room") || "", 64);
+  if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
+  return roomStub(env, cleanRoomId).fetch(`https://do/jam?room=${encodeURIComponent(cleanRoomId)}`, {
+    method: "GET",
+    headers: { authorization: request.headers.get("authorization") || "" }
+  });
+}
+
+async function handleSyncCommand(request, env) {
+  const parsed = await parseBody(request, SYNC_BODY_SMALL);
+  if (parsed.error) return parsed.error;
+  const body = parsed.data || {};
+  const cleanRoomId = field(body.roomId, 64);
+  if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
+  return roomStub(env, cleanRoomId).fetch("https://do/command", {
+    method: "POST",
+    headers: {
+      authorization: request.headers.get("authorization") || "",
+      "content-type": "application/json"
+    },
+    body: JSON.stringify(body)
+  });
+}
+
+async function sha256Hex(input) {
+  const bytes = new TextEncoder().encode(String(input || ""));
+  const buf = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function normalizeLyricsTrackKey(title, artist) {
+  const clean = (s) =>
+    String(s || "")
+      .toLowerCase()
+      .replace(/[\(\[\{][^\)\]\}]*[\)\]\}]/g, " ")
+      .replace(/[^a-z0-9\u0600-\u06FF]+/g, " ")
+      .trim();
+  const t = clean(title);
+  const a = clean(artist);
+  return a ? `${a}::${t}` : t;
+}
+
+function normalizeTrackRefKey(t) {
+  return `${String(t.title || "").trim().toLowerCase()}::${String(t.artist || "").trim().toLowerCase()}`;
+}
+
+let d1SchemaReady = false;
+async function ensureD1Schema(db) {
+  if (!db || d1SchemaReady) return;
+  const stmts = [
+    `CREATE TABLE IF NOT EXISTS accounts (account_id TEXT PRIMARY KEY, recovery_hash TEXT UNIQUE NOT NULL, email TEXT NOT NULL DEFAULT '', created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS account_tokens (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, device_id TEXT NOT NULL, device_name TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT 'unknown', created_at_ms INTEGER NOT NULL, last_seen_ms INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS account_playlists (account_id TEXT NOT NULL, name TEXT NOT NULL, tracks_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (account_id, name))`,
+    `CREATE TABLE IF NOT EXISTS account_favorites (account_id TEXT NOT NULL, track_key TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (account_id, track_key))`,
+    `CREATE TABLE IF NOT EXISTS account_play_events (account_id TEXT NOT NULL, source_device_id TEXT NOT NULL, event_ts INTEGER NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, listened_ms INTEGER NOT NULL, skipped INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, source_device_id, event_ts))`,
+    `CREATE TABLE IF NOT EXISTS account_track_tags (account_id TEXT NOT NULL, track_key TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, mood TEXT NOT NULL DEFAULT '', vibe TEXT NOT NULL DEFAULT '', updated_at_ms INTEGER NOT NULL, PRIMARY KEY (account_id, track_key))`,
+    `CREATE TABLE IF NOT EXISTS crowdsourced_lyrics (track_key TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, lrc_content TEXT NOT NULL, synced INTEGER NOT NULL DEFAULT 1, contributor_count INTEGER NOT NULL DEFAULT 1, updated_at_ms INTEGER NOT NULL)`
+  ];
+  await db.batch(stmts.map((s) => db.prepare(s)));
+  d1SchemaReady = true;
+}
+
+async function handleSpotifyPlaylist(url, env) {
+  let type = field(url.searchParams.get("type") || "", 16).toLowerCase();
+  let id = field(url.searchParams.get("id") || "", 32);
+  const rawUrl = url.searchParams.get("url") || "";
+  if ((!type || !id) && rawUrl) {
+    const m = rawUrl.match(/open\.spotify\.com\/(?:intl-[a-z-]+\/)?(?:embed\/)?(playlist|album)\/([A-Za-z0-9]{22})/i);
+    if (m) {
+      type = m[1].toLowerCase();
+      id = m[2];
+    }
+  }
+  if (!/^(playlist|album)$/.test(type) || !/^[A-Za-z0-9]{22}$/.test(id)) {
+    return json({ ok: false, error: "invalid spotify playlist or album link" }, 400);
+  }
+
+  const cacheKey = `sp_cache:${type}:${id}`;
+  if (env.INSTALLS) {
+    const cached = await env.INSTALLS.get(cacheKey, { type: "json" });
+    if (cached && Array.isArray(cached.tracks) && cached.tracks.length > 0) {
+      return json(cached);
+    }
+  }
+
+  const res = await fetch(`https://open.spotify.com/embed/${type}/${id}`, {
+    headers: {
+      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+      accept: "text/html,application/xhtml+xml"
+    }
+  });
+  if (!res.ok) {
+    return json({ ok: false, error: `spotify returned HTTP ${res.status}` }, res.status === 404 ? 404 : 502);
+  }
+  const html = await res.text();
+  const nextDataMatch = html.match(/<script\s+id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
+  if (!nextDataMatch) {
+    return json({ ok: false, error: "spotify embed payload missing" }, 404);
+  }
+
+  let nextJson;
+  try {
+    nextJson = JSON.parse(nextDataMatch[1]);
+  } catch {
+    return json({ ok: false, error: "malformed spotify embed json" }, 502);
+  }
+
+  const entity = nextJson?.props?.pageProps?.state?.data?.entity;
+  const trackList = Array.isArray(entity?.trackList) ? entity.trackList : [];
+  if (trackList.length === 0) {
+    return json({ ok: false, error: "playlist or album is empty or private" }, 404);
+  }
+
+  const coverSources = entity?.coverArt?.sources || entity?.visualIdentity?.image || [];
+  let bestArt = "";
+  let bestWidth = -1;
+  for (const s of coverSources) {
+    if (typeof s?.url === "string" && s.url.startsWith("https://") && (s.width || 0) >= bestWidth) {
+      bestWidth = s.width || 0;
+      bestArt = s.url;
+    }
+  }
+
+  const isAlbum = type === "album";
+  const containerTitle = String(entity?.name || entity?.title || "Spotify Playlist").trim();
+  const subtitle = String(entity?.subtitle || "").trim();
+  const pickSourcesArt = (sources) => {
+    if (!Array.isArray(sources)) return "";
+    let url = "";
+    let width = -1;
+    for (const s of sources) {
+      if (typeof s?.url === "string" && s.url.startsWith("https://") && (s.width || 0) >= width) {
+        width = s.width || 0;
+        url = s.url;
+      }
+    }
+    return url;
+  };
+  const tracks = [];
+  for (let i = 0; i < trackList.length; i++) {
+    const row = trackList[i];
+    const tTitle = String(row?.title || row?.name || "").trim();
+    if (!tTitle) continue;
+    const tArtist = String(row?.subtitle || "").replace(/\u00A0/g, " ").trim();
+    const durationMs = Math.max(0, Number(row?.duration) || 0);
+    const uri = String(row?.uri || row?.uid || "");
+    const tid = uri.split(":").pop() || `sp_${i}`;
+    const trackAlbum = isAlbum
+      ? containerTitle
+      : String(row?.album || row?.albumOfTrack?.name || "").trim();
+    const rowArt = pickSourcesArt(
+      row?.coverArt?.sources || row?.albumOfTrack?.coverArt?.sources || row?.visualIdentity?.image
+    ) || (typeof row?.artworkUrl === "string" && row.artworkUrl.startsWith("https://") ? row.artworkUrl : "");
+    tracks.push({
+      id: tid,
+      title: tTitle,
+      artist: tArtist,
+      durationMs,
+      artworkUrl: rowArt || (isAlbum ? bestArt : ""),
+      album: trackAlbum
+    });
+  }
+
+  const payload = {
+    ok: true,
+    type,
+    id,
+    title: containerTitle,
+    subtitle,
+    artworkUrl: bestArt,
+    totalCount: tracks.length,
+    source: "worker",
+    tracks
+  };
+  if (env.INSTALLS && tracks.length > 0) {
+    await env.INSTALLS.put(cacheKey, JSON.stringify(payload), { expirationTtl: 3600 });
+  }
+  return json(payload);
+}
+
+async function handleLyricsContribute(request, env) {
+  const parsed = await parseBody(request, MAX_BODY_LYRICS);
+  if (parsed.error) return parsed.error;
+  const body = parsed.data || {};
+  const title = field(body.title, 120);
+  const artist = field(body.artist, 120);
+  const album = field(body.album, 120);
+  const durationMs = Math.max(0, Number(body.durationMs) || 0);
+  const lrcContent = typeof body.lrcContent === "string" ? body.lrcContent.trim() : "";
+  const synced = Boolean(body.synced);
+  if (!title || lrcContent.length < 16) {
+    return json({ error: "title and lyrics content required" }, 400);
+  }
+  if (lrcContent.length > MAX_LYRICS_CHARS) {
+    return json({ error: "lyrics exceed 32KB limit" }, 413);
+  }
+
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  if (env.INSTALLS) {
+    const hourBucket = Math.floor(Date.now() / 3600000);
+    const rlKey = `rl:lyrics:${await sha256Hex(`${ip}:${hourBucket}`)}`;
+    const cur = Number(await env.INSTALLS.get(rlKey)) || 0;
+    if (cur >= LYRICS_RATE_LIMIT_PER_HOUR) {
+      return json({ error: "rate limit exceeded" }, 429);
+    }
+    await env.INSTALLS.put(rlKey, String(cur + 1), { expirationTtl: 3700 });
+  }
+
+  const trackKey = normalizeLyricsTrackKey(title, artist);
+  if (!trackKey) return json({ error: "invalid track key" }, 400);
+  const now = Date.now();
+
+  if (env.DB) {
+    await ensureD1Schema(env.DB);
+    await env.DB.prepare(
+      `INSERT INTO crowdsourced_lyrics (track_key, title, artist, album, duration_ms, lrc_content, synced, contributor_count, updated_at_ms)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)
+       ON CONFLICT(track_key) DO UPDATE SET
+         lrc_content = excluded.lrc_content,
+         synced = excluded.synced,
+         duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE crowdsourced_lyrics.duration_ms END,
+         contributor_count = crowdsourced_lyrics.contributor_count + 1,
+         updated_at_ms = excluded.updated_at_ms`
+    )
+      .bind(trackKey, title, artist, album, durationMs, lrcContent, synced ? 1 : 0, now)
+      .run();
+    return json({ ok: true, trackKey });
+  }
+
+  if (env.INSTALLS) {
+    const kvKey = `cs_lyrics:${trackKey}`;
+    const prev = await env.INSTALLS.get(kvKey, { type: "json" });
+    await env.INSTALLS.put(kvKey, JSON.stringify({
+      title,
+      artist,
+      album,
+      durationMs,
+      lrcContent,
+      synced,
+      contributorCount: (Number(prev?.contributorCount) || 0) + 1,
+      updatedAtMs: now
+    }));
+  }
+  return json({ ok: true, trackKey });
+}
+
+async function handleLyricsLookup(url, env) {
+  const title = field(url.searchParams.get("title") || "", 120);
+  const artist = field(url.searchParams.get("artist") || "", 120);
+  if (!title) return json({ found: false }, 400);
+  const trackKey = normalizeLyricsTrackKey(title, artist);
+  const titleOnlyKey = normalizeLyricsTrackKey(title, "");
+
+  if (env.DB) {
+    await ensureD1Schema(env.DB);
+    const row = (await env.DB.prepare(
+      `SELECT title, artist, album, duration_ms, lrc_content, synced, contributor_count
+       FROM crowdsourced_lyrics WHERE track_key = ?1 OR track_key = ?2
+       ORDER BY contributor_count DESC LIMIT 1`
+    ).bind(trackKey, titleOnlyKey).first()) || null;
+    if (row) {
+      return json({
+        found: true,
+        title: row.title,
+        artist: row.artist,
+        album: row.album,
+        durationMs: row.duration_ms,
+        lrcContent: row.lrc_content,
+        synced: Boolean(row.synced),
+        contributorCount: row.contributor_count
+      });
+    }
+  }
+
+  if (env.INSTALLS) {
+    const hit = await env.INSTALLS.get(`cs_lyrics:${trackKey}`, { type: "json" })
+      || await env.INSTALLS.get(`cs_lyrics:${titleOnlyKey}`, { type: "json" });
+    if (hit && hit.lrcContent) {
+      return json({ found: true, ...hit });
+    }
+  }
+  return json({ found: false });
+}
+
+function generateRecoveryCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  let raw = "";
+  for (let i = 0; i < 12; i++) raw += alphabet[bytes[i] % alphabet.length];
+  return `LG-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+}
+
+async function handleAccountCreate(request, env) {
+  if (!env.DB) return json({ error: "D1 database (DB) is not bound on worker" }, 503);
+  await ensureD1Schema(env.DB);
+  const parsed = await parseBody(request, MAX_BODY_SMALL);
+  if (parsed.error) return parsed.error;
+  const body = parsed.data || {};
+  const deviceId = field(body.deviceId, 80);
+  if (!deviceId) return json({ error: "deviceId required" }, 400);
+
+  const accountId = randomHex(12);
+  const recoveryCode = generateRecoveryCode();
+  const recoveryHash = await sha256Hex(recoveryCode.replace(/[^A-Z0-9]/gi, "").toUpperCase());
+  const authToken = randomHex(24);
+  const tokenHash = await sha256Hex(authToken);
+  const email = field(body.email, 120);
+  const now = Date.now();
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO accounts (account_id, recovery_hash, email, created_at_ms, updated_at_ms)
+       VALUES (?1, ?2, ?3, ?4, ?4)`
+    ).bind(accountId, recoveryHash, email, now),
+    env.DB.prepare(
+      `INSERT INTO account_tokens (token_hash, account_id, device_id, device_name, platform, created_at_ms, last_seen_ms)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)`
+    ).bind(tokenHash, accountId, deviceId, field(body.deviceName, 48) || "Device", field(body.platform, 24) || "android", now)
+  ]);
+
+  return json({ accountId, recoveryCode, authToken, email, createdAtMs: now });
+}
+
+async function handleAccountRecover(request, env) {
+  if (!env.DB) return json({ error: "D1 database (DB) is not bound on worker" }, 503);
+  await ensureD1Schema(env.DB);
+  const parsed = await parseBody(request, MAX_BODY_SMALL);
+  if (parsed.error) return parsed.error;
+  const body = parsed.data || {};
+  const deviceId = field(body.deviceId, 80);
+  const cleanCode = String(body.recoveryCode || "").replace(/[^A-Z0-9]/gi, "").toUpperCase();
+  if (!deviceId || cleanCode.length < 10) return json({ error: "invalid recovery code" }, 400);
+
+  const recoveryHash = await sha256Hex(cleanCode);
+  const account = await env.DB.prepare(
+    `SELECT account_id, email, created_at_ms FROM accounts WHERE recovery_hash = ?1 LIMIT 1`
+  ).bind(recoveryHash).first();
+  if (!account) return json({ error: "invalid recovery code" }, 404);
+
+  const authToken = randomHex(24);
+  const tokenHash = await sha256Hex(authToken);
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO account_tokens (token_hash, account_id, device_id, device_name, platform, created_at_ms, last_seen_ms)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)`
+  ).bind(tokenHash, account.account_id, deviceId, field(body.deviceName, 48) || "Device", field(body.platform, 24) || "android", now).run();
+
+  return json({
+    accountId: account.account_id,
+    recoveryCode: body.recoveryCode,
+    authToken,
+    email: account.email || "",
+    createdAtMs: account.created_at_ms
+  });
+}
+
+async function handleAccountSync(request, env) {
+  if (!env.DB) return json({ error: "D1 database (DB) is not bound on worker" }, 503);
+  await ensureD1Schema(env.DB);
+  const token = extractBearer(request);
+  if (!token) return json({ error: "unauthorized" }, 401);
+  const tokenHash = await sha256Hex(token);
+  const tokRow = await env.DB.prepare(
+    `SELECT account_id, device_id FROM account_tokens WHERE token_hash = ?1 LIMIT 1`
+  ).bind(tokenHash).first();
+  if (!tokRow) return json({ error: "unauthorized" }, 401);
+
+  const parsed = await parseBody(request, 262144);
+  if (parsed.error) return parsed.error;
+  const body = parsed.data || {};
+  const accountId = tokRow.account_id;
+  const deviceId = field(body.deviceId, 80) || tokRow.device_id;
+  const sinceMs = Math.max(0, Number(body.sinceMs) || 0);
+  const now = Date.now();
+
+  const writes = [
+    env.DB.prepare(`UPDATE account_tokens SET last_seen_ms = ?1 WHERE token_hash = ?2`).bind(now, tokenHash)
+  ];
+
+  if (Array.isArray(body.playlists)) {
+    for (const pl of sanitizeSyncPlaylists(body.playlists)) {
+      writes.push(
+        env.DB.prepare(
+          `INSERT INTO account_playlists (account_id, name, tracks_json, updated_at_ms)
+           VALUES (?1, ?2, ?3, ?4)
+           ON CONFLICT(account_id, name) DO UPDATE SET tracks_json = excluded.tracks_json, updated_at_ms = excluded.updated_at_ms`
+        ).bind(accountId, pl.name, JSON.stringify(pl.tracks), now)
+      );
+    }
+  }
+
+  if (Array.isArray(body.favorites)) {
+    for (const fav of sanitizeSyncTrackList(body.favorites, 1000)) {
+      const k = normalizeTrackRefKey(fav);
+      writes.push(
+        env.DB.prepare(
+          `INSERT INTO account_favorites (account_id, track_key, title, artist, album, duration_ms, updated_at_ms)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+           ON CONFLICT(account_id, track_key) DO UPDATE SET album = excluded.album, updated_at_ms = excluded.updated_at_ms`
+        ).bind(accountId, k, fav.title, fav.artist, fav.album, fav.durationMs, now)
+      );
+    }
+  }
+
+  if (Array.isArray(body.playEvents)) {
+    for (const ev of sanitizePlayEvents(body.playEvents, deviceId).slice(0, 500)) {
+      writes.push(
+        env.DB.prepare(
+          `INSERT INTO account_play_events (account_id, source_device_id, event_ts, title, artist, album, duration_ms, listened_ms, skipped)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+           ON CONFLICT(account_id, source_device_id, event_ts) DO NOTHING`
+        ).bind(accountId, ev.sourceDeviceId, ev.timestamp, ev.title, ev.artist, ev.album, ev.durationMs, ev.listenedMs, ev.skipped ? 1 : 0)
+      );
+    }
+  }
+
+  if (Array.isArray(body.trackTags)) {
+    for (const tag of body.trackTags.slice(0, 500)) {
+      const title = field(tag?.title, 120);
+      if (!title) continue;
+      const artist = field(tag?.artist, 120);
+      const k = normalizeTrackRefKey({ title, artist });
+      writes.push(
+        env.DB.prepare(
+          `INSERT INTO account_track_tags (account_id, track_key, title, artist, album, duration_ms, mood, vibe, updated_at_ms)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+           ON CONFLICT(account_id, track_key) DO UPDATE SET
+             mood = CASE WHEN excluded.updated_at_ms >= account_track_tags.updated_at_ms THEN excluded.mood ELSE account_track_tags.mood END,
+             vibe = CASE WHEN excluded.updated_at_ms >= account_track_tags.updated_at_ms THEN excluded.vibe ELSE account_track_tags.vibe END,
+             updated_at_ms = MAX(account_track_tags.updated_at_ms, excluded.updated_at_ms)`
+        ).bind(accountId, k, title, artist, field(tag?.album, 120), Math.max(0, Number(tag?.durationMs) || 0), field(tag?.mood, 40), field(tag?.vibe, 40), Number(tag?.updatedAtMs) || now)
+      );
+    }
+  }
+
+  if (writes.length > 0) {
+    // D1 batch executes up to ~100 statements comfortably per call
+    for (let i = 0; i < writes.length; i += 80) {
+      await env.DB.batch(writes.slice(i, i + 80));
+    }
+  }
+
+  const [plRows, favRows, evRows, tagRows] = await Promise.all([
+    env.DB.prepare(`SELECT name, tracks_json FROM account_playlists WHERE account_id = ?1 AND updated_at_ms >= ?2`).bind(accountId, sinceMs).all(),
+    env.DB.prepare(`SELECT title, artist, album, duration_ms FROM account_favorites WHERE account_id = ?1 AND updated_at_ms >= ?2`).bind(accountId, sinceMs).all(),
+    env.DB.prepare(`SELECT source_device_id, event_ts, title, artist, album, duration_ms, listened_ms, skipped FROM account_play_events WHERE account_id = ?1 AND event_ts > ?2 ORDER BY event_ts ASC LIMIT 1000`).bind(accountId, sinceMs).all(),
+    env.DB.prepare(`SELECT title, artist, album, duration_ms, mood, vibe, updated_at_ms FROM account_track_tags WHERE account_id = ?1 AND updated_at_ms >= ?2`).bind(accountId, sinceMs).all()
+  ]);
+
+  return json({
+    serverTimeMs: now,
+    playlists: (plRows.results || []).map((r) => ({ name: r.name, tracks: JSON.parse(r.tracks_json || "[]") })),
+    favorites: (favRows.results || []).map((r) => ({ title: r.title, artist: r.artist, album: r.album, durationMs: r.duration_ms, isFavorite: true })),
+    playEvents: (evRows.results || []).map((r) => ({
+      sourceDeviceId: r.source_device_id,
+      timestamp: r.event_ts,
+      title: r.title,
+      artist: r.artist,
+      album: r.album,
+      durationMs: r.duration_ms,
+      listenedMs: r.listened_ms,
+      skipped: Boolean(r.skipped)
+    })),
+    trackTags: (tagRows.results || []).map((r) => ({
+      title: r.title,
+      artist: r.artist,
+      album: r.album,
+      durationMs: r.duration_ms,
+      mood: r.mood,
+      vibe: r.vibe,
+      updatedAtMs: r.updated_at_ms
+    }))
+  });
+}
+
+export class SyncRoomDO {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.room = null;
+    this.jam = null;
+    this.jamStoppedAtMs = 0;
+    this.pair = null;
+    this.commands = {};
+    this.loaded = false;
+  }
+
+  async ensureLoaded(roomIdForMigration = "") {
+    if (this.loaded) return;
+    await this.state.blockConcurrencyWhile(async () => {
+      if (this.loaded) return;
+      const [room, jam, jamStoppedAtMs, pair, commands] = await Promise.all([
+        this.state.storage.get("room"),
+        this.state.storage.get("jam"),
+        this.state.storage.get("jamStoppedAtMs"),
+        this.state.storage.get("pair"),
+        this.state.storage.get("commands")
+      ]);
+      this.room = room || null;
+      this.jam = jam || null;
+      this.jamStoppedAtMs = Number(jamStoppedAtMs) || 0;
+      this.pair = pair || null;
+      this.commands = commands || {};
+
+      // Seamless one-time migration from legacy KV rooms
+      if (!this.room && roomIdForMigration && this.env.INSTALLS) {
+        const kvRoom = await this.env.INSTALLS.get(`sync:room:${roomIdForMigration}`, { type: "json" });
+        if (kvRoom) {
+          this.room = kvRoom;
+          await this.state.storage.put("room", kvRoom);
+          if (!this.jam) {
+            const kvJam = await this.env.INSTALLS.get(`sync:jam:${roomIdForMigration}`, { type: "json" });
+            if (kvJam) {
+              this.jam = kvJam;
+              await this.state.storage.put("jam", kvJam);
+            }
+          }
+        }
+      }
+      this.loaded = true;
+    });
+  }
+
+  authorize(request) {
+    if (!this.room) return json({ error: "room not found" }, 404);
+    const secret = extractBearer(request);
+    if (!secret || !timingSafeEqual(secret, this.room.roomSecret || "")) {
+      return json({ error: "unauthorized" }, 401);
+    }
+    return null;
+  }
+
+  popCommands(deviceId, now) {
+    if (!deviceId || !this.commands || !Array.isArray(this.commands[deviceId])) return [];
+    const list = this.commands[deviceId].filter((c) => now - c.createdAtMs <= SYNC_COMMAND_TTL_MS);
+    delete this.commands[deviceId];
+    return list;
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const now = Date.now();
+
+    if (url.pathname === "/pair-put" && request.method === "POST") {
+      await this.ensureLoaded();
+      const body = await request.json();
+      this.pair = {
+        roomId: body.roomId,
+        roomSecret: body.roomSecret,
+        expiresAtMs: body.expiresAtMs
+      };
+      await this.state.storage.put("pair", this.pair);
+      return json({ ok: true });
+    }
+
+    if (url.pathname === "/pair-consume" && request.method === "POST") {
+      await this.ensureLoaded();
+      if (!this.pair || (this.pair.expiresAtMs && this.pair.expiresAtMs < now)) {
+        this.pair = null;
+        await this.state.storage.delete("pair");
+        return json({ error: "pair code invalid or expired" }, 404);
+      }
+      const out = this.pair;
+      this.pair = null;
+      await this.state.storage.delete("pair");
+      return json(out);
+    }
+
+    if (url.pathname === "/create" && request.method === "POST") {
+      const body = await request.json();
+      this.room = {
+        roomId: body.roomId,
+        roomSecret: body.roomSecret,
+        createdAtMs: now,
+        updatedAtMs: now,
+        devices: [
+          {
+            deviceId: field(body.deviceId, 80),
+            deviceName: field(body.deviceName, 48) || "LogaRhythm Device",
+            platform: field(body.platform, 24) || "android",
+            appVersion: field(body.appVersion, 24),
+            joinedAtMs: now,
+            lastSeenAtMs: now,
+            listeningState: null,
+            recentHistory: [],
+            tracks: [],
+            playlists: [],
+            favorites: []
+          }
+        ]
+      };
+      this.jam = null;
+      this.commands = {};
+      this.loaded = true;
+      await this.state.storage.put({ room: this.room, commands: this.commands });
+      await this.state.storage.delete("jam");
+      return json({ serverTimeMs: now, room: publicRoom(this.room) });
+    }
+
+    if (url.pathname === "/join" && request.method === "POST") {
+      const body = await request.json();
+      await this.ensureLoaded(field(body.roomId, 64));
+      if (!this.room) return json({ error: "room not found" }, 404);
+      if (!timingSafeEqual(String(body.roomSecret || "").trim(), this.room.roomSecret || "")) {
+        return json({ error: "unauthorized" }, 401);
+      }
+      const deviceId = field(body.deviceId, 80);
+      const devices = Array.isArray(this.room.devices) ? this.room.devices : [];
+      const idx = devices.findIndex((d) => d.deviceId === deviceId);
+      if (idx === -1 && devices.length >= SYNC_MAX_DEVICES) {
+        return json({ error: "room full" }, 409);
+      }
+      const existing = idx >= 0 ? devices[idx] : {};
+      const updated = {
+        ...existing,
+        deviceId,
+        deviceName: field(body.deviceName, 48) || existing.deviceName || "LogaRhythm Device",
+        platform: field(body.platform, 24) || existing.platform || "android",
+        appVersion: field(body.appVersion, 24) || existing.appVersion || "",
+        joinedAtMs: existing.joinedAtMs || now,
+        lastSeenAtMs: now,
+        listeningState: existing.listeningState ?? null,
+        recentHistory: Array.isArray(existing.recentHistory) ? existing.recentHistory : [],
+        tracks: Array.isArray(existing.tracks) ? existing.tracks : [],
+        playlists: Array.isArray(existing.playlists) ? existing.playlists : [],
+        favorites: Array.isArray(existing.favorites) ? existing.favorites : []
+      };
+      if (idx >= 0) devices[idx] = updated;
+      else devices.push(updated);
+      this.room.devices = devices;
+      this.room.updatedAtMs = now;
+      await this.state.storage.put("room", this.room);
+      return json({
+        roomId: this.room.roomId,
+        roomSecret: this.room.roomSecret,
+        serverTimeMs: now,
+        room: publicRoom(this.room)
+      });
+    }
+
+    if (url.pathname === "/verify" && request.method === "POST") {
+      const body = await request.json();
+      await this.ensureLoaded(field(body.roomId, 64));
+      const err = this.authorize(request);
+      if (err) return err;
+      return json({ roomId: this.room.roomId, roomSecret: this.room.roomSecret });
+    }
+
+    if (url.pathname === "/leave" && request.method === "POST") {
+      const body = await request.json();
+      await this.ensureLoaded(field(body.roomId, 64));
+      const err = this.authorize(request);
+      if (err) return err;
+      const deviceId = field(body.deviceId, 80);
+      const remaining = (this.room.devices || []).filter((d) => d.deviceId !== deviceId);
+      if (remaining.length === 0) {
+        this.room = null;
+        this.jam = null;
+        this.commands = {};
+        await this.state.storage.deleteAll();
+      } else {
+        this.room.devices = remaining;
+        this.room.updatedAtMs = now;
+        delete this.commands[deviceId];
+        await this.state.storage.put({ room: this.room, commands: this.commands });
+      }
+      return json({ ok: true, serverTimeMs: now });
+    }
+
+    if (url.pathname === "/push" && request.method === "POST") {
+      const body = await request.json();
+      await this.ensureLoaded(field(body.roomId, 64));
+      const err = this.authorize(request);
+      if (err) return err;
+      const deviceId = field(body.deviceId, 80);
+      if (!deviceId) return json({ error: "invalid deviceId" }, 400);
+
+      const devices = Array.isArray(this.room.devices) ? this.room.devices : [];
+      const idx = devices.findIndex((d) => d.deviceId === deviceId);
+      if (idx === -1 && devices.length >= SYNC_MAX_DEVICES) {
+        return json({ error: "room full" }, 409);
+      }
+      const existing = idx >= 0 ? devices[idx] : {};
+      const updated = {
+        ...existing,
+        deviceId,
+        deviceName: field(body.deviceName, 48) || existing.deviceName || "LogaRhythm Device",
+        platform: field(body.platform, 24) || existing.platform || "android",
+        appVersion: field(body.appVersion, 24) || existing.appVersion || "",
+        joinedAtMs: existing.joinedAtMs || now,
+        lastSeenAtMs: now,
+        listeningState: body.clearListeningState === true
+          ? null
+          : (body.listeningState !== undefined ? sanitizeListeningState(body.listeningState, now) : (existing.listeningState ?? null)),
+        recentHistory: Array.isArray(body.recentHistory)
+          ? sanitizeRecentHistory(body.recentHistory, now)
+          : (Array.isArray(existing.recentHistory) ? existing.recentHistory : []),
+        playEvents: Array.isArray(body.playEvents)
+          ? mergePlayEvents(existing.playEvents, body.playEvents, deviceId)
+          : (Array.isArray(existing.playEvents) ? existing.playEvents : []),
+        tracks: Array.isArray(body.tracks) ? sanitizeSyncTrackList(body.tracks, 2000) : (existing.tracks || []),
+        playlists: Array.isArray(body.playlists) ? sanitizeSyncPlaylists(body.playlists) : (existing.playlists || []),
+        favorites: Array.isArray(body.favorites) ? sanitizeSyncTrackList(body.favorites, 1000) : (existing.favorites || [])
+      };
+      if (idx >= 0) devices[idx] = updated;
+      else devices.push(updated);
+      this.room.devices = devices;
+      this.room.updatedAtMs = now;
+
+      const pendingCommands = this.popCommands(deviceId, now);
+      await this.state.storage.put({ room: this.room, commands: this.commands });
+      return json({ serverTimeMs: now, room: publicRoom(this.room), pendingCommands });
+    }
+
+    if (url.pathname === "/pull" && request.method === "GET") {
+      const roomId = field(url.searchParams.get("room") || "", 64);
+      const deviceId = field(url.searchParams.get("deviceId") || "", 80);
+      await this.ensureLoaded(roomId);
+      const err = this.authorize(request);
+      if (err) return err;
+      const pendingCommands = this.popCommands(deviceId, now);
+      if (pendingCommands.length > 0) {
+        await this.state.storage.put("commands", this.commands);
+      }
+      return json({ serverTimeMs: now, room: publicRoom(this.room), pendingCommands });
+    }
+
+    if (url.pathname === "/jam" && request.method === "POST") {
+      const body = await request.json();
+      await this.ensureLoaded(field(body.roomId, 64));
+      const err = this.authorize(request);
+      if (err) return err;
+      const action = field(body.action, 24).toLowerCase();
+      if (action === "stop" || action === "end") {
+        this.jam = null;
+        this.jamStoppedAtMs = now;
+        await this.state.storage.delete("jam");
+        await this.state.storage.put("jamStoppedAtMs", now);
+        return json({ serverTimeMs: now, jam: null });
+      }
+      // Prevent delayed background heartbeats ("update") from reviving a Jam that was stopped.
+      if (action !== "start" && (!this.jam || (this.jamStoppedAtMs > 0 && now - this.jamStoppedAtMs < 2500))) {
+        return json({ serverTimeMs: now, jam: null });
+      }
+      const deviceId = field(body.deviceId, 80);
+      if (!deviceId) return json({ error: "invalid deviceId" }, 400);
+
+      const track = sanitizeJamTrack(body.track) || (action === "update" ? this.jam?.track : null) || null;
+      if (!track) return json({ error: "track required" }, 400);
+
+      const rawQueue = Array.isArray(body.queue) ? body.queue : null;
+      let jamQueue = Array.isArray(this.jam?.queue) ? this.jam.queue : [];
+      if (rawQueue !== null) {
+        jamQueue = [];
+        for (let i = 0; i < rawQueue.length && jamQueue.length < 40; i++) {
+          const qt = sanitizeJamTrack(rawQueue[i]);
+          if (qt) jamQueue.push(qt);
+        }
+      }
+      const jamQueueIndex = body.queueIndex !== undefined
+        ? Math.max(0, Number(body.queueIndex) || 0)
+        : (Number(this.jam?.queueIndex) || 0);
+      const jamQueueOffset = body.queueOffset !== undefined
+        ? Math.max(0, Number(body.queueOffset) || 0)
+        : (Number(this.jam?.queueOffset) || 0);
+
+      const speedNum = Number(body.playbackSpeed);
+      this.jamStoppedAtMs = 0;
+      await this.state.storage.delete("jamStoppedAtMs");
+      this.jam = {
+        roomId: this.room.roomId,
+        hostDeviceId: deviceId,
+        hostDeviceName: field(body.deviceName, 48) || "LogaRhythm Device",
+        hostPlatform: field(body.platform, 24) || "android",
+        track,
+        queue: jamQueue,
+        queueIndex: jamQueueIndex,
+        queueOffset: jamQueueOffset,
+        isPlaying: Boolean(body.isPlaying),
+        positionMs: Math.max(0, Number(body.positionMs) || 0),
+        playbackSpeed: Number.isFinite(speedNum) ? Math.min(2.0, Math.max(0.5, speedNum)) : 1.0,
+        serverTimeMs: now,
+        rev: (Number(this.jam?.rev) || 0) + 1
+      };
+      await this.state.storage.put("jam", this.jam);
+      return json({ serverTimeMs: now, jam: this.jam });
+    }
+
+    if (url.pathname === "/jam" && request.method === "GET") {
+      const roomId = field(url.searchParams.get("room") || "", 64);
+      await this.ensureLoaded(roomId);
+      const err = this.authorize(request);
+      if (err) return err;
+      if (this.jam && now - this.jam.serverTimeMs > SYNC_JAM_TTL_MS) {
+        this.jam = null;
+        await this.state.storage.delete("jam");
+      }
+      return json({ serverTimeMs: now, jam: this.jam || null });
+    }
+
+    if (url.pathname === "/command" && request.method === "POST") {
+      const body = await request.json();
+      await this.ensureLoaded(field(body.roomId, 64));
+      const err = this.authorize(request);
+      if (err) return err;
+
+      const fromDeviceId = field(body.fromDeviceId, 80);
+      const targetDeviceId = field(body.targetDeviceId, 80);
+      const command = field(body.command, 32).toLowerCase();
+      if (!fromDeviceId || !targetDeviceId || !command) {
+        return json({ error: "invalid command payload" }, 400);
+      }
+
+      const cmdObj = {
+        id: randomHex(8),
+        fromDeviceId,
+        fromDeviceName: field(body.fromDeviceName, 48) || "LogaRhythm Device",
+        targetDeviceId,
+        command,
+        positionMs: Math.max(0, Number(body.positionMs) || 0),
+        track: sanitizeJamTrack(body.track),
+        createdAtMs: now
+      };
+      const existingList = Array.isArray(this.commands[targetDeviceId])
+        ? this.commands[targetDeviceId].filter((c) => now - c.createdAtMs <= SYNC_COMMAND_TTL_MS)
+        : [];
+      existingList.push(cmdObj);
+      this.commands[targetDeviceId] = existingList.slice(-10);
+      await this.state.storage.put("commands", this.commands);
+      return json({ ok: true, serverTimeMs: now, commandId: cmdObj.id });
+    }
+
+    return json({ error: "not found" }, 404);
+  }
 }

@@ -11,6 +11,8 @@ import coil.compose.AsyncImage
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yasinjahantigh.logarhythm.R
+import com.yasinjahantigh.logarhythm.domain.library.MoodVibePresets
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.model.TrackEdit
 import com.yasinjahantigh.logarhythm.domain.model.TrackEditFailure
@@ -67,7 +71,7 @@ import com.yasinjahantigh.logarhythm.core.utils.rememberMediaStoreConsent
 import com.yasinjahantigh.logarhythm.ui.components.ArtworkImage
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TagEditorScreen(
     onNavigateBack: () -> Unit,
@@ -92,6 +96,8 @@ fun TagEditorScreen(
     var trackNumber by remember { mutableStateOf("") }
     var discNumber by remember { mutableStateOf("") }
     var composer by remember { mutableStateOf("") }
+    var mood by remember { mutableStateOf("") }
+    var vibe by remember { mutableStateOf("") }
     var pickedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var pickedArtwork by remember { mutableStateOf<ByteArray?>(null) }
     var removeArtwork by remember { mutableStateOf(false) }
@@ -199,6 +205,8 @@ fun TagEditorScreen(
             trackNumber = current.trackNumber.takeIf { it > 0 }?.toString().orEmpty()
             discNumber = current.discNumber.takeIf { it > 0 }?.toString().orEmpty()
             composer = current.composer
+            mood = current.mood
+            vibe = current.vibe
             initialized = true
         }
     }
@@ -231,6 +239,8 @@ fun TagEditorScreen(
             val nextTrack = resolved.trackNumber?.toString() ?: trackNumber
             val nextDisc = resolved.discNumber?.toString() ?: discNumber
             val nextComposer = resolved.composer ?: composer
+            val nextMood = resolved.mood?.takeIf { it.isNotBlank() } ?: mood
+            val nextVibe = resolved.vibe?.takeIf { it.isNotBlank() } ?: vibe
             val changed = nextTitle != title ||
                 nextArtist != artist ||
                 nextAlbum != album ||
@@ -238,7 +248,9 @@ fun TagEditorScreen(
                 nextYear != year ||
                 nextTrack != trackNumber ||
                 nextDisc != discNumber ||
-                nextComposer != composer
+                nextComposer != composer ||
+                nextMood != mood ||
+                nextVibe != vibe
             if (!changed) {
                 emptyMessage()
                 return@collect
@@ -251,6 +263,8 @@ fun TagEditorScreen(
             trackNumber = nextTrack
             discNumber = nextDisc
             composer = nextComposer
+            mood = nextMood
+            vibe = nextVibe
             Toast.makeText(
                 context,
                 context.getString(R.string.tag_editor_autofill_done),
@@ -310,6 +324,8 @@ fun TagEditorScreen(
             trackNumber = trackNumber.toIntOrNull()?.coerceAtLeast(0) ?: 0,
             discNumber = discNumber.toIntOrNull()?.coerceAtLeast(0) ?: 0,
             composer = composer,
+            mood = mood,
+            vibe = vibe,
             artwork = pickedArtwork,
             artworkMime = if (pickedArtwork != null) "image/jpeg" else null,
             removeArtwork = removeArtwork
@@ -582,6 +598,44 @@ fun TagEditorScreen(
                 onValueChange = { composer = it },
                 tag = "tag_editor_composer"
             )
+            EditorField(
+                label = stringResource(R.string.tag_editor_field_mood),
+                value = mood,
+                onValueChange = { mood = it },
+                tag = "tag_editor_mood"
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+            ) {
+                MoodVibePresets.MOODS.forEach { preset ->
+                    FilterChip(
+                        selected = mood.equals(preset, ignoreCase = true),
+                        onClick = { mood = if (mood.equals(preset, ignoreCase = true)) "" else preset },
+                        label = { Text(preset, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+            EditorField(
+                label = stringResource(R.string.tag_editor_field_vibe),
+                value = vibe,
+                onValueChange = { vibe = it },
+                tag = "tag_editor_vibe"
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+            ) {
+                MoodVibePresets.VIBES.forEach { preset ->
+                    FilterChip(
+                        selected = vibe.equals(preset, ignoreCase = true),
+                        onClick = { vibe = if (vibe.equals(preset, ignoreCase = true)) "" else preset },
+                        label = { Text(preset, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
             Button(

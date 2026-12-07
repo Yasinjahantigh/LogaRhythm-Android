@@ -3,6 +3,7 @@ package com.yasinjahantigh.logarhythm.data.download
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Build
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -20,13 +21,17 @@ import javax.inject.Singleton
 class Mp4Remuxer @Inject constructor() {
 
     suspend fun normalize(file: File): File = withContext(Dispatchers.IO) {
-        if (file.extension.lowercase() !in MP4_EXTENSIONS || !isFragmented(file)) {
+        val ext = file.extension.lowercase()
+        if (ext == "webm" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return@withContext remuxWebmOpusToOgg(file)
+        }
+        if (ext !in MP4_EXTENSIONS || !isFragmented(file)) {
             return@withContext file
         }
         val target = File(file.parentFile, "${file.nameWithoutExtension}.remux")
         target.delete()
         try {
-            remux(file, target)
+            remux(file, target, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             if (target.length() < MIN_BYTES) {
                 target.delete()
                 return@withContext file
@@ -49,19 +54,50 @@ class Mp4Remuxer @Inject constructor() {
         }
     }
 
-    private fun remux(source: File, target: File) {
+    /**
+     * WebM audio (typically Opus from SoundCloud/YouTube) is rejected by Android's MediaStore.Audio
+     * and cannot be tagged by OggEngine. Remuxing Opus into an Ogg container on Android 10+ preserves
+     * lossless audio quality while enabling full tagging and MediaStore indexing.
+     */
+    private fun remuxWebmOpusToOgg(file: File): File {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return file
+        val target = File(file.parentFile, "${file.nameWithoutExtension}.ogg")
+        target.delete()
+        return try {
+            remux(file, target, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG, requiredMime = "audio/opus")
+            if (target.length() < MIN_BYTES) {
+                target.delete()
+                return file
+            }
+            file.delete()
+            target
+        } catch (cancelled: CancellationException) {
+            target.delete()
+            throw cancelled
+        } catch (_: Exception) {
+            target.delete()
+            file
+        }
+    }
+
+    private fun remux(
+        source: File,
+        target: File,
+        outputFormat: Int,
+        requiredMime: String? = null
+    ) {
         val extractor = MediaExtractor()
         var muxer: MediaMuxer? = null
         try {
             extractor.setDataSource(source.absolutePath)
             val track = (0 until extractor.trackCount).firstOrNull { index ->
-                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)
-                    ?.startsWith("audio/") == true
-            } ?: throw IllegalStateException("No audio track")
+                val mime = extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)
+                if (requiredMime != null) mime == requiredMime else mime?.startsWith("audio/") == true
+            } ?: throw IllegalStateException("No compatible audio track")
             extractor.selectTrack(track)
             val format = extractor.getTrackFormat(track)
 
-            muxer = MediaMuxer(target.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = MediaMuxer(target.absolutePath, outputFormat)
             val outputTrack = muxer.addTrack(format)
             muxer.start()
 
@@ -73,7 +109,7 @@ class Mp4Remuxer @Inject constructor() {
                 buffer.clear()
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) break
-                info.set(0, size, extractor.sampleTime, 0)
+                info.set(0, size, extractor.sampleTime, extractor.sampleFlags)
                 muxer.writeSampleData(outputTrack, buffer, info)
                 if (!extractor.advance()) break
             }

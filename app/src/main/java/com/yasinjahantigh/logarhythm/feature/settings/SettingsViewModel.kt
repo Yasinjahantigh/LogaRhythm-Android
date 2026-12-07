@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.yasinjahantigh.logarhythm.data.datastore.FloatingLyricsPreferences
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.data.datastore.UiVisibilityPreferences
 import com.yasinjahantigh.logarhythm.data.datastore.UiVisibilityToggle
@@ -16,7 +17,9 @@ import com.yasinjahantigh.logarhythm.data.analytics.DiagnosticSnapshotCollector
 import com.yasinjahantigh.logarhythm.data.analytics.InstallReporter
 import com.yasinjahantigh.logarhythm.data.backup.BackupManager
 import com.yasinjahantigh.logarhythm.data.backup.PlaylistFileService
+import com.yasinjahantigh.logarhythm.data.sync.SyncManager
 import com.yasinjahantigh.logarhythm.data.update.AppRelease
+import com.yasinjahantigh.logarhythm.domain.sync.SyncPreferences
 import com.yasinjahantigh.logarhythm.data.update.UpdateManager
 import com.yasinjahantigh.logarhythm.data.update.UpdateState
 import com.yasinjahantigh.logarhythm.domain.library.ArtistSplitter
@@ -57,8 +60,65 @@ class SettingsViewModel @Inject constructor(
     private val updateManager: UpdateManager,
     private val installReporter: InstallReporter,
     private val appLogBuffer: AppLogBuffer,
-    private val diagnosticSnapshotCollector: DiagnosticSnapshotCollector
+    private val diagnosticSnapshotCollector: DiagnosticSnapshotCollector,
+    private val floatingLyricsManager: com.yasinjahantigh.logarhythm.feature.floating.FloatingLyricsManager,
+    private val syncManager: SyncManager
 ) : ViewModel() {
+
+    val syncPreferences: StateFlow<SyncPreferences> = preferencesManager.syncPreferences
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SyncPreferences())
+
+    val syncState = syncManager.state
+
+    val syncPeerCount: StateFlow<Int> = syncManager.state
+        .map { rt -> rt.room?.devices?.count { it.deviceId != syncManager.deviceId } ?: 0 }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    fun createSyncAccount(optionalEmail: String) {
+        viewModelScope.launch { syncManager.createAccount(optionalEmail) }
+    }
+
+    fun recoverSyncAccount(code: String) {
+        viewModelScope.launch {
+            if (syncManager.recoverAccount(code)) {
+                _message.value = Message(R.string.sync_toast_synced)
+            }
+        }
+    }
+
+    fun syncAccountNow() {
+        viewModelScope.launch {
+            if (syncManager.syncAccountNow(silent = false)) {
+                _message.value = Message(R.string.sync_toast_synced)
+            }
+        }
+    }
+
+    fun signOutSyncAccount() {
+        viewModelScope.launch { syncManager.signOutAccount() }
+    }
+
+    fun storedRecoveryCode(): String? = syncManager.loadStoredRecoveryCode()
+
+    val isFloatingModeActive: StateFlow<Boolean> = floatingLyricsManager.isActive
+
+    val floatingLyricsPrefs: StateFlow<FloatingLyricsPreferences> = preferencesManager.floatingLyricsPreferences
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FloatingLyricsPreferences())
+
+    fun toggleFloatingMode(): Boolean = floatingLyricsManager.toggle()
+    fun startFloatingMode(): Boolean = floatingLyricsManager.start()
+
+    fun setFloatingLyricsVerticalBias(bias: Float) {
+        viewModelScope.launch { preferencesManager.setFloatingLyricsVerticalBias(bias) }
+    }
+
+    fun setFloatingLyricsFontScale(scale: Float) {
+        viewModelScope.launch { preferencesManager.setFloatingLyricsFontScale(scale) }
+    }
+
+    fun setFloatingLyricsHideWhenPaused(hide: Boolean) {
+        viewModelScope.launch { preferencesManager.setFloatingLyricsHideWhenPaused(hide) }
+    }
 
     /** One-shot result text for a toast; the screen calls [consumeMessage] after showing it. */
     data class Message(@StringRes val res: Int, val args: List<Any> = emptyList())
@@ -129,6 +189,9 @@ class SettingsViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val weeklyStatsEnabled: StateFlow<Boolean> = preferencesManager.weeklyStatsEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val lyricsCrowdsourceEnabled: StateFlow<Boolean> = preferencesManager.syncPreferences
+        .map { it.lyricsCrowdsourceEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
     init {
         viewModelScope.launch {
@@ -143,6 +206,9 @@ class SettingsViewModel @Inject constructor(
     }
     fun setWeeklyStatsEnabled(enabled: Boolean) {
         viewModelScope.launch { preferencesManager.setWeeklyStatsEnabled(enabled) }
+    }
+    fun setLyricsCrowdsourceEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesManager.setLyricsCrowdsourceEnabled(enabled) }
     }
     fun recentLogLineCount(): Int = appLogBuffer.lineCount()
     fun diagnosticLogSizeBytes(): Long = appLogBuffer.totalLogSizeBytes()

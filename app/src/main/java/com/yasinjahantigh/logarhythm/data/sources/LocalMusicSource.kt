@@ -212,6 +212,8 @@ class LocalMusicSource @Inject constructor(
                 var album = cleanMetadataField(rawAlbum, "Unknown Album")
 
                 val existing = existingById[trackId]
+                var mood = existing?.mood.orEmpty()
+                var vibe = existing?.vibe.orEmpty()
                 val unchangedInDb = existing != null &&
                     existing.dateModified == dateModified &&
                     existing.filePath == filePath.orEmpty()
@@ -268,6 +270,12 @@ class LocalMusicSource @Inject constructor(
                         if (composer.isEmpty()) {
                             composer = cleanMetadataField(embedded.composer.orEmpty(), "")
                         }
+                        if (mood.isEmpty()) {
+                            mood = embedded.mood?.trim().orEmpty()
+                        }
+                        if (vibe.isEmpty()) {
+                            vibe = embedded.vibe?.trim().orEmpty()
+                        }
                     }
                 }
 
@@ -309,7 +317,9 @@ class LocalMusicSource @Inject constructor(
                         year = year,
                         trackNumber = trackNumber,
                         discNumber = discNumber,
-                        composer = composer
+                        composer = composer,
+                        mood = mood,
+                        vibe = vibe
                     )
                 )
             }

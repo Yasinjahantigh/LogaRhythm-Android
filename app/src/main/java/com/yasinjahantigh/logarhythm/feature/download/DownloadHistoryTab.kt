@@ -1,7 +1,9 @@
 package com.yasinjahantigh.logarhythm.feature.download
 
 import android.text.format.DateUtils
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -31,6 +34,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -82,6 +86,25 @@ fun DownloadHistoryTab(
         return
     }
 
+    val activeItems = remember(history) {
+        history.filter { it.isActive }.sortedByDescending { it.updatedAt }
+    }
+    val failedItems = remember(history) {
+        history.filter { it.status == DownloadStatus.FAILED }.sortedByDescending { it.updatedAt }
+    }
+    val savedItems = remember(history) {
+        history.filter { it.status == DownloadStatus.SAVED }.sortedByDescending { it.updatedAt }
+    }
+    val cancelledItems = remember(history) {
+        history.filter { it.status == DownloadStatus.CANCELLED }.sortedByDescending { it.updatedAt }
+    }
+    var statusFilter by remember { mutableStateOf<DownloadStatus?>(null) }
+
+    val showActive = statusFilter == null || statusFilter == DownloadStatus.DOWNLOADING
+    val showFailed = statusFilter == null || statusFilter == DownloadStatus.FAILED
+    val showSaved = statusFilter == null || statusFilter == DownloadStatus.SAVED
+    val showCancelled = statusFilter == null || statusFilter == DownloadStatus.CANCELLED
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -93,22 +116,17 @@ fun DownloadHistoryTab(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item(key = "history_header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.download_history_count, history.size),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (onRetryAllFailed != null && history.any { it.status == DownloadStatus.FAILED }) {
-                        TextButton(onClick = onRetryAllFailed) {
-                            Text(text = stringResource(R.string.download_retry_all_failed))
-                        }
-                    }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.download_history_count, history.size),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
                     if (history.any { it.isFinished }) {
                         TextButton(
                             onClick = onClearFinished,
@@ -118,20 +136,150 @@ fun DownloadHistoryTab(
                         }
                     }
                 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = statusFilter == null,
+                        onClick = { statusFilter = null },
+                        label = { Text(stringResource(R.string.download_filter_all, history.size)) }
+                    )
+                    if (activeItems.isNotEmpty()) {
+                        FilterChip(
+                            selected = statusFilter == DownloadStatus.DOWNLOADING,
+                            onClick = { statusFilter = if (statusFilter == DownloadStatus.DOWNLOADING) null else DownloadStatus.DOWNLOADING },
+                            label = { Text(stringResource(R.string.download_filter_active, activeItems.size)) }
+                        )
+                    }
+                    if (failedItems.isNotEmpty()) {
+                        FilterChip(
+                            selected = statusFilter == DownloadStatus.FAILED,
+                            onClick = { statusFilter = if (statusFilter == DownloadStatus.FAILED) null else DownloadStatus.FAILED },
+                            label = { Text(stringResource(R.string.download_filter_failed, failedItems.size)) }
+                        )
+                    }
+                    if (savedItems.isNotEmpty()) {
+                        FilterChip(
+                            selected = statusFilter == DownloadStatus.SAVED,
+                            onClick = { statusFilter = if (statusFilter == DownloadStatus.SAVED) null else DownloadStatus.SAVED },
+                            label = { Text(stringResource(R.string.download_filter_saved, savedItems.size)) }
+                        )
+                    }
+                    if (cancelledItems.isNotEmpty()) {
+                        FilterChip(
+                            selected = statusFilter == DownloadStatus.CANCELLED,
+                            onClick = { statusFilter = if (statusFilter == DownloadStatus.CANCELLED) null else DownloadStatus.CANCELLED },
+                            label = { Text(stringResource(R.string.download_filter_cancelled, cancelledItems.size)) }
+                        )
+                    }
+                }
             }
         }
-        items(history, key = { it.id }) { item ->
-            DownloadHistoryItem(
-                item = item,
-                onPlay = onPlay,
-                onOpen = onOpen,
-                onShare = onShare,
-                onCancel = onCancel,
-                onRetry = onRetry,
-                onRemove = onRemove,
-                onEditTags = onEditTags,
-                onInspect = onInspect
-            )
+        if (showActive && activeItems.isNotEmpty()) {
+            item(key = "section_active") {
+                DownloadGroupHeader(title = stringResource(R.string.download_group_active, activeItems.size))
+            }
+            items(activeItems, key = { it.id }) { item ->
+                DownloadHistoryItem(
+                    item = item,
+                    onPlay = onPlay,
+                    onOpen = onOpen,
+                    onShare = onShare,
+                    onCancel = onCancel,
+                    onRetry = onRetry,
+                    onRemove = onRemove,
+                    onEditTags = onEditTags,
+                    onInspect = onInspect
+                )
+            }
+        }
+        if (showFailed && failedItems.isNotEmpty()) {
+            item(key = "section_failed") {
+                DownloadGroupHeader(
+                    title = stringResource(R.string.download_group_failed, failedItems.size),
+                    actionLabel = if (onRetryAllFailed != null) stringResource(R.string.download_retry_all_failed) else null,
+                    onAction = onRetryAllFailed
+                )
+            }
+            items(failedItems, key = { it.id }) { item ->
+                DownloadHistoryItem(
+                    item = item,
+                    onPlay = onPlay,
+                    onOpen = onOpen,
+                    onShare = onShare,
+                    onCancel = onCancel,
+                    onRetry = onRetry,
+                    onRemove = onRemove,
+                    onEditTags = onEditTags,
+                    onInspect = onInspect
+                )
+            }
+        }
+        if (showSaved && savedItems.isNotEmpty()) {
+            item(key = "section_completed") {
+                DownloadGroupHeader(title = stringResource(R.string.download_group_saved, savedItems.size))
+            }
+            items(savedItems, key = { it.id }) { item ->
+                DownloadHistoryItem(
+                    item = item,
+                    onPlay = onPlay,
+                    onOpen = onOpen,
+                    onShare = onShare,
+                    onCancel = onCancel,
+                    onRetry = onRetry,
+                    onRemove = onRemove,
+                    onEditTags = onEditTags,
+                    onInspect = onInspect
+                )
+            }
+        }
+        if (showCancelled && cancelledItems.isNotEmpty()) {
+            item(key = "section_cancelled") {
+                DownloadGroupHeader(title = stringResource(R.string.download_group_cancelled, cancelledItems.size))
+            }
+            items(cancelledItems, key = { it.id }) { item ->
+                DownloadHistoryItem(
+                    item = item,
+                    onPlay = onPlay,
+                    onOpen = onOpen,
+                    onShare = onShare,
+                    onCancel = onCancel,
+                    onRetry = onRetry,
+                    onRemove = onRemove,
+                    onEditTags = onEditTags,
+                    onInspect = onInspect
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadGroupHeader(
+    title: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        if (actionLabel != null && onAction != null) {
+            TextButton(onClick = onAction) {
+                Text(text = actionLabel)
+            }
         }
     }
 }
@@ -150,12 +298,19 @@ private fun DownloadHistoryItem(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
+    val cardBorder = when {
+        item.isActive -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+        item.status == DownloadStatus.FAILED -> BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+        else -> BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (onInspect != null) Modifier.clickable { onInspect(item) } else Modifier)
             .testTag("download_history_${item.id}"),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
+        border = cardBorder,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         )

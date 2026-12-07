@@ -7,6 +7,21 @@ compatibility_date = "2026-10-29"
 binding = "INSTALLS"
 id = "bbf04246b5594f45a771f9c02e8da4b9"
 
+# Strongly consistent Durable Objects for instant Sync, Live Jam & Device Handoff
+[[durable_objects.bindings]]
+name = "SYNC_ROOMS"
+class_name = "SyncRoomDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SyncRoomDO"]
+
+# Cloudflare D1 database for Offline-First User Accounts & Crowdsourced Lyrics
+[[d1_databases]]
+binding = "DB"
+database_name = "logarhythm-db"
+database_id = "32b94066-8858-4c42-b89f-8d502ccb10ec"
+
 # Required Cloudflare Secrets (configure via `wrangler secret put <NAME>`):
 #   TELEGRAM_BOT_TOKEN  - Bot token from @BotFather for crash, shake, feedback & weekly alerts
 #   TELEGRAM_CHAT_ID    - Target chat/user/channel ID for receiving notifications

@@ -52,6 +52,22 @@ class DownloadMetadataMergeTest {
     }
 
     @Test
+    fun keepsMultiArtistListsAcrossCommasAmpersandsAndPersianCollab() {
+        assertEquals(
+            "Artist One, Artist Two & Artist Three",
+            DownloadMetadataMerge.preferSourceArtist("Artist One, Artist Two & Artist Three", "Artist One")
+        )
+        assertEquals(
+            "شایع و حصین",
+            DownloadMetadataMerge.preferSourceArtist("شایع و حصین", "شایع")
+        )
+        assertEquals(
+            "شایع & حصین",
+            DownloadMetadataMerge.preferSourceArtist("شایع و حصین", "شایع & حصین")
+        )
+    }
+
+    @Test
     fun losslessLabelSkipsBitrate() {
         val info = AudioFormatInfo(
             container = "FLAC",

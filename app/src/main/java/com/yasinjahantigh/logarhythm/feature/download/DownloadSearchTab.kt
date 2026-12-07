@@ -1,13 +1,16 @@
 package com.yasinjahantigh.logarhythm.feature.download
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -39,7 +43,10 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.VpnLock
 import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -115,10 +123,13 @@ fun DownloadSearchTab(
     topPersonalArtists: List<String> = emptyList(),
     showOwned: Boolean = false,
     onToggleShowOwned: () -> Unit = {},
+    onOpenSpotifyImport: () -> Unit = {},
+    onOpenWebSearch: () -> Unit = {},
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
+    var searchHistoryExpanded by remember { androidx.compose.runtime.mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxSize()) {
         OutlinedTextField(
@@ -127,6 +138,7 @@ fun DownloadSearchTab(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
+                .onFocusChanged { if (it.isFocused) searchHistoryExpanded = true }
                 .testTag("download_search_field"),
             placeholder = {
                 Text(text = stringResource(R.string.download_search_hint), maxLines = 1)
@@ -142,7 +154,11 @@ fun DownloadSearchTab(
                         }
                     }
                     IconButton(
-                        onClick = { onSearch(); focusManager.clearFocus() },
+                        onClick = {
+                            searchHistoryExpanded = false
+                            onSearch()
+                            focusManager.clearFocus()
+                        },
                         modifier = Modifier.testTag("download_search_button")
                     ) {
                         Icon(
@@ -163,81 +179,81 @@ fun DownloadSearchTab(
             ),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(
-                onSearch = { onSearch(); focusManager.clearFocus() }
+                onSearch = {
+                    searchHistoryExpanded = false
+                    onSearch()
+                    focusManager.clearFocus()
+                }
             )
         )
 
-        CategoryFilterRow(
-            selected = categoryFilter,
-            onSelect = onCategoryFilterChange,
-            showOwned = showOwned,
-            onToggleShowOwned = onToggleShowOwned
+        val activeFilterCount = (if (sourceFilter != null) 1 else 0) +
+            (if (categoryFilter != DownloadSearchCategory.ALL) 1 else 0) +
+            (if (showOwned) 1 else 0)
+        var filtersExpanded by remember { mutableStateOf(false) }
+
+        DownloadQuickToolsRow(
+            onOpenSpotifyImport = onOpenSpotifyImport,
+            onOpenWebSearch = onOpenWebSearch,
+            filtersExpanded = filtersExpanded,
+            activeFilterCount = activeFilterCount,
+            onToggleFilters = { filtersExpanded = !filtersExpanded }
         )
 
-        SourceFilterRow(
-            selected = sourceFilter,
-            onSelect = onSourceFilterChange
-        )
-
-        var showVpnTip by remember { androidx.compose.runtime.mutableStateOf(true) }
-        if (showVpnTip) {
-            val fastestLabel = stringResource(downloadSourceLabelRes(routingStatus.fastestSource))
-            val bannerText = when {
-                routingStatus.isVpnActive && routingStatus.isBenchmarking ->
-                    stringResource(R.string.download_routing_vpn_probing)
-                routingStatus.isVpnActive ->
-                    stringResource(R.string.download_routing_vpn_fastest, fastestLabel)
-                else ->
-                    stringResource(R.string.download_routing_no_vpn)
+        AnimatedVisibility(visible = filtersExpanded || activeFilterCount > 0) {
+            Column {
+                CategoryFilterRow(
+                    selected = categoryFilter,
+                    onSelect = onCategoryFilterChange,
+                    showOwned = showOwned,
+                    onToggleShowOwned = onToggleShowOwned
+                )
+                AnimatedVisibility(visible = filtersExpanded || sourceFilter != null) {
+                    SourceFilterRow(
+                        selected = sourceFilter,
+                        onSelect = onSourceFilterChange
+                    )
+                }
             }
+        }
+
+        var showVpnTip by remember { mutableStateOf(true) }
+        if (showVpnTip && !routingStatus.isVpnActive) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = if (routingStatus.isVpnActive) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                } else {
-                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.58f)
-                },
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Filled.VpnLock,
                         contentDescription = null,
-                        tint = if (routingStatus.isVpnActive) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        },
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = bannerText,
+                        text = stringResource(R.string.download_routing_no_vpn),
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (routingStatus.isVpnActive) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        },
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(
                         onClick = { showVpnTip = false },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(30.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Close,
                             contentDescription = stringResource(R.string.btn_close),
-                            tint = if (routingStatus.isVpnActive) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            },
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.size(15.dp)
                         )
                     }
@@ -267,14 +283,23 @@ fun DownloadSearchTab(
                 topPersonalArtists = topPersonalArtists,
                 savedCollections = savedCollections,
                 recentSearches = recentSearches,
+                showRecentSearches = searchHistoryExpanded,
+                onDismissRecent = {
+                    searchHistoryExpanded = false
+                    focusManager.clearFocus()
+                },
                 onResultClick = onResultClick,
                 onOpenSavedCollection = onOpenSavedCollection,
-                onSelectRecent = onSelectRecent,
+                onSelectRecent = { term ->
+                    searchHistoryExpanded = false
+                    focusManager.clearFocus()
+                    onSelectRecent(term)
+                },
                 onRemoveRecent = onRemoveRecent,
                 onClearRecent = onClearRecent,
                 bottomPadding = bottomPadding
             )
-            state.results.isEmpty() -> NoResults()
+            state.results.isEmpty() -> NoResults(onOpenWebSearch = onOpenWebSearch)
             else -> LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -308,6 +333,101 @@ fun DownloadSearchTab(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DownloadQuickToolsRow(
+    onOpenSpotifyImport: () -> Unit,
+    onOpenWebSearch: () -> Unit,
+    filtersExpanded: Boolean,
+    activeFilterCount: Int,
+    onToggleFilters: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            onClick = onOpenSpotifyImport,
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+            modifier = Modifier
+                .height(40.dp)
+                .testTag("download_tool_spotify_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.download_tool_spotify_playlist),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Surface(
+            onClick = onOpenWebSearch,
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+            modifier = Modifier
+                .height(40.dp)
+                .testTag("download_tool_web_search_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.TravelExplore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.download_tool_web_search),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        FilterChip(
+            selected = filtersExpanded || activeFilterCount > 0,
+            onClick = onToggleFilters,
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            },
+            label = {
+                val base = stringResource(R.string.download_filters_toggle)
+                Text(if (activeFilterCount > 0) "$base ($activeFilterCount)" else base)
+            },
+            modifier = Modifier.testTag("download_filters_toggle_chip")
+        )
     }
 }
 
@@ -400,7 +520,7 @@ private fun DiscoveryFeedsShelf(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(activeList, key = { "feed_${selectedFeed}_${it.id}" }) { item ->
+            items(activeList.take(10), key = { "feed_${selectedFeed}_${it.id}" }) { item ->
                 Surface(
                     modifier = Modifier
                         .width(126.dp)
@@ -691,7 +811,9 @@ private fun ContentErrorCard(onRetry: () -> Unit) {
 }
 
 @Composable
-private fun NoResults() {
+private fun NoResults(
+    onOpenWebSearch: () -> Unit = {}
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -726,6 +848,20 @@ private fun NoResults() {
             color = MaterialTheme.colorScheme.primary,
             textAlign = TextAlign.Center
         )
+        Spacer(modifier = Modifier.height(16.dp))
+        FilledTonalButton(
+            onClick = onOpenWebSearch,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.testTag("download_no_results_web_cta")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.TravelExplore,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(text = stringResource(R.string.download_no_results_web_cta))
+        }
     }
 }
 
@@ -736,6 +872,8 @@ private fun PreSearchDiscoveryContent(
     topPersonalArtists: List<String>,
     savedCollections: List<DownloadCatalogCache.SavedCollectionSummary>,
     recentSearches: List<String>,
+    showRecentSearches: Boolean,
+    onDismissRecent: () -> Unit,
     onResultClick: (DownloadSearchResult) -> Unit,
     onOpenSavedCollection: (String) -> Unit,
     onSelectRecent: (String) -> Unit,
@@ -750,30 +888,12 @@ private fun PreSearchDiscoveryContent(
             bottom = bottomPadding + 12.dp
         )
     ) {
-        if (freshResults.isNotEmpty() || popularResults.isNotEmpty()) {
-            item(key = "discovery_feeds") {
-                DiscoveryFeedsShelf(
-                    freshResults = freshResults,
-                    popularResults = popularResults,
-                    topPersonalArtists = topPersonalArtists,
-                    onResultClick = onResultClick
-                )
-            }
-        }
-        if (savedCollections.isNotEmpty()) {
-            item(key = "saved_collections") {
-                SavedCollectionsRow(
-                    collections = savedCollections,
-                    onOpen = onOpenSavedCollection
-                )
-            }
-        }
-        if (recentSearches.isNotEmpty()) {
+        if (showRecentSearches && recentSearches.isNotEmpty()) {
             item(key = "recent_header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, top = 8.dp),
+                        .padding(start = 16.dp, end = 8.dp, top = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -782,8 +902,17 @@ private fun PreSearchDiscoveryContent(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
-                    TextButton(onClick = onClearRecent) {
-                        Text(text = stringResource(R.string.download_clear_recent))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onClearRecent) {
+                            Text(text = stringResource(R.string.download_clear_recent))
+                        }
+                        IconButton(onClick = onDismissRecent, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.close),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -825,39 +954,54 @@ private fun PreSearchDiscoveryContent(
                 }
             }
         }
+        if (freshResults.isNotEmpty() || popularResults.isNotEmpty()) {
+            item(key = "discovery_feeds") {
+                DiscoveryFeedsShelf(
+                    freshResults = freshResults,
+                    popularResults = popularResults,
+                    topPersonalArtists = emptyList(),
+                    onResultClick = onResultClick
+                )
+            }
+        }
+        if (savedCollections.isNotEmpty()) {
+            item(key = "saved_collections") {
+                SavedCollectionsRow(
+                    collections = savedCollections,
+                    onOpen = onOpenSavedCollection
+                )
+            }
+        }
 
-        item(key = "intro") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = 24.dp,
-                        end = 24.dp,
-                        top = if (recentSearches.isEmpty() && freshResults.isEmpty()) 48.dp else 24.dp,
-                        bottom = 24.dp
-                    ),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.CloudDownload,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                    modifier = Modifier.size(48.dp)
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = stringResource(R.string.download_search_intro_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = stringResource(R.string.download_search_intro_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
+        if (freshResults.isEmpty() && popularResults.isEmpty() && savedCollections.isEmpty() && (!showRecentSearches || recentSearches.isEmpty())) {
+            item(key = "intro") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 24.dp, end = 24.dp, top = 48.dp, bottom = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CloudDownload,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = stringResource(R.string.download_search_intro_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.download_search_intro_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         }
     }

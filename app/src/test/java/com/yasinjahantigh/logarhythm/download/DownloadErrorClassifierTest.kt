@@ -75,6 +75,19 @@ class DownloadErrorClassifierTest {
         val msg = "ERROR: [youtube] xyz: Sign in to confirm you're not a bot. Use --cookies-from-browser"
         assertEquals(DownloadErrorKind.UPDATE, DownloadErrorClassifier.classify(msg))
         assertTrue(DownloadErrorClassifier.isBotOrSignInError(msg))
+        assertFalse(DownloadErrorClassifier.isGenuineUpdateError(DownloadErrorKind.UPDATE, msg))
         assertFalse(DownloadErrorClassifier.isBotOrSignInError("WARNING: nsig extraction failed"))
+        assertTrue(DownloadErrorClassifier.isGenuineUpdateError(DownloadErrorKind.UPDATE, "WARNING: nsig extraction failed"))
+    }
+
+    @Test
+    fun formatUnavailable_isContentNotUpdateError() {
+        val msg1 = "ERROR: [youtube] abc: Requested format is not available. Use --list-formats"
+        val msg2 = "ERROR: [youtube] abc: No video formats found!"
+        assertEquals(DownloadErrorKind.CONTENT, DownloadErrorClassifier.classify(msg1))
+        assertEquals(DownloadErrorKind.CONTENT, DownloadErrorClassifier.classify(msg2))
+        assertTrue(DownloadErrorClassifier.isFormatUnavailableError(msg1))
+        assertTrue(DownloadErrorClassifier.isFormatUnavailableError(msg2))
+        assertFalse(DownloadErrorClassifier.isGenuineUpdateError(DownloadErrorKind.CONTENT, msg1))
     }
 }

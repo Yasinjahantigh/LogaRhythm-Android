@@ -92,7 +92,9 @@ fun PlaybackTimeline(
     onForward10: () -> Unit,
     modifier: Modifier = Modifier,
     showSeekButtons: Boolean = true,
-    useWaveform: Boolean = true
+    useWaveform: Boolean = true,
+    momentTimestampsMs: List<Long> = emptyList(),
+    onMomentPinClick: ((Long) -> Unit)? = null
 ) {
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         val duration = durationMs.coerceAtLeast(1L)
@@ -112,6 +114,7 @@ fun PlaybackTimeline(
         }
         val active = MaterialTheme.colorScheme.primary
         val idle = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
+        val momentDotColor = MaterialTheme.colorScheme.tertiary
         val currentOnSeek by rememberUpdatedState(onSeek)
         val haptic = LocalHapticFeedback.current
 
@@ -134,9 +137,26 @@ fun PlaybackTimeline(
                                 true
                             }
                         }
-                        .pointerInput(duration) {
+                        .pointerInput(duration, momentTimestampsMs, onMomentPinClick) {
                             detectTapGestures { offset ->
-                                val f = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                val w = size.width.coerceAtLeast(1).toFloat()
+                                val tappedX = offset.x
+                                if (onMomentPinClick != null && momentTimestampsMs.isNotEmpty()) {
+                                    val hitThresholdPx = 16.dp.toPx()
+                                    val hit = momentTimestampsMs.minByOrNull { ts ->
+                                        val mx = w * (ts.toFloat() / duration).coerceIn(0.01f, 0.99f)
+                                        kotlin.math.abs(tappedX - mx)
+                                    }
+                                    if (hit != null) {
+                                        val mx = w * (hit.toFloat() / duration).coerceIn(0.01f, 0.99f)
+                                        if (kotlin.math.abs(tappedX - mx) <= hitThresholdPx) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onMomentPinClick(hit)
+                                            return@detectTapGestures
+                                        }
+                                    }
+                                }
+                                val f = (tappedX / w).coerceIn(0f, 1f)
                                 currentOnSeek((f * duration).toLong())
                             }
                         }
@@ -189,25 +209,96 @@ fun PlaybackTimeline(
                             strokeWidth = 2.5.dp.toPx() + 1.5.dp.toPx() * swell,
                             cap = StrokeCap.Round
                         )
+                        if (momentTimestampsMs.isNotEmpty()) {
+                            val outerR = 6.dp.toPx()
+                            val innerR = 3.6.dp.toPx()
+                            val dotY = size.height - outerR - 0.5.dp.toPx()
+                            for (ts in momentTimestampsMs) {
+                                val mf = (ts.toFloat() / duration).coerceIn(0.01f, 0.99f)
+                                val cx = size.width * mf
+                                drawLine(
+                                    color = momentDotColor.copy(alpha = 0.55f),
+                                    start = Offset(cx, size.height * 0.25f),
+                                    end = Offset(cx, dotY),
+                                    strokeWidth = 1.6.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                                drawCircle(
+                                    color = momentDotColor.copy(alpha = 0.28f),
+                                    radius = outerR,
+                                    center = Offset(cx, dotY)
+                                )
+                                drawCircle(
+                                    color = momentDotColor,
+                                    radius = innerR,
+                                    center = Offset(cx, dotY)
+                                )
+                            }
+                        }
                     }
                 }
             } else {
-                androidx.compose.material3.Slider(
-                    value = progressForSemantics,
-                    onValueChange = { dragFraction = it },
-                    onValueChangeFinished = {
-                        dragFraction?.let { currentOnSeek((it * duration).toLong()) }
-                        dragFraction = null
-                    },
-                    colors = androidx.compose.material3.SliderDefaults.colors(
-                        thumbColor = active,
-                        activeTrackColor = active,
-                        inactiveTrackColor = idle
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("player_seek_bar")
-                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    androidx.compose.material3.Slider(
+                        value = progressForSemantics,
+                        onValueChange = { dragFraction = it },
+                        onValueChangeFinished = {
+                            dragFraction?.let { currentOnSeek((it * duration).toLong()) }
+                            dragFraction = null
+                        },
+                        colors = androidx.compose.material3.SliderDefaults.colors(
+                            thumbColor = active,
+                            activeTrackColor = active,
+                            inactiveTrackColor = idle
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("player_seek_bar")
+                    )
+                    if (momentTimestampsMs.isNotEmpty()) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(16.dp)
+                                .align(Alignment.BottomCenter)
+                                .pointerInput(duration, momentTimestampsMs, onMomentPinClick) {
+                                    if (onMomentPinClick != null) {
+                                        detectTapGestures { offset ->
+                                            val w = size.width.coerceAtLeast(1).toFloat()
+                                            val hit = momentTimestampsMs.minByOrNull { ts ->
+                                                val mx = w * (ts.toFloat() / duration).coerceIn(0.02f, 0.98f)
+                                                kotlin.math.abs(offset.x - mx)
+                                            }
+                                            if (hit != null) {
+                                                val mx = w * (hit.toFloat() / duration).coerceIn(0.02f, 0.98f)
+                                                if (kotlin.math.abs(offset.x - mx) <= 18.dp.toPx()) {
+                                                    onMomentPinClick(hit)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                        ) {
+                            val outerR = 5.5.dp.toPx()
+                            val innerR = 3.2.dp.toPx()
+                            val cy = size.height / 2f
+                            for (ts in momentTimestampsMs) {
+                                val mf = (ts.toFloat() / duration).coerceIn(0.02f, 0.98f)
+                                val cx = size.width * mf
+                                drawCircle(
+                                    color = momentDotColor.copy(alpha = 0.28f),
+                                    radius = outerR,
+                                    center = Offset(cx, cy)
+                                )
+                                drawCircle(
+                                    color = momentDotColor,
+                                    radius = innerR,
+                                    center = Offset(cx, cy)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Row(

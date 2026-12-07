@@ -22,19 +22,14 @@ import javax.inject.Singleton
 class YtDlpSearchService @Inject constructor(
     private val runtime: YtDlpRuntime,
     private val cookies: DownloadCookies
-) {
-
-    data class Outcome(
-        val results: List<DownloadSearchResult>,
-        val failure: DownloadErrorKind? = null
-    )
+) : ExternalMusicSearchProvider {
 
     private data class SourceOutcome(
         val results: List<DownloadSearchResult>,
         val failure: DownloadErrorKind?
     )
 
-    suspend fun search(query: String, sources: Set<DownloadSource>): Outcome = coroutineScope {
+    override suspend fun search(query: String, sources: Set<DownloadSource>): ExternalSearchOutcome = coroutineScope {
         val youtube = if (DownloadSource.YOUTUBE in sources) {
             async(Dispatchers.IO) { searchSource(DownloadSource.YOUTUBE, "ytsearch6:$query") }
         } else {
@@ -54,7 +49,7 @@ class YtDlpSearchService @Inject constructor(
         val sc = soundcloud?.await() ?: SourceOutcome(emptyList(), null)
         val bc = bandcamp?.await() ?: SourceOutcome(emptyList(), null)
         val failures = listOfNotNull(yt.failure, sc.failure, bc.failure)
-        Outcome(
+        ExternalSearchOutcome(
             results = yt.results + sc.results + bc.results,
             failure = when {
                 failures.isEmpty() -> null
@@ -64,12 +59,12 @@ class YtDlpSearchService @Inject constructor(
         )
     }
 
-    suspend fun searchSoundCloud(query: String): List<DownloadSearchResult> =
+    override suspend fun searchSoundCloud(query: String): List<DownloadSearchResult> =
         searchSoundCloudOutcome(query).results
 
-    suspend fun searchSoundCloudOutcome(query: String): Outcome {
+    override suspend fun searchSoundCloudOutcome(query: String): ExternalSearchOutcome {
         val outcome = searchSource(DownloadSource.SOUNDCLOUD, "scsearch5:$query")
-        return Outcome(results = outcome.results, failure = outcome.failure)
+        return ExternalSearchOutcome(results = outcome.results, failure = outcome.failure)
     }
 
     private suspend fun searchSource(source: DownloadSource, expression: String): SourceOutcome {
@@ -97,10 +92,28 @@ class YtDlpSearchService @Inject constructor(
             SourceOutcome(emptyList(), pipeline.kind)
         } catch (error: YoutubeDLException) {
             AppLog.w("YtDlpSearch", "${source.raw} yt-dlp err: ${error.message}")
-            SourceOutcome(emptyList(), DownloadErrorClassifier.classify(error.message, error))
+            val classified = DownloadErrorClassifier.classify(error.message, error)
+            val resolvedKind = if (classified == DownloadErrorKind.UPDATE &&
+                !DownloadErrorClassifier.isBotOrSignInError(error.message) &&
+                (runtime.updateState.value is YtdlpUpdateState.UpToDate || runtime.updateState.value is YtdlpUpdateState.Ready)
+            ) {
+                DownloadErrorKind.CONTENT
+            } else {
+                classified
+            }
+            SourceOutcome(emptyList(), resolvedKind)
         } catch (error: Exception) {
             AppLog.w("YtDlpSearch", "${source.raw} err: ${error.message}")
-            SourceOutcome(emptyList(), DownloadErrorClassifier.classify(error.message, error))
+            val classified = DownloadErrorClassifier.classify(error.message, error)
+            val resolvedKind = if (classified == DownloadErrorKind.UPDATE &&
+                !DownloadErrorClassifier.isBotOrSignInError(error.message) &&
+                (runtime.updateState.value is YtdlpUpdateState.UpToDate || runtime.updateState.value is YtdlpUpdateState.Ready)
+            ) {
+                DownloadErrorKind.CONTENT
+            } else {
+                classified
+            }
+            SourceOutcome(emptyList(), resolvedKind)
         }
     }
 

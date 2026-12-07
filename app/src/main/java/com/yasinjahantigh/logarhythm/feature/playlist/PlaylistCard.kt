@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.R
 import com.yasinjahantigh.logarhythm.domain.model.Playlist
+import com.yasinjahantigh.logarhythm.feature.home.MixArtworkCollageFromUris
 import com.yasinjahantigh.logarhythm.ui.components.ArtworkImage
 
 @Composable
@@ -49,7 +50,8 @@ fun PlaylistCard(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
     isFavorite: Boolean = false,
-    onToggleFavorite: (() -> Unit)? = null
+    onToggleFavorite: (() -> Unit)? = null,
+    artworkUris: List<String> = emptyList()
 ) {
     var showMenu by remember { mutableStateOf(false) }
 
@@ -81,6 +83,12 @@ fun PlaylistCard(
                     modifier = Modifier.size(28.dp)
                 )
             }
+        } else if (artworkUris.isNotEmpty()) {
+            MixArtworkCollageFromUris(
+                artworkUris = artworkUris,
+                cornerRadius = 18.dp,
+                modifier = Modifier.size(56.dp)
+            )
         } else {
             ArtworkImage(
                 uri = null,

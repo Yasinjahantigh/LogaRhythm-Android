@@ -30,7 +30,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VpnLock
 import java.text.DateFormat
@@ -47,11 +50,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -93,10 +99,13 @@ fun ReleaseRadarHomeSection(
     onMarkSeen: () -> Unit,
     onUnfollowArtist: (String) -> Unit,
     onSetRadarEnabled: (Boolean) -> Unit,
-    onInspectRelease: (ArtistReleaseEntity) -> Unit = {}
+    onInspectRelease: (ArtistReleaseEntity) -> Unit = {},
+    libraryArtists: List<LibraryArtistPick> = emptyList(),
+    onToggleFollowArtist: (String, String?) -> Unit = { _, _ -> }
 ) {
-    if (followedArtists.isEmpty()) return
+    if (followedArtists.isEmpty() && libraryArtists.isEmpty()) return
     var showManageSheet by remember { mutableStateOf(false) }
+    var showFollowPickerSheet by remember { mutableStateOf(false) }
     var selectedArtistKey by remember { mutableStateOf<String?>(null) }
     var downloadingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -198,27 +207,43 @@ fun ReleaseRadarHomeSection(
                     )
                 }
             }
-            IconButton(
-                onClick = onRefresh,
-                enabled = !refreshing,
-                modifier = Modifier.testTag("radar_refresh_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Refresh,
-                    contentDescription = stringResource(R.string.radar_refresh_action),
-                    modifier = Modifier.graphicsLayer {
-                        rotationZ = if (refreshing) spinAngle else 0f
-                    }
-                )
+            if (libraryArtists.isNotEmpty()) {
+                FilledTonalIconButton(
+                    onClick = { showFollowPickerSheet = true },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("radar_add_artist_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = stringResource(R.string.radar_add_artists),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
-            IconButton(
-                onClick = { showManageSheet = true },
-                modifier = Modifier.testTag("radar_manage_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Tune,
-                    contentDescription = stringResource(R.string.radar_manage_followed)
-                )
+            if (followedArtists.isNotEmpty()) {
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = !refreshing,
+                    modifier = Modifier.testTag("radar_refresh_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = stringResource(R.string.radar_refresh_action),
+                        modifier = Modifier.graphicsLayer {
+                            rotationZ = if (refreshing) spinAngle else 0f
+                        }
+                    )
+                }
+                IconButton(
+                    onClick = { showManageSheet = true },
+                    modifier = Modifier.testTag("radar_manage_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = stringResource(R.string.radar_manage_followed)
+                    )
+                }
             }
         }
 
@@ -276,8 +301,53 @@ fun ReleaseRadarHomeSection(
             }
         }
 
-        // Release Cards or VPN-aware Empty Card
-        if (filteredReleases.isEmpty()) {
+        // Release Cards or Empty State
+        if (followedArtists.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.radar_add_artists),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = stringResource(R.string.radar_add_artists_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = { showFollowPickerSheet = true },
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("radar_empty_add_artists_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.radar_add_artists),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        } else if (filteredReleases.isEmpty()) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -309,6 +379,28 @@ fun ReleaseRadarHomeSection(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (libraryArtists.isNotEmpty()) {
+                        Button(
+                            onClick = { showFollowPickerSheet = true },
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("radar_empty_follow_more_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.radar_add_artists),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         FilledTonalButton(
                             onClick = onRefresh,
@@ -353,6 +445,128 @@ fun ReleaseRadarHomeSection(
                         },
                         onDismiss = { onDismissRelease(release) }
                     )
+                }
+            }
+        }
+    }
+
+    if (showFollowPickerSheet) {
+        val followedKeys = remember(followedArtists) {
+            followedArtists.map { it.artistKey }.toSet()
+        }
+        var searchQuery by remember { mutableStateOf("") }
+        val filteredLibraryArtists = remember(libraryArtists, searchQuery) {
+            val q = searchQuery.trim().lowercase()
+            if (q.isEmpty()) libraryArtists
+            else libraryArtists.filter { it.displayName.lowercase().contains(q) }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showFollowPickerSheet = false }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.radar_add_artists),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.radar_add_artists_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(stringResource(R.string.radar_search_artists_hint)) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filteredLibraryArtists, key = { it.artistKey }) { artist ->
+                        val isFollowed = artist.artistKey in followedKeys
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onToggleFollowArtist(artist.displayName, artist.artworkUrl)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ArtworkImage(
+                                    uri = artist.artworkUrl,
+                                    fallbackKey = artist.displayName,
+                                    modifier = Modifier.size(44.dp),
+                                    shape = CircleShape,
+                                    contentDescription = artist.displayName
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = artist.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.home_quick_pick_tracks_count, artist.trackCount),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isFollowed) {
+                                    FilledTonalButton(
+                                        onClick = { onToggleFollowArtist(artist.displayName, artist.artworkUrl) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(stringResource(R.string.radar_following_badge))
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { onToggleFollowArtist(artist.displayName, artist.artworkUrl) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Add,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(stringResource(R.string.radar_follow_action))
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

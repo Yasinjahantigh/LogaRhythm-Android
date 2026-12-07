@@ -19,9 +19,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FollowedArtistEntity::class,
         ArtistReleaseEntity::class,
         SavedQueueEntity::class,
-        DeviceEqProfileEntity::class
+        DeviceEqProfileEntity::class,
+        SongMomentEntity::class
     ],
-    version = 13,
+    version = 15,
     exportSchema = true
 )
 abstract class MusicDatabase : RoomDatabase() {
@@ -33,6 +34,7 @@ abstract class MusicDatabase : RoomDatabase() {
     abstract fun artistFollowDao(): ArtistFollowDao
     abstract fun savedQueueDao(): SavedQueueDao
     abstract fun deviceEqDao(): DeviceEqDao
+    abstract fun songMomentDao(): SongMomentDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -208,6 +210,26 @@ abstract class MusicDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14: Migration = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS song_moments (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "trackId TEXT NOT NULL, timestampMs INTEGER NOT NULL, " +
+                        "note TEXT NOT NULL, photoPath TEXT, createdAt INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_song_moments_trackId ON song_moments (trackId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_song_moments_createdAt ON song_moments (createdAt)")
+            }
+        }
+
+        val MIGRATION_14_15: Migration = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN mood TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN vibe TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
@@ -220,7 +242,9 @@ abstract class MusicDatabase : RoomDatabase() {
             MIGRATION_9_10,
             MIGRATION_10_11,
             MIGRATION_11_12,
-            MIGRATION_12_13
+            MIGRATION_12_13,
+            MIGRATION_13_14,
+            MIGRATION_14_15
         )
     }
 }

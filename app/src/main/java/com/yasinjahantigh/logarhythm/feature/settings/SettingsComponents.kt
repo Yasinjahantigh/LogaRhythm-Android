@@ -17,12 +17,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -205,6 +213,71 @@ fun SettingsSwitchItem(
             onCheckedChange = onCheckedChange,
             modifier = Modifier.testTag(switchTag)
         )
+    }
+}
+
+/** A setting picked from a short list of labeled options, shown in a dropdown. */
+@Composable
+fun SettingsChoiceRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    options: List<Pair<String, String>>,
+    selectedKey: String,
+    onSelectKey: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String = ""
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val scheme = MaterialTheme.colorScheme
+    Box {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .clickable { expanded = true }
+                .defaultMinSize(minHeight = 60.dp)
+                .padding(horizontal = 14.dp, vertical = 9.dp)
+                .testTag(testTag),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SettingsIconTile(icon)
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.Filled.ExpandMore,
+                contentDescription = null,
+                tint = scheme.onSurfaceVariant
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { (key, label) ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    onClick = {
+                        expanded = false
+                        onSelectKey(key)
+                    },
+                    trailingIcon = if (key == selectedKey) {
+                        { Icon(Icons.Filled.Check, contentDescription = null, tint = scheme.primary) }
+                    } else null
+                )
+            }
+        }
     }
 }
 

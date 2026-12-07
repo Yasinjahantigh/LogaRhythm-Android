@@ -1,5 +1,8 @@
 package com.yasinjahantigh.logarhythm.feature.tools
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import com.yasinjahantigh.logarhythm.data.ai.AiKeyStore
 import com.yasinjahantigh.logarhythm.data.ai.AiPlaylistClient
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
@@ -305,7 +308,7 @@ class BatchTagFixerManager @Inject constructor(
                         title = queryTitle,
                         artist = queryArtist,
                         durationMs = track.durationMs,
-                        replaceArtist = true
+                        replaceArtist = false
                     )
                 }.getOrNull() ?: continue
 
@@ -320,9 +323,14 @@ class BatchTagFixerManager @Inject constructor(
                         ?.takeIf { it in 1900..2100 }
                         ?: 0
 
+                    val preservedArtist = DownloadMetadataMerge.preferSourceArtist(
+                        tags.artist,
+                        resolved.artist
+                    )?.takeIf { it.isNotBlank() && !MetadataNormalizer.isPlaceholderField(it) } ?: tags.artist
+
                     tags = tags.copy(
                         title = resolved.title?.takeIf { it.isNotBlank() && !MetadataNormalizer.isPlaceholderField(it) } ?: tags.title,
-                        artist = resolved.artist?.takeIf { it.isNotBlank() && !MetadataNormalizer.isPlaceholderField(it) } ?: tags.artist,
+                        artist = preservedArtist,
                         album = if (missingAlbum || tags.album.isBlank()) {
                             resolved.album?.takeIf { it.isNotBlank() && !MetadataNormalizer.isPlaceholderField(it) } ?: tags.album
                         } else tags.album,
@@ -330,7 +338,9 @@ class BatchTagFixerManager @Inject constructor(
                         year = if (missingYear && resolvedYear > 0) resolvedYear else tags.year
                     )
                     if (missingCover && !resolved.artworkUrl.isNullOrBlank()) {
-                        coverUrl = resolved.artworkUrl
+                        if (shouldReplaceCover(track, resolved.artworkUrl!!)) {
+                            coverUrl = resolved.artworkUrl
+                        }
                     }
                     matchedOnline = true
                     onlineHits.incrementAndGet()
@@ -424,7 +434,7 @@ class BatchTagFixerManager @Inject constructor(
                     title = queryTitle.trim(),
                     artist = queryArtist.trim(),
                     durationMs = existing.track.durationMs,
-                    replaceArtist = true
+                    replaceArtist = false
                 )
                 val hasData = !resolved.album.isNullOrBlank() ||
                     !resolved.artworkUrl.isNullOrBlank() ||
@@ -443,18 +453,26 @@ class BatchTagFixerManager @Inject constructor(
                         ?.takeIf { it in 1900..2100 }
                         ?: existing.tags.year
 
+                    val preservedArtist = DownloadMetadataMerge.preferSourceArtist(
+                        queryArtist.trim(),
+                        resolved.artist
+                    )?.takeIf { it.isNotBlank() } ?: queryArtist.trim()
+
                     val updatedTags = existing.tags.copy(
                         title = resolved.title?.takeIf { it.isNotBlank() } ?: queryTitle.trim(),
-                        artist = resolved.artist?.takeIf { it.isNotBlank() } ?: queryArtist.trim(),
+                        artist = preservedArtist,
                         album = resolved.album?.takeIf { it.isNotBlank() } ?: existing.tags.album,
                         genre = resolvedGenre ?: existing.tags.genre,
                         year = resolvedYear
                     )
+                    val candidateCoverUrl = resolved.artworkUrl?.takeIf { url ->
+                        shouldReplaceCover(existing.track, url)
+                    }
                     targetFlow.value = targetFlow.value?.map { item ->
                         if (item.track.id == trackId) {
                             item.copy(
                                 tags = updatedTags,
-                                artworkUrl = resolved.artworkUrl ?: item.artworkUrl,
+                                artworkUrl = candidateCoverUrl ?: item.artworkUrl,
                                 matchedOnline = true
                             )
                         } else item
@@ -508,9 +526,15 @@ class BatchTagFixerManager @Inject constructor(
                                     val missingGenre = MetadataNormalizer.isPlaceholderGenre(track.genre)
                                     val missingCover = track.artworkUri.isNullOrBlank() ||
                                         runCatching { audioFileTagWriter.readEmbeddedTags(track)?.artwork == null }.getOrDefault(false)
+                                    val cleanedSourceArtist = TagSuggestionCleaner.clean("", track.artist, "").artist
+                                        .ifBlank { track.artist }
+                                    val aiArtist = DownloadMetadataMerge.preferSourceArtist(
+                                        cleanedSourceArtist,
+                                        cleaned.artist.ifBlank { null }
+                                    ) ?: cleaned.artist.ifBlank { track.artist }
                                     var tags = TagSuggestionCleaner.Tags(
                                         title = cleaned.title.ifBlank { track.title },
-                                        artist = cleaned.artist.ifBlank { track.artist },
+                                        artist = aiArtist,
                                         album = cleaned.album.ifBlank { track.album },
                                         genre = when {
                                             cleaned.genre.isBlank() -> track.genre
@@ -526,14 +550,19 @@ class BatchTagFixerManager @Inject constructor(
                                         val tSim = DownloadMetadataMerge.similarity(resolved.title.orEmpty(), tags.title)
                                         val aSim = DownloadMetadataMerge.similarity(resolved.artist.orEmpty(), tags.artist)
                                         if (tSim >= 0.65 && aSim >= 0.60) {
-                                            if (MetadataNormalizer.isPlaceholderField(tags.album) && !resolved.album.isNullOrBlank()) {
-                                                tags = tags.copy(album = resolved.album)
+                                            val resolvedAlbum = resolved.album
+                                            if (MetadataNormalizer.isPlaceholderField(tags.album) && !resolvedAlbum.isNullOrBlank()) {
+                                                tags = tags.copy(album = resolvedAlbum)
                                             }
                                             val rYear = resolved.year?.trim()?.take(4)?.toIntOrNull()?.takeIf { it in 1900..2100 } ?: 0
                                             if (tags.year == 0 && rYear > 0) {
                                                 tags = tags.copy(year = rYear)
                                             }
-                                            if (missingCover) coverUrl = resolved.artworkUrl
+                                            if (missingCover && !resolved.artworkUrl.isNullOrBlank()) {
+                                                if (shouldReplaceCover(track, resolved.artworkUrl!!)) {
+                                                    coverUrl = resolved.artworkUrl
+                                                }
+                                            }
                                         }
                                     }
                                     if (tags != baseline || coverUrl != null) {
@@ -627,15 +656,23 @@ class BatchTagFixerManager @Inject constructor(
                     _savingFix.value = trackId
                     val current = trackRepository.getTrackById(trackId).first()
                     if (current != null) {
-                        val edit = buildTrackEdit(current, suggestion)
-                        when (val result = trackRepository.updateTrackDetails(trackId, edit)) {
-                            is TrackEditResult.Success -> {
-                                withContext(Dispatchers.Main) {
-                                    playerController.updateTrackInPlayback(result.track)
+                        val resume = playerController.currentTrack.value?.id == trackId && playerController.isPlaying.value
+                        if (resume) withContext(Dispatchers.Main) { playerController.pause() }
+                        try {
+                            val edit = buildTrackEdit(current, suggestion)
+                            when (val result = trackRepository.updateTrackDetails(trackId, edit)) {
+                                is TrackEditResult.Success -> {
+                                    withContext(Dispatchers.Main) {
+                                        playerController.updateTrackInPlayback(result.track)
+                                    }
+                                    appliedIds.add(trackId)
                                 }
-                                appliedIds.add(trackId)
+                                else -> Unit
                             }
-                            else -> Unit
+                        } finally {
+                            if (resume && playerController.currentTrack.value?.id == trackId) {
+                                withContext(Dispatchers.Main) { playerController.resume() }
+                            }
                         }
                     }
                     _applyingProgress.value = (idx + 1) to pool.size
@@ -676,7 +713,74 @@ class BatchTagFixerManager @Inject constructor(
         )
     }
 
+    /**
+     * Avoids replacing an existing cover when the online candidate is visually the same image
+     * (e.g., only differing in resolution or minor JPEG compression), unless the existing cover
+     * is very low-resolution and the candidate is noticeably sharper.
+     */
+    private suspend fun shouldReplaceCover(track: Track, candidateUrl: String): Boolean {
+        val existingBytes = runCatching {
+            audioFileTagWriter.readEmbeddedTags(track)?.artwork
+        }.getOrNull()
+        if (existingBytes == null || existingBytes.isEmpty()) return true
+
+        val candidateBytes = runCatching { artworkLoader.load(candidateUrl) }.getOrNull() ?: return false
+        val existingInfo = decodeCoverFingerprint(existingBytes) ?: return true
+        val candidateInfo = decodeCoverFingerprint(candidateBytes) ?: return false
+
+        val hammingDistance = java.lang.Long.bitCount(existingInfo.dHash xor candidateInfo.dHash)
+        if (hammingDistance <= COVER_SIMILARITY_THRESHOLD) {
+            val existingMinDim = minOf(existingInfo.width, existingInfo.height)
+            val candidateMinDim = minOf(candidateInfo.width, candidateInfo.height)
+            return existingMinDim in 1..299 && candidateMinDim >= 500
+        }
+        return true
+    }
+
+    private data class CoverFingerprint(
+        val width: Int,
+        val height: Int,
+        val dHash: Long
+    )
+
+    private fun decodeCoverFingerprint(bytes: ByteArray): CoverFingerprint? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = maxOf(1, minOf(bounds.outWidth, bounds.outHeight) / 64)
+        }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+        val scaled = Bitmap.createScaledBitmap(decoded, 9, 8, true)
+        if (scaled !== decoded) decoded.recycle()
+
+        var hash = 0L
+        var bit = 0
+        for (y in 0 until 8) {
+            var prevLum = luminance(scaled.getPixel(0, y))
+            for (x in 1 until 9) {
+                val lum = luminance(scaled.getPixel(x, y))
+                if (lum > prevLum) {
+                    hash = hash or (1L shl bit)
+                }
+                prevLum = lum
+                bit++
+            }
+        }
+        scaled.recycle()
+        return CoverFingerprint(bounds.outWidth, bounds.outHeight, hash)
+    }
+
+    private fun luminance(pixel: Int): Int {
+        val r = Color.red(pixel)
+        val g = Color.green(pixel)
+        val b = Color.blue(pixel)
+        return (r * 299 + g * 587 + b * 114) / 1000
+    }
+
     private companion object {
         const val MAX_SCAN_TRACKS = 400
+        const val COVER_SIMILARITY_THRESHOLD = 12
     }
 }

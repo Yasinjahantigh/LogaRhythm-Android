@@ -2,13 +2,16 @@ package com.yasinjahantigh.logarhythm.feature.smart
 
 import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FiberNew
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TrendingUp
@@ -22,6 +25,9 @@ fun SmartMixType.titleRes(): Int = when (this) {
     SmartMixType.FOR_YOU -> R.string.smart_mix_for_you
     SmartMixType.TIME_OF_DAY_VIBE -> R.string.smart_mix_time_vibe
     SmartMixType.HIDDEN_GEMS -> R.string.smart_mix_hidden_gems
+    SmartMixType.UNPLAYED_FRESH -> R.string.smart_mix_unplayed_fresh
+    SmartMixType.REDISCOVER -> R.string.smart_mix_rediscover
+    SmartMixType.NO_SKIP_FLOW -> R.string.smart_mix_no_skip_flow
     SmartMixType.RECENTLY_ADDED -> R.string.smart_mix_recently_added
     SmartMixType.RECENTLY_PLAYED -> R.string.smart_mix_recently_played
     SmartMixType.MOST_PLAYED -> R.string.smart_mix_most_played
@@ -36,6 +42,9 @@ fun SmartMixType.descriptionRes(): Int = when (this) {
     SmartMixType.FOR_YOU -> R.string.smart_mix_for_you_desc
     SmartMixType.TIME_OF_DAY_VIBE -> R.string.smart_mix_time_vibe_desc
     SmartMixType.HIDDEN_GEMS -> R.string.smart_mix_hidden_gems_desc
+    SmartMixType.UNPLAYED_FRESH -> R.string.smart_mix_unplayed_fresh_desc
+    SmartMixType.REDISCOVER -> R.string.smart_mix_rediscover_desc
+    SmartMixType.NO_SKIP_FLOW -> R.string.smart_mix_no_skip_flow_desc
     SmartMixType.RECENTLY_ADDED -> R.string.smart_mix_recently_added_desc
     SmartMixType.RECENTLY_PLAYED -> R.string.smart_mix_recently_played_desc
     SmartMixType.MOST_PLAYED -> R.string.smart_mix_most_played_desc
@@ -49,6 +58,9 @@ fun SmartMixType.icon(): ImageVector = when (this) {
     SmartMixType.FOR_YOU -> Icons.Filled.AutoAwesome
     SmartMixType.TIME_OF_DAY_VIBE -> Icons.Filled.Schedule
     SmartMixType.HIDDEN_GEMS -> Icons.Filled.Explore
+    SmartMixType.UNPLAYED_FRESH -> Icons.Filled.FiberNew
+    SmartMixType.REDISCOVER -> Icons.Filled.Restore
+    SmartMixType.NO_SKIP_FLOW -> Icons.Filled.AllInclusive
     SmartMixType.RECENTLY_ADDED -> Icons.Filled.NewReleases
     SmartMixType.RECENTLY_PLAYED -> Icons.Filled.History
     SmartMixType.MOST_PLAYED -> Icons.Filled.TrendingUp

@@ -13,7 +13,12 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
+import com.yasinjahantigh.logarhythm.domain.sync.ExistingMusicFolder
+import com.yasinjahantigh.logarhythm.domain.sync.SyncCatalogSource
+import com.yasinjahantigh.logarhythm.domain.sync.SyncPreferences
 import kotlinx.coroutines.flow.Flow
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -72,9 +77,12 @@ data class ThemePreferences(
     val customBackgroundAlpha: Float = 0.35f
 )
 
-enum class UiVisibilityToggle(val keyName: String) {
-    PLAYER_SHOW_FORMAT_BADGE("key_ui_player_format_badge"),
-    PLAYER_SHOW_SEEK_BUTTONS("key_ui_player_seek_buttons"),
+enum class UiVisibilityToggle(
+    val keyName: String,
+    val defaultEnabled: Boolean = true
+) {
+    PLAYER_SHOW_FORMAT_BADGE("key_ui_player_format_badge", defaultEnabled = false),
+    PLAYER_SHOW_SEEK_BUTTONS("key_ui_player_seek_buttons", defaultEnabled = false),
     PLAYER_WAVEFORM_SEEKBAR("key_ui_player_waveform_seekbar"),
     PLAYER_SHOW_OUTPUT_BUTTON("key_ui_player_output_button"),
     PLAYER_SHOW_UP_NEXT_HEADER("key_ui_player_up_next_header"),
@@ -82,18 +90,20 @@ enum class UiVisibilityToggle(val keyName: String) {
     HOME_SHOW_RIGHT_NOW("key_ui_home_right_now"),
     HOME_SHOW_QUICK_PICKS("key_ui_home_quick_picks"),
     HOME_SHOW_QUICK_ACTIONS("key_ui_home_quick_actions"),
+    HOME_SHOW_PLAYLISTS("key_ui_home_playlists"),
+    HOME_SHOW_FAVORITES("key_ui_home_favorites"),
     HOME_SHOW_JUMP_BACK_IN("key_ui_home_jump_back_in"),
     HOME_SHOW_DAILY_MIXES("key_ui_home_daily_mixes"),
     HOME_SHOW_MOODS("key_ui_home_moods"),
     HOME_SHOW_STATS_BANNER("key_ui_home_stats_banner"),
     SHOW_MICRO_TIPS("key_ui_show_micro_tips"),
-    SHOW_ARTIST_PORTRAIT_BADGES("key_ui_show_artist_badges")
+    SHOW_ARTIST_PORTRAIT_BADGES("key_ui_show_artist_badges", defaultEnabled = false)
 }
 
-/** Per-section UI element visibility preferences; every optional feature defaults to enabled. */
+/** Per-section UI element visibility preferences. */
 data class UiVisibilityPreferences(
-    val playerShowFormatBadge: Boolean = true,
-    val playerShowSeekButtons: Boolean = true,
+    val playerShowFormatBadge: Boolean = false,
+    val playerShowSeekButtons: Boolean = false,
     val playerWaveformSeekbar: Boolean = true,
     val playerShowOutputButton: Boolean = true,
     val playerShowUpNextHeader: Boolean = true,
@@ -101,12 +111,14 @@ data class UiVisibilityPreferences(
     val homeShowRightNow: Boolean = true,
     val homeShowQuickPicks: Boolean = true,
     val homeShowQuickActions: Boolean = true,
+    val homeShowPlaylists: Boolean = true,
+    val homeShowFavorites: Boolean = true,
     val homeShowJumpBackIn: Boolean = true,
     val homeShowDailyMixes: Boolean = true,
     val homeShowMoods: Boolean = true,
     val homeShowStatsBanner: Boolean = true,
     val showMicroTips: Boolean = true,
-    val showArtistPortraitBadges: Boolean = true
+    val showArtistPortraitBadges: Boolean = false
 )
 
 @Singleton
@@ -648,6 +660,7 @@ class PreferencesManager @Inject constructor(
     private val keyReplayGain = stringPreferencesKey("key_replay_gain_mode")
     private val keyReplayGainPreamp = floatPreferencesKey("key_replay_gain_preamp_db")
     private val keyResumeOnHeadset = booleanPreferencesKey("key_resume_on_headset")
+    private val keySleepTimerSmartFadeShake = booleanPreferencesKey("key_sleep_timer_smart_fade_shake")
 
     /** 0 = off. The player fades out/in around each song change (single player, no overlap). */
     val fadeBetweenSongsSec: Flow<Int> = dataStore.data.map { it[keyFadeSec] ?: 0 }.distinctUntilChanged()
@@ -657,12 +670,14 @@ class PreferencesManager @Inject constructor(
     /** Manual pre-amplifier added on top of the picked ReplayGain tag, in dB [-6, +6]. */
     val replayGainPreampDb: Flow<Float> = dataStore.data.map { it[keyReplayGainPreamp] ?: 0f }.distinctUntilChanged()
     val resumeOnHeadset: Flow<Boolean> = dataStore.data.map { it[keyResumeOnHeadset] ?: true }.distinctUntilChanged()
+    val sleepTimerSmartFadeShake: Flow<Boolean> = dataStore.data.map { it[keySleepTimerSmartFadeShake] ?: true }.distinctUntilChanged()
 
     suspend fun setFadeBetweenSongsSec(seconds: Int) { dataStore.edit { it[keyFadeSec] = seconds.coerceIn(0, 12) } }
     suspend fun setSkipSilence(enabled: Boolean) { dataStore.edit { it[keySkipSilence] = enabled } }
     suspend fun setReplayGainMode(mode: String) { dataStore.edit { it[keyReplayGain] = mode } }
     suspend fun setReplayGainPreampDb(db: Float) { dataStore.edit { it[keyReplayGainPreamp] = db.coerceIn(-6f, 6f) } }
     suspend fun setResumeOnHeadset(enabled: Boolean) { dataStore.edit { it[keyResumeOnHeadset] = enabled } }
+    suspend fun setSleepTimerSmartFadeShake(enabled: Boolean) { dataStore.edit { it[keySleepTimerSmartFadeShake] = enabled } }
 
     // ---- Pro Audio, Privacy, Whitelist, Radar & Download Quality --------------------------
 
@@ -1276,11 +1291,30 @@ class PreferencesManager @Inject constructor(
         dataStore.edit { it[keyQuickPicksMinimized] = minimized }
     }
 
-    // ---- Interface visibility customization (all ON by default) ------------------------------
+    private val keyHomePlaylistsMinimized = booleanPreferencesKey("key_home_playlists_minimized")
+    private val keyHomeFavoritesMinimized = booleanPreferencesKey("key_home_favorites_minimized")
+
+    val homePlaylistsMinimized: Flow<Boolean> = dataStore.data
+        .map { it[keyHomePlaylistsMinimized] ?: false }
+        .distinctUntilChanged()
+
+    suspend fun setHomePlaylistsMinimized(minimized: Boolean) {
+        dataStore.edit { it[keyHomePlaylistsMinimized] = minimized }
+    }
+
+    val homeFavoritesMinimized: Flow<Boolean> = dataStore.data
+        .map { it[keyHomeFavoritesMinimized] ?: false }
+        .distinctUntilChanged()
+
+    suspend fun setHomeFavoritesMinimized(minimized: Boolean) {
+        dataStore.edit { it[keyHomeFavoritesMinimized] = minimized }
+    }
+
+    // ---- Interface visibility customization --------------------------------------------------
 
     val uiVisibility: Flow<UiVisibilityPreferences> = dataStore.data.map { prefs ->
         fun flag(toggle: UiVisibilityToggle): Boolean =
-            prefs[booleanPreferencesKey(toggle.keyName)] ?: true
+            prefs[booleanPreferencesKey(toggle.keyName)] ?: toggle.defaultEnabled
         UiVisibilityPreferences(
             playerShowFormatBadge = flag(UiVisibilityToggle.PLAYER_SHOW_FORMAT_BADGE),
             playerShowSeekButtons = flag(UiVisibilityToggle.PLAYER_SHOW_SEEK_BUTTONS),
@@ -1291,12 +1325,14 @@ class PreferencesManager @Inject constructor(
             homeShowRightNow = flag(UiVisibilityToggle.HOME_SHOW_RIGHT_NOW),
             homeShowQuickPicks = flag(UiVisibilityToggle.HOME_SHOW_QUICK_PICKS),
             homeShowQuickActions = flag(UiVisibilityToggle.HOME_SHOW_QUICK_ACTIONS),
+            homeShowPlaylists = flag(UiVisibilityToggle.HOME_SHOW_PLAYLISTS),
+            homeShowFavorites = flag(UiVisibilityToggle.HOME_SHOW_FAVORITES),
             homeShowJumpBackIn = flag(UiVisibilityToggle.HOME_SHOW_JUMP_BACK_IN),
             homeShowDailyMixes = flag(UiVisibilityToggle.HOME_SHOW_DAILY_MIXES),
             homeShowMoods = flag(UiVisibilityToggle.HOME_SHOW_MOODS),
             homeShowStatsBanner = flag(UiVisibilityToggle.HOME_SHOW_STATS_BANNER),
             showMicroTips = flag(UiVisibilityToggle.SHOW_MICRO_TIPS),
-            showArtistPortraitBadges = flag(UiVisibilityToggle.SHOW_ARTIST_PORTRAIT_BADGES)
+            showArtistPortraitBadges = prefs[booleanPreferencesKey(UiVisibilityToggle.SHOW_ARTIST_PORTRAIT_BADGES.keyName)] ?: false
         )
     }.distinctUntilChanged()
 
@@ -1311,5 +1347,210 @@ class PreferencesManager @Inject constructor(
             }
         }
     }
+
+    // ---- Floating orb & frameless center lyrics preferences --------------------------------
+
+    private val keyFloatingLyricsVerticalBias = floatPreferencesKey("key_floating_lyrics_vertical_bias")
+    private val keyFloatingLyricsFontScale = floatPreferencesKey("key_floating_lyrics_font_scale")
+    private val keyFloatingLyricsHideWhenPaused = booleanPreferencesKey("key_floating_lyrics_hide_when_paused")
+    private val keyFloatingLyricsVisible = booleanPreferencesKey("key_floating_lyrics_visible")
+
+    val floatingLyricsPreferences: Flow<FloatingLyricsPreferences> = dataStore.data.map { prefs ->
+        FloatingLyricsPreferences(
+            lyricsVisible = prefs[keyFloatingLyricsVisible] ?: true,
+            verticalBias = (prefs[keyFloatingLyricsVerticalBias] ?: 0.46f).coerceIn(0.15f, 0.85f),
+            fontScale = (prefs[keyFloatingLyricsFontScale] ?: 1.0f).coerceIn(0.8f, 1.45f),
+            hideWhenPaused = prefs[keyFloatingLyricsHideWhenPaused] ?: true
+        )
+    }.distinctUntilChanged()
+
+    suspend fun setFloatingLyricsVisible(visible: Boolean) {
+        dataStore.edit { it[keyFloatingLyricsVisible] = visible }
+    }
+
+    suspend fun setFloatingLyricsVerticalBias(bias: Float) {
+        dataStore.edit { it[keyFloatingLyricsVerticalBias] = bias.coerceIn(0.15f, 0.85f) }
+    }
+
+    suspend fun setFloatingLyricsFontScale(scale: Float) {
+        dataStore.edit { it[keyFloatingLyricsFontScale] = scale.coerceIn(0.8f, 1.45f) }
+    }
+
+    suspend fun setFloatingLyricsHideWhenPaused(hide: Boolean) {
+        dataStore.edit { it[keyFloatingLyricsHideWhenPaused] = hide }
+    }
+
+    // ---- Cross-platform Device & Partner Sync preferences ----------------------------------
+
+    private val keySyncRoomId = stringPreferencesKey("key_sync_room_id")
+    private val keySyncDeviceName = stringPreferencesKey("key_sync_device_name")
+    private val keySyncListeningState = booleanPreferencesKey("key_sync_listening_state")
+    private val keySyncLibraryTracks = booleanPreferencesKey("key_sync_library_tracks")
+    private val keySyncPlaylists = booleanPreferencesKey("key_sync_playlists")
+    private val keySyncAutoForeground = booleanPreferencesKey("key_sync_auto_foreground")
+    private val keySyncCatalogSource = stringPreferencesKey("key_sync_catalog_source")
+    private val keySyncCustomServerUrl = stringPreferencesKey("key_sync_custom_server_url")
+    private val keySyncExistingFolders = stringPreferencesKey("key_sync_existing_folders")
+    private val keySyncLastSyncedAt = longPreferencesKey("key_sync_last_synced_at")
+    private val keySyncBackgroundKeepAlive = booleanPreferencesKey("key_sync_background_keep_alive")
+    private val keyLyricsCrowdsourceEnabled = booleanPreferencesKey("key_lyrics_crowdsource_enabled")
+    private val keySyncAccountId = stringPreferencesKey("key_sync_account_id")
+    private val keySyncRecoveryPreview = stringPreferencesKey("key_sync_recovery_preview")
+    private val keySyncAccountEmail = stringPreferencesKey("key_sync_account_email")
+    private val keySyncLastAccountSyncAt = longPreferencesKey("key_sync_last_account_sync_at")
+
+    val syncPreferences: Flow<SyncPreferences> = dataStore.data.map { prefs ->
+        SyncPreferences(
+            roomId = prefs[keySyncRoomId]?.takeIf { it.isNotBlank() },
+            deviceName = prefs[keySyncDeviceName].orEmpty(),
+            syncListeningState = prefs[keySyncListeningState] ?: true,
+            syncLibraryTracks = prefs[keySyncLibraryTracks] ?: true,
+            syncPlaylists = prefs[keySyncPlaylists] ?: true,
+            autoSyncForeground = prefs[keySyncAutoForeground] ?: true,
+            backgroundSyncKeepAlive = prefs[keySyncBackgroundKeepAlive] ?: false,
+            lyricsCrowdsourceEnabled = prefs[keyLyricsCrowdsourceEnabled] ?: true,
+            preferredCatalog = SyncCatalogSource.fromRaw(prefs[keySyncCatalogSource]),
+            customServerBaseUrl = prefs[keySyncCustomServerUrl]?.takeIf { it.startsWith("https://") },
+            existingMusicFolders = parseExistingMusicFolders(prefs[keySyncExistingFolders]),
+            lastSyncedAtMs = prefs[keySyncLastSyncedAt] ?: 0L,
+            accountId = prefs[keySyncAccountId]?.takeIf { it.isNotBlank() },
+            recoveryCodePreview = prefs[keySyncRecoveryPreview]?.takeIf { it.isNotBlank() },
+            accountEmail = prefs[keySyncAccountEmail]?.takeIf { it.isNotBlank() },
+            lastAccountSyncAtMs = prefs[keySyncLastAccountSyncAt] ?: 0L
+        )
+    }.distinctUntilChanged()
+
+    suspend fun setSyncRoomId(roomId: String?) {
+        val clean = roomId?.trim()?.take(64).orEmpty()
+        dataStore.edit { prefs ->
+            if (clean.isEmpty()) prefs.remove(keySyncRoomId)
+            else prefs[keySyncRoomId] = clean
+        }
+    }
+
+    suspend fun setSyncDeviceName(name: String) {
+        val clean = name.trim().replace(Regex("""[\r\n\t]"""), " ").take(48)
+        dataStore.edit { prefs ->
+            if (clean.isEmpty()) prefs.remove(keySyncDeviceName)
+            else prefs[keySyncDeviceName] = clean
+        }
+    }
+
+    suspend fun setSyncListeningState(enabled: Boolean) {
+        dataStore.edit { it[keySyncListeningState] = enabled }
+    }
+
+    suspend fun setSyncLibraryTracks(enabled: Boolean) {
+        dataStore.edit { it[keySyncLibraryTracks] = enabled }
+    }
+
+    suspend fun setSyncPlaylists(enabled: Boolean) {
+        dataStore.edit { it[keySyncPlaylists] = enabled }
+    }
+
+    suspend fun setSyncAutoForeground(enabled: Boolean) {
+        dataStore.edit { it[keySyncAutoForeground] = enabled }
+    }
+
+    suspend fun setSyncCatalogSource(source: SyncCatalogSource) {
+        dataStore.edit { it[keySyncCatalogSource] = source.raw }
+    }
+
+    suspend fun setSyncCustomServerBaseUrl(url: String?) {
+        val clean = url?.trim()?.trimEnd('/')?.take(200).orEmpty()
+        dataStore.edit { prefs ->
+            if (clean.startsWith("https://")) prefs[keySyncCustomServerUrl] = clean
+            else prefs.remove(keySyncCustomServerUrl)
+        }
+    }
+
+    suspend fun addSyncExistingMusicFolder(folder: ExistingMusicFolder) {
+        dataStore.edit { prefs ->
+            val current = parseExistingMusicFolders(prefs[keySyncExistingFolders]).toMutableList()
+            if (current.none { it.uri == folder.uri }) {
+                current.add(folder)
+            }
+            prefs[keySyncExistingFolders] = serializeExistingMusicFolders(current)
+        }
+    }
+
+    suspend fun removeSyncExistingMusicFolder(uri: String) {
+        dataStore.edit { prefs ->
+            val updated = parseExistingMusicFolders(prefs[keySyncExistingFolders])
+                .filterNot { it.uri == uri }
+            if (updated.isEmpty()) prefs.remove(keySyncExistingFolders)
+            else prefs[keySyncExistingFolders] = serializeExistingMusicFolders(updated)
+        }
+    }
+
+    suspend fun setSyncLastSyncedAt(timestampMs: Long) {
+        dataStore.edit { it[keySyncLastSyncedAt] = timestampMs }
+    }
+
+    suspend fun setSyncBackgroundKeepAlive(enabled: Boolean) {
+        dataStore.edit { it[keySyncBackgroundKeepAlive] = enabled }
+    }
+
+    suspend fun setLyricsCrowdsourceEnabled(enabled: Boolean) {
+        dataStore.edit { it[keyLyricsCrowdsourceEnabled] = enabled }
+    }
+
+    suspend fun setSyncAccountInfo(
+        accountId: String?,
+        recoveryCodePreview: String?,
+        email: String?,
+        lastSyncAtMs: Long = 0L
+    ) {
+        dataStore.edit { prefs ->
+            if (accountId.isNullOrBlank()) {
+                prefs.remove(keySyncAccountId)
+                prefs.remove(keySyncRecoveryPreview)
+                prefs.remove(keySyncAccountEmail)
+                prefs.remove(keySyncLastAccountSyncAt)
+            } else {
+                prefs[keySyncAccountId] = accountId.trim()
+                if (!recoveryCodePreview.isNullOrBlank()) prefs[keySyncRecoveryPreview] = recoveryCodePreview.trim()
+                if (!email.isNullOrBlank()) prefs[keySyncAccountEmail] = email.trim()
+                else prefs.remove(keySyncAccountEmail)
+                if (lastSyncAtMs > 0L) prefs[keySyncLastAccountSyncAt] = lastSyncAtMs
+            }
+        }
+    }
+
+    suspend fun setSyncLastAccountSyncAt(timestampMs: Long) {
+        dataStore.edit { it[keySyncLastAccountSyncAt] = timestampMs }
+    }
+
+    private fun parseExistingMusicFolders(raw: String?): List<ExistingMusicFolder> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val uri = obj.optString("uri").trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val name = obj.optString("name").trim().ifBlank { "Music" }
+                ExistingMusicFolder(uri = uri, displayName = name)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeExistingMusicFolders(folders: List<ExistingMusicFolder>): String {
+        val arr = JSONArray()
+        for (folder in folders.take(20)) {
+            arr.put(JSONObject().apply {
+                put("uri", folder.uri)
+                put("name", folder.displayName)
+            })
+        }
+        return arr.toString()
+    }
 }
+
+data class FloatingLyricsPreferences(
+    val lyricsVisible: Boolean = true,
+    val verticalBias: Float = 0.46f,
+    val fontScale: Float = 1.0f,
+    val hideWhenPaused: Boolean = true
+)
+
 

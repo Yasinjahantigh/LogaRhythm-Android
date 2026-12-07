@@ -43,6 +43,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import com.yasinjahantigh.logarhythm.R
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.core.utils.rememberMediaStoreConsent
@@ -126,7 +127,7 @@ fun SearchScreen(
     }
 
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    var searchHistoryExpanded by remember { mutableStateOf(false) }
 
     Scaffold(
         modifier = modifier.fillMaxSize().testTag("search_screen"),
@@ -166,6 +167,7 @@ fun SearchScreen(
                     modifier = Modifier
                         .weight(1f)
                         .focusRequester(focusRequester)
+                        .onFocusChanged { if (it.isFocused) searchHistoryExpanded = true }
                         .testTag("search_text_field"),
                     placeholder = {
                         Text(text = stringResource(R.string.search_placeholder), maxLines = 1)
@@ -203,6 +205,7 @@ fun SearchScreen(
                     keyboardActions = KeyboardActions(
                         onSearch = {
                             viewModel.saveRecentQuery(query)
+                            searchHistoryExpanded = false
                             focusManager.clearFocus()
                         }
                     )
@@ -210,15 +213,29 @@ fun SearchScreen(
             }
 
             if (query.trim().isEmpty()) {
-                RecentSearchesView(
-                    recentSearches = recentSearches,
-                    onSelectRecent = { term ->
-                        viewModel.onSelectRecentSearch(term)
-                        focusManager.clearFocus()
-                    },
-                    onRemoveRecent = viewModel::onRemoveRecentSearch,
-                    onClearAll = viewModel::onClearRecentSearches
-                )
+                if (searchHistoryExpanded && recentSearches.isNotEmpty()) {
+                    RecentSearchesView(
+                        recentSearches = recentSearches,
+                        onSelectRecent = { term ->
+                            viewModel.onSelectRecentSearch(term)
+                            searchHistoryExpanded = false
+                            focusManager.clearFocus()
+                        },
+                        onRemoveRecent = viewModel::onRemoveRecentSearch,
+                        onClearAll = viewModel::onClearRecentSearches
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.search_placeholder),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             } else {
                 SearchResultsView(
                     query = query,

@@ -229,6 +229,7 @@ androidComponents {
 }
 
 dependencies {
+  implementation(project(":shared-core"))
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.compose.material.icons.extended)
@@ -266,6 +267,8 @@ dependencies {
   "ksp"(libs.androidx.hilt.compiler)
   implementation(libs.okhttp)
   implementation(libs.youtubedl.android)
+  implementation(libs.zxing.core)
+  implementation(libs.play.services.code.scanner)
 
   testImplementation(libs.androidx.core)
   testImplementation(libs.junit)

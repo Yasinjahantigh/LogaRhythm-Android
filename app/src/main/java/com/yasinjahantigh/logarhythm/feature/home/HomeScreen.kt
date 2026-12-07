@@ -95,6 +95,8 @@ fun HomeScreen(
     onNavigateToDownload: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     onNavigateToTagEditor: (String) -> Unit = {},
+    onNavigateToSync: () -> Unit = {},
+    onNavigateToPlaylist: (Long) -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val dailyMixes by viewModel.dailyMixes.collectAsStateWithLifecycle()
@@ -104,22 +106,32 @@ fun HomeScreen(
     val mostPlayed by viewModel.mostPlayed.collectAsStateWithLifecycle()
     val totalTimeMs by viewModel.totalListenTimeMs.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val playlistArtworks by viewModel.playlistArtworks.collectAsStateWithLifecycle()
+    val favoriteTracks by viewModel.favoriteTracks.collectAsStateWithLifecycle()
     val rightNow by viewModel.rightNow.collectAsStateWithLifecycle()
     val onRepeat by viewModel.onRepeat.collectAsStateWithLifecycle()
     val becauseYouPlayed by viewModel.becauseYouPlayed.collectAsStateWithLifecycle()
     val followedArtists by viewModel.followedArtists.collectAsStateWithLifecycle()
+    val libraryArtists by viewModel.libraryArtists.collectAsStateWithLifecycle()
     val radarReleases by viewModel.radarReleases.collectAsStateWithLifecycle()
     val radarUnseenCount by viewModel.radarUnseenCount.collectAsStateWithLifecycle()
     val radarRefreshing by viewModel.radarRefreshing.collectAsStateWithLifecycle()
     val releaseRadarEnabled by viewModel.releaseRadarEnabled.collectAsStateWithLifecycle()
     val quickPicks by viewModel.quickPicks.collectAsStateWithLifecycle()
     val quickPicksMinimized by viewModel.quickPicksMinimized.collectAsStateWithLifecycle()
+    val homePlaylistsMinimized by viewModel.homePlaylistsMinimized.collectAsStateWithLifecycle()
+    val homeFavoritesMinimized by viewModel.homeFavoritesMinimized.collectAsStateWithLifecycle()
     val uiVisibility by viewModel.uiVisibility.collectAsStateWithLifecycle()
+    val activePeerListening by viewModel.activePeerListening.collectAsStateWithLifecycle()
+    val activeLiveJam by viewModel.activeLiveJam.collectAsStateWithLifecycle()
+    val liveJamRole by viewModel.liveJamRole.collectAsStateWithLifecycle()
 
     var selectedTrackForMenu by remember { mutableStateOf<Track?>(null) }
     var trackForAddToPlaylist by remember { mutableStateOf<Track?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var selectedMixForDetail by remember { mutableStateOf<DailyMix?>(null) }
+    var selectedMixTitleOverride by remember { mutableStateOf<String?>(null) }
+    var selectedMixDescOverride by remember { mutableStateOf<String?>(null) }
     var showMagicPlaylist by remember { mutableStateOf(false) }
     var aiMixBase by remember { mutableStateOf<DailyMix?>(null) }
     var inspectedRadarRelease by remember { mutableStateOf<com.yasinjahantigh.logarhythm.data.room.ArtistReleaseEntity?>(null) }
@@ -258,8 +270,29 @@ fun HomeScreen(
                             onSearchClick = onNavigateToSearch,
                             onDownloadClick = onNavigateToDownload,
                             onStatsClick = if (totalTimeMs > 0L) onNavigateToStats else null,
+                            onSyncClick = onNavigateToSync,
+                            isJamActive = activeLiveJam != null,
                             modifier = Modifier.staggeredEntrance(0)
                         )
+                    }
+
+                    if (activeLiveJam != null || activePeerListening != null) {
+                        item(key = "partner_listening_banner") {
+                            com.yasinjahantigh.logarhythm.feature.sync.PartnerListeningBanner(
+                                peer = activePeerListening,
+                                activeJam = activeLiveJam,
+                                jamRole = liveJamRole,
+                                onListenAlong = { activePeerListening?.let(viewModel::listenAlongToPeer) },
+                                onHandoff = { activePeerListening?.let(viewModel::handoffFromPeer) },
+                                onRemoteCommand = { cmd -> activePeerListening?.let { viewModel.sendPeerCommand(it, cmd) } },
+                                onOpenRemotePlayer = { activePeerListening?.let(viewModel::openRemotePlayer) },
+                                onJoinJam = viewModel::joinLiveJam,
+                                onOpenSync = onNavigateToSync,
+                                modifier = Modifier
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                                    .staggeredEntrance(1)
+                            )
+                        }
                     }
 
                     if (uiVisibility.homeShowRightNow) {
@@ -274,18 +307,6 @@ fun HomeScreen(
                         }
                     }
 
-                    if (uiVisibility.homeShowQuickPicks && quickPicks.isNotEmpty()) {
-                        item(key = "quick_picks") {
-                            QuickPicksGrid(
-                                items = quickPicks,
-                                onItemClick = viewModel::playQuickPick,
-                                minimized = quickPicksMinimized,
-                                onToggleMinimized = viewModel::toggleQuickPicksMinimized,
-                                modifier = Modifier.staggeredEntrance(2)
-                            )
-                        }
-                    }
-
                     if (uiVisibility.homeShowQuickActions && allTracks.isNotEmpty()) {
                         item(key = "quick_start") {
                             HomeQuickActionsBar(
@@ -296,6 +317,104 @@ fun HomeScreen(
                                     aiMixBase = null
                                     showMagicPlaylist = true
                                 },
+                                modifier = Modifier.staggeredEntrance(2)
+                            )
+                        }
+                    }
+
+                    if (uiVisibility.homeShowQuickPicks && quickPicks.isNotEmpty()) {
+                        item(key = "quick_picks") {
+                            QuickPicksGrid(
+                                items = quickPicks,
+                                onItemClick = { item ->
+                                    when (item.kind) {
+                                        QuickPickKind.FAVORITES -> {
+                                            onNavigateToPlaylist(com.yasinjahantigh.logarhythm.domain.model.Playlist.FAVORITES_ID)
+                                        }
+                                        QuickPickKind.PLAYLIST -> {
+                                            item.playlistId?.let(onNavigateToPlaylist)
+                                        }
+                                        QuickPickKind.DAILY_MIX -> {
+                                            val mix = dailyMixes.find { it.id == item.id }
+                                                ?: DailyMix(id = item.id, tracks = item.tracks, seedDate = 0L)
+                                            selectedMixTitleOverride = null
+                                            selectedMixDescOverride = null
+                                            selectedMixForDetail = mix
+                                        }
+                                        QuickPickKind.ARTIST -> {
+                                            if (item.tracks.isNotEmpty()) {
+                                                selectedMixTitleOverride = item.title
+                                                selectedMixDescOverride = ""
+                                                selectedMixForDetail = DailyMix(
+                                                    id = item.id,
+                                                    tracks = item.tracks,
+                                                    seedDate = 0L
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                minimized = quickPicksMinimized,
+                                onToggleMinimized = viewModel::toggleQuickPicksMinimized,
+                                modifier = Modifier.staggeredEntrance(3)
+                            )
+                        }
+                    }
+
+                    if (uiVisibility.homeShowFavorites) {
+                        item(key = "home_favorites") {
+                            HomeFavoritesSection(
+                                favoriteTracks = favoriteTracks,
+                                minimized = homeFavoritesMinimized,
+                                onToggleMinimized = viewModel::toggleHomeFavoritesMinimized,
+                                onHideSection = {
+                                    val toggle = com.yasinjahantigh.logarhythm.data.datastore.UiVisibilityToggle.HOME_SHOW_FAVORITES
+                                    viewModel.setHomeSectionVisible(toggle, false)
+                                    coroutineScope.launch {
+                                        val res = snackbarHostState.showSnackbar(
+                                            message = context.getString(R.string.home_section_hidden_snackbar),
+                                            actionLabel = context.getString(R.string.action_undo),
+                                            withDismissAction = true
+                                        )
+                                        if (res == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                                            viewModel.setHomeSectionVisible(toggle, true)
+                                        }
+                                    }
+                                },
+                                onPlayTrack = { list, index -> viewModel.playTracks(list, index) },
+                                onShuffleFavorites = { viewModel.playFavorites(shuffle = true) },
+                                onOpenFavoritesPlaylist = {
+                                    onNavigateToPlaylist(com.yasinjahantigh.logarhythm.domain.model.Playlist.FAVORITES_ID)
+                                },
+                                modifier = Modifier.staggeredEntrance(3)
+                            )
+                        }
+                    }
+
+                    if (uiVisibility.homeShowPlaylists) {
+                        item(key = "home_playlists") {
+                            HomePlaylistsSection(
+                                playlists = playlists,
+                                playlistArtworks = playlistArtworks,
+                                minimized = homePlaylistsMinimized,
+                                onToggleMinimized = viewModel::toggleHomePlaylistsMinimized,
+                                onHideSection = {
+                                    val toggle = com.yasinjahantigh.logarhythm.data.datastore.UiVisibilityToggle.HOME_SHOW_PLAYLISTS
+                                    viewModel.setHomeSectionVisible(toggle, false)
+                                    coroutineScope.launch {
+                                        val res = snackbarHostState.showSnackbar(
+                                            message = context.getString(R.string.home_section_hidden_snackbar),
+                                            actionLabel = context.getString(R.string.action_undo),
+                                            withDismissAction = true
+                                        )
+                                        if (res == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                                            viewModel.setHomeSectionVisible(toggle, true)
+                                        }
+                                    }
+                                },
+                                onOpenPlaylist = onNavigateToPlaylist,
+                                onPlayPlaylist = viewModel::playPlaylist,
+                                onCreatePlaylist = { showCreatePlaylistDialog = true },
                                 modifier = Modifier.staggeredEntrance(3)
                             )
                         }
@@ -355,7 +474,11 @@ fun HomeScreen(
                                     items(dailyMixes, key = { it.id }) { mix ->
                                         DailyMixCard(
                                             mix = mix,
-                                            onClick = { selectedMixForDetail = mix },
+                                            onClick = {
+                                                selectedMixTitleOverride = null
+                                                selectedMixDescOverride = null
+                                                selectedMixForDetail = mix
+                                            },
                                             onPlayMix = { viewModel.playTracks(mix.tracks, 0) }
                                         )
                                     }
@@ -379,7 +502,7 @@ fun HomeScreen(
                         }
                     }
 
-                    if (followedArtists.isNotEmpty()) {
+                    if (followedArtists.isNotEmpty() || libraryArtists.isNotEmpty()) {
                         item(key = "release_radar") {
                             ReleaseRadarHomeSection(
                                 followedArtists = followedArtists,
@@ -418,7 +541,9 @@ fun HomeScreen(
                                 onMarkSeen = viewModel::markRadarSeen,
                                 onUnfollowArtist = viewModel::unfollowArtist,
                                 onSetRadarEnabled = viewModel::setReleaseRadarEnabled,
-                                onInspectRelease = { release -> inspectedRadarRelease = release }
+                                onInspectRelease = { release -> inspectedRadarRelease = release },
+                                libraryArtists = libraryArtists,
+                                onToggleFollowArtist = viewModel::toggleFollowArtist
                             )
                         }
                     }
@@ -435,14 +560,27 @@ fun HomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     TrackCuration.Mood.entries.forEach { mood ->
+                                        val moodTitle = stringResource(moodTitleRes(mood))
                                         MoodChip(
                                             mood = mood,
                                             onClick = {
-                                                viewModel.playMoodPlaylist(mood) {
-                                                    coroutineScope.launch {
-                                                        snackbarHostState.showSnackbar(emptyMoodMessage)
+                                                viewModel.loadMoodMix(
+                                                    mood = mood,
+                                                    onResult = { tracks ->
+                                                        selectedMixTitleOverride = moodTitle
+                                                        selectedMixDescOverride = ""
+                                                        selectedMixForDetail = DailyMix(
+                                                            id = "mood_${mood.name}",
+                                                            tracks = tracks,
+                                                            seedDate = 0L
+                                                        )
+                                                    },
+                                                    onEmpty = {
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.showSnackbar(emptyMoodMessage)
+                                                        }
                                                     }
-                                                }
+                                                )
                                             }
                                         )
                                     }
@@ -526,14 +664,20 @@ fun HomeScreen(
     selectedMixForDetail?.let { mix ->
         DailyMixDetailBottomSheet(
             mix = mix,
-            onDismiss = { selectedMixForDetail = null },
+            onDismiss = {
+                selectedMixForDetail = null
+                selectedMixTitleOverride = null
+                selectedMixDescOverride = null
+            },
             onPlayAll = { viewModel.playTracks(mix.tracks, 0) },
             onShufflePlay = { viewModel.playTracks(mix.tracks.shuffled(), 0) },
             onTrackClick = { index -> viewModel.playTracks(mix.tracks, index) },
             onRebuildWithAi = {
                 aiMixBase = mix
                 showMagicPlaylist = true
-            }
+            },
+            titleOverride = selectedMixTitleOverride,
+            descriptionOverride = selectedMixDescOverride
         )
     }
 
@@ -601,6 +745,15 @@ private enum class JumpShelf(@androidx.annotation.StringRes val titleRes: Int) {
     REPEAT(R.string.home_on_repeat)
 }
 
+@androidx.annotation.StringRes
+private fun moodTitleRes(mood: TrackCuration.Mood): Int = when (mood) {
+    TrackCuration.Mood.LATE_NIGHT_CHILL -> R.string.mood_late_night_chill
+    TrackCuration.Mood.DEEP_FOCUS -> R.string.mood_deep_focus
+    TrackCuration.Mood.ENERGY_BOOST -> R.string.mood_energy_boost
+    TrackCuration.Mood.MELANCHOLY_RAIN -> R.string.mood_melancholy_rain
+    TrackCuration.Mood.ACOUSTIC_MORNING -> R.string.mood_acoustic_morning
+}
+
 @Composable
 private fun MoodChip(
     mood: TrackCuration.Mood,
@@ -631,15 +784,7 @@ private fun MoodChip(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = stringResource(
-                    when (mood) {
-                        TrackCuration.Mood.LATE_NIGHT_CHILL -> R.string.mood_late_night_chill
-                        TrackCuration.Mood.DEEP_FOCUS -> R.string.mood_deep_focus
-                        TrackCuration.Mood.ENERGY_BOOST -> R.string.mood_energy_boost
-                        TrackCuration.Mood.MELANCHOLY_RAIN -> R.string.mood_melancholy_rain
-                        TrackCuration.Mood.ACOUSTIC_MORNING -> R.string.mood_acoustic_morning
-                    }
-                ),
+                text = stringResource(moodTitleRes(mood)),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface

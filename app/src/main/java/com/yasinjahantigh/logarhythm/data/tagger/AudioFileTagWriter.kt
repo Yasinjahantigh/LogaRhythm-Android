@@ -140,7 +140,8 @@ class AudioFileTagWriter @Inject constructor(
                     genre = edit.genre ?: tags.genre, lyrics = edit.lyrics ?: tags.lyrics,
                     artwork = edit.artwork ?: tags.artwork, artworkMime = edit.artworkMime ?: tags.artworkMime,
                     year = edit.year ?: tags.year, trackNumber = edit.trackNumber ?: tags.trackNumber,
-                    discNumber = edit.discNumber ?: tags.discNumber, composer = edit.composer ?: tags.composer
+                    discNumber = edit.discNumber ?: tags.discNumber, composer = edit.composer ?: tags.composer,
+                    mood = edit.mood ?: tags.mood, vibe = edit.vibe ?: tags.vibe
                 )
             } else edit
             engine.rewrite(if (fragmented) normalized else original, staged, effectiveEdit)

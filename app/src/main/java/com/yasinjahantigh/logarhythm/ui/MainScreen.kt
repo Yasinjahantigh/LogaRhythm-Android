@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -60,7 +61,8 @@ fun MainScreen(
     playerViewModel: PlayerViewModel = hiltViewModel(),
     /** Artwork-derived tint (decoded once in MainActivity, cached). Tints player chrome only. */
     seedTint: androidx.compose.ui.graphics.Color? = null,
-    shareEventSeq: Int = 0
+    shareEventSeq: Int = 0,
+    syncEventSeq: Int = 0
 ) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -74,22 +76,69 @@ fun MainScreen(
         }
     }
 
+    LaunchedEffect(syncEventSeq) {
+        if (syncEventSeq > 0) {
+            navController.navigate(NavDestination.ROUTE_SYNC) {
+                launchSingleTop = true
+            }
+        }
+    }
+
     val currentTrack by playerViewModel.currentTrack.collectAsStateWithLifecycle()
     val isPlaying by playerViewModel.isPlaying.collectAsStateWithLifecycle()
+    val controlledRemoteId by playerViewModel.controlledRemoteDeviceId.collectAsStateWithLifecycle()
+    val remotePeers by playerViewModel.remotePeers.collectAsStateWithLifecycle()
+    val controlledRemotePeer = remember(remotePeers, controlledRemoteId) {
+        controlledRemoteId?.let { id -> remotePeers.firstOrNull { it.deviceId == id } }
+    }
+    val passiveRemotePeer = if (currentTrack == null && controlledRemotePeer == null) {
+        remotePeers.firstOrNull { it.listeningState?.isPlaying == true }
+    } else null
+    val activeMiniPeer = controlledRemotePeer ?: passiveRemotePeer
+    val miniDisplayTrack = currentTrack ?: activeMiniPeer?.listeningState?.let { ls ->
+        com.yasinjahantigh.logarhythm.domain.model.Track(
+            id = "remote_mini_${activeMiniPeer.deviceId}",
+            title = ls.title,
+            artist = ls.artist,
+            album = ls.album,
+            durationMs = ls.durationMs,
+            artworkUri = ls.artworkUrl.takeIf { it.startsWith("https://") },
+            sourceType = com.yasinjahantigh.logarhythm.domain.model.SourceType.WEB,
+            uri = ""
+        )
+    }
+    val miniDisplayPlaying = if (currentTrack != null && controlledRemotePeer == null) {
+        isPlaying
+    } else {
+        activeMiniPeer?.listeningState?.isPlaying ?: isPlaying
+    }
     // Kept as State objects (never read here) so the 500 ms position ticks only invalidate the
     // mini player's progress ring instead of recomposing the whole app shell.
     val positionState = playerViewModel.position.collectAsStateWithLifecycle()
     val durationState = playerViewModel.duration.collectAsStateWithLifecycle()
-    val miniProgress: () -> Float = remember(positionState, durationState) {
+    val miniProgress: () -> Float = remember(positionState, durationState, activeMiniPeer, currentTrack, controlledRemotePeer) {
         {
-            val d = durationState.value
-            if (d > 0L) (positionState.value.toFloat() / d.toFloat()).coerceIn(0f, 1f) else 0f
+            if (currentTrack != null && controlledRemotePeer == null) {
+                val d = durationState.value
+                if (d > 0L) (positionState.value.toFloat() / d.toFloat()).coerceIn(0f, 1f) else 0f
+            } else {
+                val ls = activeMiniPeer?.listeningState
+                if (ls != null && ls.durationMs > 0L) {
+                    (ls.estimatedPositionMs().toFloat() / ls.durationMs.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+            }
         }
     }
     val isExpanded by playerViewModel.isExpanded.collectAsStateWithLifecycle()
     val isQueueOpen by playerViewModel.isQueueOpen.collectAsStateWithLifecycle()
     val isCompact by playerViewModel.isCompactMiniPlayer.collectAsStateWithLifecycle()
     val isDismissed by playerViewModel.isDismissed.collectAsStateWithLifecycle()
+
+    LaunchedEffect(controlledRemoteId) {
+        if (controlledRemoteId != null) {
+            playerViewModel.expand()
+        }
+    }
 
     LaunchedEffect(currentRoute) {
         com.yasinjahantigh.logarhythm.data.analytics.AppDiagnosticContext.onRouteChanged(currentRoute)
@@ -104,7 +153,7 @@ fun MainScreen(
     val topLevelRoutes = NavDestination.bottomNavDestinations.map { it.route }
     val isTopLevelRoute = currentRoute in topLevelRoutes
 
-    val showMiniPlayer = currentTrack != null && !isExpanded && !isDismissed
+    val showMiniPlayer = miniDisplayTrack != null && !isExpanded && !isDismissed
     val showDock = isTopLevelRoute && !useNavigationRail
 
     // Heights the floating chrome occupies, so every list can scroll clear of it.
@@ -118,8 +167,41 @@ fun MainScreen(
     }
     val totalBottomPadding = if (chromeHeight > 0.dp) chromeHeight + 8.dp else 0.dp
 
-    val onMiniNext = playerViewModel::next
-    val onMiniPrevious = playerViewModel::previous
+    val onMiniTogglePlayPause: () -> Unit = {
+        val remotePeer = activeMiniPeer
+        if (currentTrack != null && controlledRemotePeer == null) {
+            playerViewModel.togglePlayPause()
+        } else if (remotePeer?.listeningState != null) {
+            playerViewModel.sendRemoteCommand(
+                remotePeer.deviceId,
+                if (remotePeer.listeningState!!.isPlaying) "pause" else "play"
+            )
+        }
+    }
+    val onMiniNext: () -> Unit = {
+        val remotePeer = activeMiniPeer
+        if (currentTrack != null && controlledRemotePeer == null) {
+            playerViewModel.next()
+        } else if (remotePeer != null) {
+            playerViewModel.sendRemoteCommand(remotePeer.deviceId, "next")
+        }
+    }
+    val onMiniPrevious: () -> Unit = {
+        val remotePeer = activeMiniPeer
+        if (currentTrack != null && controlledRemotePeer == null) {
+            playerViewModel.previous()
+        } else if (remotePeer != null) {
+            playerViewModel.sendRemoteCommand(remotePeer.deviceId, "previous")
+        }
+    }
+    val onMiniExpand: () -> Unit = {
+        val remotePeer = activeMiniPeer
+        if (currentTrack == null && remotePeer != null) {
+            playerViewModel.selectRemoteDevice(remotePeer.deviceId)
+        } else {
+            playerViewModel.expand()
+        }
+    }
 
     CompositionLocalProvider(LocalPlaybackBottomPadding provides totalBottomPadding) {
         Box(modifier = modifier.fillMaxSize()) {
@@ -131,20 +213,23 @@ fun MainScreen(
                     )
                     Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                         MusicNavGraph(navController = navController, modifier = Modifier.fillMaxSize())
-                        Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
                             AnimatedVisibility(
                                 visible = showMiniPlayer,
                                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
                             ) {
-                                currentTrack?.let { track ->
+                                miniDisplayTrack?.let { track ->
                                     MiniPlayer(
-                                        track = track, isPlaying = isPlaying, progress = miniProgress,
-                                        onTogglePlayPause = playerViewModel::togglePlayPause,
+                                        track = track, isPlaying = miniDisplayPlaying, progress = miniProgress,
+                                        onTogglePlayPause = onMiniTogglePlayPause,
                                         onNext = onMiniNext, onPrevious = onMiniPrevious,
-                                        onExpand = playerViewModel::expand,
+                                        onExpand = onMiniExpand,
                                         isCompact = isCompact, onDismiss = playerViewModel::dismissMiniPlayer,
-                                        modifier = Modifier.navigationBarsPadding(),
+                                        modifier = Modifier.widthIn(max = 560.dp).navigationBarsPadding(),
                                         tint = seedTint
                                     )
                                 }
@@ -161,14 +246,14 @@ fun MainScreen(
                             currentDestination = currentRoute,
                             onNavigateToDestination = { navController.navigateTopLevel(it, currentRoute) },
                             modifier = Modifier.padding(bottom = 10.dp).navigationBarsPadding(),
-                            miniPlayer = if (showMiniPlayer && currentTrack != null) {
+                            miniPlayer = if (showMiniPlayer && miniDisplayTrack != null) {
                                 {
-                                    currentTrack?.let { track ->
+                                    miniDisplayTrack.let { track ->
                                         MiniPlayerContent(
-                                            track = track, isPlaying = isPlaying, progress = miniProgress,
-                                            onTogglePlayPause = playerViewModel::togglePlayPause,
+                                            track = track, isPlaying = miniDisplayPlaying, progress = miniProgress,
+                                            onTogglePlayPause = onMiniTogglePlayPause,
                                             onNext = onMiniNext, onPrevious = onMiniPrevious,
-                                            onExpand = playerViewModel::expand,
+                                            onExpand = onMiniExpand,
                                             isCompact = isCompact, onDismiss = playerViewModel::dismissMiniPlayer,
                                             tint = seedTint
                                         )
@@ -182,12 +267,12 @@ fun MainScreen(
                             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                             exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
                         ) {
-                            currentTrack?.let { track ->
+                            miniDisplayTrack?.let { track ->
                                 MiniPlayer(
-                                    track = track, isPlaying = isPlaying, progress = miniProgress,
-                                    onTogglePlayPause = playerViewModel::togglePlayPause,
+                                    track = track, isPlaying = miniDisplayPlaying, progress = miniProgress,
+                                    onTogglePlayPause = onMiniTogglePlayPause,
                                     onNext = onMiniNext, onPrevious = onMiniPrevious,
-                                    onExpand = playerViewModel::expand,
+                                    onExpand = onMiniExpand,
                                     isCompact = isCompact, onDismiss = playerViewModel::dismissMiniPlayer,
                                     modifier = Modifier.navigationBarsPadding(),
                                     tint = seedTint
@@ -200,7 +285,7 @@ fun MainScreen(
 
             // Full-screen player overlay (covers everything when expanded)
             AnimatedVisibility(
-                visible = isExpanded && currentTrack != null,
+                visible = isExpanded && (currentTrack != null || controlledRemotePeer != null),
                 enter = slideInVertically(
                     initialOffsetY = { it },
                     animationSpec = tween(durationMillis = AppMotion.durationSlow, easing = AppMotion.fastOutSlowEasing)

@@ -58,7 +58,7 @@ class LyricsTranslationParserTest {
         assertEquals("en", LyricsTranslationParser.detectSourceLanguage("Hello darkness my old friend", "fa"))
         assertEquals("fa", LyricsTranslationParser.detectSourceLanguage("سلام ای صبح روشن", "en"))
         assertEquals("ru", LyricsTranslationParser.detectSourceLanguage("Привет мир", "en"))
-        // If detected equals targetLang, falls back away from targetLang
-        assertEquals("fa", LyricsTranslationParser.detectSourceLanguage("Hello", "en"))
+        // If detected equals targetLang, returns "" to skip redundant translation
+        assertEquals("", LyricsTranslationParser.detectSourceLanguage("Hello", "en"))
     }
 }

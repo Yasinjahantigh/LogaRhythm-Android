@@ -202,10 +202,14 @@ class PlaybackEnhancer(
 
     // ---- volume: ReplayGain x fade x sleep-timer fade ------------------------------------------
 
+    private fun activeSleepFadeMs(): Long =
+        if (sleepTimer.smartFadeEnabled.value) 60_000L else SLEEP_FADE_MS
+
     private fun nextDelayMs(): Long {
         val duration = player.duration
+        val sleepWindow = activeSleepFadeMs()
         if (fadeMs <= 0L || duration == C.TIME_UNSET) {
-            return if (sleepTimer.remainingMs.value?.let { it < SLEEP_FADE_MS * 2 } == true) 100L else 1_000L
+            return if (sleepTimer.remainingMs.value?.let { it < sleepWindow + 5_000L } == true) 100L else 1_000L
         }
         val speed = player.playbackParameters.speed.coerceAtLeast(0.25f)
         val untilFade = ((duration - player.currentPosition - fadeMs) / speed).toLong()
@@ -224,8 +228,9 @@ class PlaybackEnhancer(
                 if (remaining in 0 until fadeMs) factor = minOf(factor, remaining / fadeMs.toFloat())
             }
         }
+        val sleepWindow = activeSleepFadeMs()
         sleepTimer.remainingMs.value?.let { left ->
-            if (left < SLEEP_FADE_MS) factor = minOf(factor, left.coerceAtLeast(0L) / SLEEP_FADE_MS.toFloat())
+            if (left < sleepWindow) factor = minOf(factor, left.coerceAtLeast(0L) / sleepWindow.toFloat())
         }
         val perceptual = factor.coerceIn(0f, 1f).let { it * it }
         val target = (replayVolume * perceptual).coerceIn(0f, 1f)

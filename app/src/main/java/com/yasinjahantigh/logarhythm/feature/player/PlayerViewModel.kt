@@ -1,5 +1,7 @@
 package com.yasinjahantigh.logarhythm.feature.player
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
@@ -7,6 +9,10 @@ import com.yasinjahantigh.logarhythm.data.datastore.UiVisibilityPreferences
 import com.yasinjahantigh.logarhythm.data.repository.ArtistPhotoRepository
 import com.yasinjahantigh.logarhythm.data.room.SavedQueueDao
 import com.yasinjahantigh.logarhythm.data.room.SavedQueueEntity
+import com.yasinjahantigh.logarhythm.data.room.SongMomentDao
+import com.yasinjahantigh.logarhythm.data.room.SongMomentEntity
+import com.yasinjahantigh.logarhythm.data.sync.SyncManager
+import com.yasinjahantigh.logarhythm.data.sync.SyncRuntimeState
 import com.yasinjahantigh.logarhythm.domain.curation.TrackCuration
 import com.yasinjahantigh.logarhythm.domain.library.ArtistSplitConfig
 import com.yasinjahantigh.logarhythm.domain.library.ArtistSplitter
@@ -15,11 +21,18 @@ import com.yasinjahantigh.logarhythm.domain.repository.PlaylistRepository
 import com.yasinjahantigh.logarhythm.domain.repository.StatsRepository
 import com.yasinjahantigh.logarhythm.domain.taste.TasteProfile
 import com.yasinjahantigh.logarhythm.domain.repository.TrackRepository
+import com.yasinjahantigh.logarhythm.domain.sync.SyncDeviceSnapshot
+import com.yasinjahantigh.logarhythm.domain.sync.SyncJamTrack
+import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
 import com.yasinjahantigh.logarhythm.playback.AudioOutputDevice
 import com.yasinjahantigh.logarhythm.playback.AudioOutputManager
 import com.yasinjahantigh.logarhythm.playback.AudioOutputState
 import com.yasinjahantigh.logarhythm.playback.PlayerController
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -40,15 +53,131 @@ import javax.inject.Inject
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val playerController: PlayerController,
     private val playlistRepository: PlaylistRepository,
     private val trackRepository: TrackRepository,
     private val statsRepository: StatsRepository,
     private val preferencesManager: PreferencesManager,
     private val savedQueueDao: SavedQueueDao,
+    private val songMomentDao: SongMomentDao,
     private val audioOutputManager: AudioOutputManager,
-    private val artistPhotoRepository: ArtistPhotoRepository
+    private val artistPhotoRepository: ArtistPhotoRepository,
+    private val floatingLyricsManager: com.yasinjahantigh.logarhythm.feature.floating.FloatingLyricsManager,
+    private val syncManager: SyncManager
 ) : ViewModel() {
+
+    val syncState: StateFlow<SyncRuntimeState> = syncManager.state
+    // Eagerly collected: this value gates the Jam button, which reads `.value` directly
+    // instead of subscribing. With WhileSubscribed the flow never starts, so `.value`
+    // would stay at the initial `false` and every paired device would be told to pair first.
+    val isSyncPaired: StateFlow<Boolean> = preferencesManager.syncPreferences
+        .map { it.isPaired }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    val controlledRemoteDeviceId: StateFlow<String?> = syncManager.controlledRemoteDeviceId
+    val remotePeers: StateFlow<List<SyncDeviceSnapshot>> = syncManager.state
+        .map { st ->
+            st.room?.devices.orEmpty()
+                .filter { it.deviceId != syncManager.deviceId && it.listeningState != null }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allLocalTracks: StateFlow<List<Track>> = trackRepository.getAllTracks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun selectRemoteDevice(deviceId: String?) {
+        syncManager.selectRemoteDevice(deviceId)
+        if (deviceId != null) _isExpanded.value = true
+    }
+
+    fun sendRemoteCommand(
+        targetDeviceId: String,
+        command: String,
+        positionMs: Long = 0L,
+        track: SyncJamTrack? = null
+    ) {
+        viewModelScope.launch {
+            syncManager.sendDeviceCommand(targetDeviceId, command, positionMs, track)
+        }
+    }
+
+    fun handoffFromPeer(peer: SyncDeviceSnapshot) {
+        val ls = peer.listeningState ?: return
+        viewModelScope.launch {
+            val matchId = SyncTrackMatcher.buildIndex(allLocalTracks.value)
+                .match(ls.artist, ls.title, ls.durationMs).localTrackId
+            syncManager.handoffFromPeer(peer.deviceId, ls, matchId)
+            syncManager.selectRemoteDevice(null)
+        }
+    }
+
+    suspend fun resolveRemoteArtworkUrl(artist: String, title: String): String? =
+        syncManager.resolveRemoteArtworkUrl(artist, title)
+
+    fun toggleLiveJamFromPlayer(onFeedback: (Int) -> Unit) {
+        val st = syncManager.state.value
+        if (st.isJamBusy) return
+        val paired = isSyncPaired.value || st.activeJam != null ||
+            st.jamRole != com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole.NONE
+        if (!paired) {
+            onFeedback(com.yasinjahantigh.logarhythm.R.string.sync_jam_pair_first)
+            return
+        }
+        viewModelScope.launch {
+            when {
+                st.jamRole == com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole.HOST -> {
+                    syncManager.stopLiveJam()
+                    onFeedback(com.yasinjahantigh.logarhythm.R.string.sync_toast_jam_stopped)
+                }
+                st.jamRole == com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole.LISTENER -> {
+                    syncManager.leaveLiveJam()
+                    onFeedback(com.yasinjahantigh.logarhythm.R.string.sync_toast_jam_stopped)
+                }
+                st.activeJam != null -> {
+                    if (syncManager.joinLiveJam()) {
+                        onFeedback(com.yasinjahantigh.logarhythm.R.string.sync_toast_jam_joined)
+                    } else {
+                        onFeedback(com.yasinjahantigh.logarhythm.R.string.sync_error_network)
+                    }
+                }
+                else -> {
+                    if (playerController.currentTrack.value == null) {
+                        onFeedback(com.yasinjahantigh.logarhythm.R.string.sync_jam_no_track)
+                        return@launch
+                    }
+                    if (syncManager.startLiveJam()) {
+                        onFeedback(com.yasinjahantigh.logarhythm.R.string.sync_toast_jam_started)
+                    } else {
+                        onFeedback(com.yasinjahantigh.logarhythm.R.string.sync_error_network)
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadCurrentJamTrack() {
+        viewModelScope.launch {
+            syncManager.downloadJamTrack(autoPlayWhenReady = true)
+        }
+    }
+
+    fun downloadUpcomingJamTrack(track: com.yasinjahantigh.logarhythm.domain.sync.SyncJamTrack) {
+        viewModelScope.launch {
+            syncManager.downloadUpcomingJamTrack(track)
+        }
+    }
+
+    fun skipJamToSharedTrack() {
+        viewModelScope.launch {
+            syncManager.skipJamToSharedTrack()
+        }
+    }
+
+    val isFloatingModeActive: StateFlow<Boolean> = floatingLyricsManager.isActive
+
+    fun toggleFloatingMode(): Boolean = floatingLyricsManager.toggle()
+    fun startFloatingMode(): Boolean = floatingLyricsManager.start()
+    fun stopFloatingMode() = floatingLyricsManager.stop()
 
     val audioOutputState: StateFlow<AudioOutputState> = audioOutputManager.state
 
@@ -102,6 +231,11 @@ class PlayerViewModel @Inject constructor(
     val sleepTimerRemainingMs: StateFlow<Long?> = playerController.sleepTimerRemainingMs
     val sleepTimerRemainingTracks: StateFlow<Int?> = playerController.sleepTimerRemainingTracks
     val isSleepTimerEndOfTrack: StateFlow<Boolean> = playerController.isSleepTimerEndOfTrack
+    val sleepTimerSmartFadeEnabled: StateFlow<Boolean> = playerController.sleepTimerSmartFadeEnabled
+
+    val currentTrackMoments: StateFlow<List<SongMomentEntity>> = currentTrack.flatMapLatest { track ->
+        if (track == null) flowOf(emptyList()) else songMomentDao.observeForTrack(track.id)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val isFavorite: StateFlow<Boolean> = currentTrack.flatMapLatest { track ->
         if (track == null) flowOf(false) else playlistRepository.isTrackFavorite(track.id)
@@ -223,6 +357,7 @@ class PlayerViewModel @Inject constructor(
 
     fun dismissMiniPlayer() {
         _isDismissed.value = true
+        syncManager.selectRemoteDevice(null)
     }
 
     fun expand() { _isExpanded.value = true }
@@ -325,6 +460,44 @@ class PlayerViewModel @Inject constructor(
     fun setSleepTimerTracks(tracks: Int) = playerController.setSleepTimerTracks(tracks)
     fun setSleepTimerEndOfTrack() = playerController.setSleepTimerEndOfTrack()
     fun cancelSleepTimer() = playerController.cancelSleepTimer()
+    fun setSleepTimerSmartFadeEnabled(enabled: Boolean) = playerController.setSleepTimerSmartFadeEnabled(enabled)
+
+    fun addSongMoment(trackId: String, timestampMs: Long, note: String, photoUri: Uri?) {
+        val cleanNote = note.trim()
+        if (cleanNote.isBlank() && photoUri == null) return
+        viewModelScope.launch {
+            val savedPhotoPath = if (photoUri != null) {
+                withContext(Dispatchers.IO) { copyMomentPhotoToAppStorage(photoUri) }
+            } else null
+            songMomentDao.insert(
+                SongMomentEntity(
+                    trackId = trackId,
+                    timestampMs = timestampMs.coerceAtLeast(0L),
+                    note = cleanNote,
+                    photoPath = savedPhotoPath,
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun deleteSongMoment(moment: SongMomentEntity) {
+        viewModelScope.launch {
+            songMomentDao.deleteById(moment.id)
+            moment.photoPath?.let { path ->
+                withContext(Dispatchers.IO) { runCatching { File(path).delete() } }
+            }
+        }
+    }
+
+    private fun copyMomentPhotoToAppStorage(sourceUri: Uri): String? = runCatching {
+        val dir = File(appContext.filesDir, "song_moments").apply { mkdirs() }
+        val dest = File(dir, "moment_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg")
+        appContext.contentResolver.openInputStream(sourceUri)?.use { input ->
+            FileOutputStream(dest).use { output -> input.copyTo(output) }
+        } ?: return null
+        dest.absolutePath
+    }.getOrNull()
 
     /** Starts a relevance-first radio queue without losing the current song's playback position. */
     fun startTrackRadio(onResult: (recommendedCount: Int) -> Unit = {}) {

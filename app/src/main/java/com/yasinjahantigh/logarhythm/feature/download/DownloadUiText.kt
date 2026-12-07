@@ -54,4 +54,5 @@ fun downloadSourceLabelRes(source: DownloadSource): Int = when (source) {
     DownloadSource.YOUTUBE -> R.string.download_source_youtube
     DownloadSource.SOUNDCLOUD -> R.string.download_source_soundcloud
     DownloadSource.BANDCAMP -> R.string.download_source_bandcamp
+    DownloadSource.WEB_DIRECT -> R.string.download_source_web
 }

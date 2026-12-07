@@ -74,14 +74,7 @@ class PlaylistRepositoryImpl @Inject constructor(
 
     override suspend fun addTrackToPlaylist(playlistId: Long, trackId: String) = withContext(Dispatchers.IO) {
         ensureFavoritesPlaylist()
-        val nextIndex = (playlistDao.getMaxOrderIndex(playlistId) ?: -1) + 1
-        playlistDao.insertPlaylistTrack(
-            PlaylistTrackEntity(
-                playlistId = playlistId,
-                trackId = trackId,
-                orderIndex = nextIndex
-            )
-        )
+        playlistDao.prependPlaylistTracks(playlistId, listOf(trackId))
     }
 
     override suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: String) = withContext(Dispatchers.IO) {
@@ -91,19 +84,8 @@ class PlaylistRepositoryImpl @Inject constructor(
     override suspend fun addTracksToPlaylist(playlistId: Long, trackIds: List<String>) =
         withContext(Dispatchers.IO) {
             if (trackIds.isEmpty()) return@withContext
-            val existing = playlistDao.getPlaylistTrackIds(playlistId).toHashSet()
-            var nextIndex = (playlistDao.getMaxOrderIndex(playlistId) ?: -1) + 1
-            trackIds.distinct().forEach { trackId ->
-                if (existing.add(trackId)) {
-                    playlistDao.insertPlaylistTrack(
-                        PlaylistTrackEntity(
-                            playlistId = playlistId,
-                            trackId = trackId,
-                            orderIndex = nextIndex++
-                        )
-                    )
-                }
-            }
+            ensureFavoritesPlaylist()
+            playlistDao.prependPlaylistTracks(playlistId, trackIds)
         }
 
     override suspend fun reorderPlaylistTracks(
@@ -124,32 +106,21 @@ class PlaylistRepositoryImpl @Inject constructor(
         if (isFav) {
             playlistDao.deletePlaylistTrack(Playlist.FAVORITES_ID, trackId)
         } else {
-            val nextIndex = (playlistDao.getMaxOrderIndex(Playlist.FAVORITES_ID) ?: -1) + 1
-            playlistDao.insertPlaylistTrack(
-                PlaylistTrackEntity(
-                    playlistId = Playlist.FAVORITES_ID,
-                    trackId = trackId,
-                    orderIndex = nextIndex
-                )
-            )
+            playlistDao.prependPlaylistTracks(Playlist.FAVORITES_ID, listOf(trackId))
         }
     }
 
     override suspend fun addFavorites(trackIds: List<String>) = withContext(Dispatchers.IO) {
         if (trackIds.isEmpty()) return@withContext
         ensureFavoritesPlaylist()
-        val existing = playlistDao.getPlaylistTrackIds(Playlist.FAVORITES_ID).toHashSet()
-        var nextIndex = (playlistDao.getMaxOrderIndex(Playlist.FAVORITES_ID) ?: -1) + 1
-        trackIds.distinct().forEach { trackId ->
-            if (existing.add(trackId)) {
-                playlistDao.insertPlaylistTrack(
-                    PlaylistTrackEntity(
-                        playlistId = Playlist.FAVORITES_ID,
-                        trackId = trackId,
-                        orderIndex = nextIndex++
-                    )
-                )
-            }
-        }
+        playlistDao.prependPlaylistTracks(Playlist.FAVORITES_ID, trackIds)
     }
+
+    override fun getAllPlaylistArtworkUris(): Flow<Map<Long, List<String>>> =
+        playlistDao.getAllPlaylistArtworkRows().map { rows ->
+            rows.groupBy { it.playlistId }
+                .mapValues { (_, items) ->
+                    items.map { it.artworkUri }.distinct().take(4)
+                }
+        }
 }

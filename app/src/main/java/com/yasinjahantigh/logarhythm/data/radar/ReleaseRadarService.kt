@@ -357,36 +357,16 @@ class ReleaseRadarService @Inject constructor(
         private val ARTIST_DELIMITERS = Regex("""\s*(?:,|&|feat\.?|ft\.?|x|×|و)\s*""", RegexOption.IGNORE_CASE)
 
         fun titleKey(artist: String, title: String): String =
-            "tk:${normalizeArtistKey(artist)}::${normalizeTrackTitle(title)}"
+            com.yasinjahantigh.logarhythm.domain.sync.TrackKeyNormalizer.titleKey(artist, title)
 
-        fun normalizeTrackTitle(title: String): String {
-            val cleaned = title.replace(BRACKET_SUFFIX, "")
-            return normalizeArtistKey(cleaned).ifBlank { normalizeArtistKey(title) }
-        }
+        fun normalizeTrackTitle(title: String): String =
+            com.yasinjahantigh.logarhythm.domain.sync.TrackKeyNormalizer.normalizeTrackTitle(title)
 
-        fun ownedTrackKeys(tracks: Collection<Track>): Set<String> = buildSet(tracks.size * 2) {
-            for (track in tracks) {
-                val tTitle = track.title
-                if (tTitle.isBlank()) continue
-                if (track.artist.isNotBlank()) {
-                    add(titleKey(track.artist, tTitle))
-                    track.artist.split(ARTIST_DELIMITERS).forEach { part ->
-                        if (part.isNotBlank()) add(titleKey(part, tTitle))
-                    }
-                }
-                if (track.albumArtist.isNotBlank() && !track.albumArtist.equals(track.artist, ignoreCase = true)) {
-                    add(titleKey(track.albumArtist, tTitle))
-                }
-            }
-        }
+        fun ownedTrackKeys(tracks: Collection<Track>): Set<String> =
+            com.yasinjahantigh.logarhythm.domain.sync.TrackKeyNormalizer.ownedTrackKeys(tracks)
 
-        fun isTrackOwned(artist: String, title: String, ownedKeys: Set<String>): Boolean {
-            if (ownedKeys.isEmpty() || title.isBlank()) return false
-            if (titleKey(artist, title) in ownedKeys) return true
-            return artist.split(ARTIST_DELIMITERS).any { part ->
-                part.isNotBlank() && titleKey(part, title) in ownedKeys
-            }
-        }
+        fun isTrackOwned(artist: String, title: String, ownedKeys: Set<String>): Boolean =
+            com.yasinjahantigh.logarhythm.domain.sync.TrackKeyNormalizer.isTrackOwned(artist, title, ownedKeys)
 
         internal fun parseReleaseTimestampMs(raw: String): Long {
             val trimmed = raw.trim()
@@ -410,25 +390,11 @@ class ReleaseRadarService @Inject constructor(
             return 0L
         }
 
-        fun normalizeArtistKey(name: String): String {
-            val normalized = Normalizer.normalize(name, Normalizer.Form.NFKD)
-                .replace(COMBINING_MARKS, "")
-                .replace('ي', 'ی')
-                .replace('ى', 'ی')
-                .replace('ك', 'ک')
-                .lowercase()
-                .replace(WHITESPACE, " ")
-                .trim()
-            return normalized
-        }
+        fun normalizeArtistKey(name: String): String =
+            com.yasinjahantigh.logarhythm.domain.sync.TrackKeyNormalizer.normalizeArtistKey(name)
 
-        fun isArtistMatch(candidateArtist: String, targetArtist: String): Boolean {
-            val a = normalizeArtistKey(candidateArtist)
-            val b = normalizeArtistKey(targetArtist)
-            if (a.isBlank() || b.isBlank()) return false
-            if (a == b || a.contains(b) || b.contains(a)) return true
-            return DownloadMetadataMerge.similarity(a, b) >= 0.78
-        }
+        fun isArtistMatch(candidateArtist: String, targetArtist: String): Boolean =
+            com.yasinjahantigh.logarhythm.domain.sync.TrackKeyNormalizer.isArtistMatch(candidateArtist, targetArtist)
 
         internal fun diffNewCandidates(
             knownIds: Set<String>,

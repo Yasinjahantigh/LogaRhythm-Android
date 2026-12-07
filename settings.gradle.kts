@@ -43,4 +43,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "LogaRhythm"
 
-include(":app")
+include(":shared-core", ":app", ":desktop")

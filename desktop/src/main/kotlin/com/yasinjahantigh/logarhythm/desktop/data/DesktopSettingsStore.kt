@@ -1,0 +1,241 @@
+package com.yasinjahantigh.logarhythm.desktop.data
+
+import com.yasinjahantigh.logarhythm.domain.sync.SyncCatalogSource
+import com.yasinjahantigh.logarhythm.domain.sync.SyncPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.InetAddress
+import java.util.UUID
+
+data class DesktopSettings(
+    val language: String = "en",
+    val themeMode: String = "dark",
+    val themeStyle: String = "ink_ember",
+    val themePresetId: String = "midnight_emerald",
+    val cornerRoundness: String = "standard",
+    val appFont: String = "vazirmatn",
+    val customAccentHex: Long = 0xFFF4B266L,
+    val musicFolders: List<String> = emptyList(),
+    val excludedFolders: List<String> = emptyList(),
+    val folderWhitelistMode: Boolean = false,
+    val whitelistedFolders: List<String> = emptyList(),
+    val hiddenTrackIds: List<String> = emptyList(),
+    val minTrackDurationSec: Int = 0,
+    val showPlayerSeekButtons: Boolean = true,
+    val minimizeToTray: Boolean = true,
+    val crossfadeSec: Int = 0,
+    val downloadDirectory: String = "",
+    val volume: Float = 0.85f,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: String = "OFF",
+    val customLyricsUrl: String = "",
+    val syncDeviceId: String = "",
+    val syncDeviceName: String = "",
+    val syncRoomId: String? = null,
+    val syncRoomSecret: String? = null,
+    val syncCustomServerBaseUrl: String? = null,
+    val syncListeningState: Boolean = true,
+    val syncLibraryTracks: Boolean = true,
+    val syncPlaylists: Boolean = true,
+    val autoSyncForeground: Boolean = true,
+    val syncPreferredCatalog: SyncCatalogSource = SyncCatalogSource.AUTO_ITUNES_FIRST,
+    val syncLastSyncedAtMs: Long = 0L,
+    val floatingWindowX: Float = -1f,
+    val floatingWindowY: Float = -1f,
+    val syncAccountId: String? = null,
+    val syncAccountAuthToken: String? = null,
+    val syncAccountRecoveryCode: String? = null,
+    val syncAccountEmail: String? = null,
+    val syncLastAccountSyncAtMs: Long = 0L,
+    val lyricsCrowdsourceEnabled: Boolean = true
+) {
+    fun toSyncPreferences(): SyncPreferences = SyncPreferences(
+        roomId = syncRoomId,
+        deviceName = syncDeviceName,
+        syncListeningState = syncListeningState,
+        syncLibraryTracks = syncLibraryTracks,
+        syncPlaylists = syncPlaylists,
+        autoSyncForeground = autoSyncForeground,
+        lyricsCrowdsourceEnabled = lyricsCrowdsourceEnabled,
+        preferredCatalog = syncPreferredCatalog,
+        customServerBaseUrl = syncCustomServerBaseUrl,
+        lastSyncedAtMs = syncLastSyncedAtMs,
+        accountId = syncAccountId,
+        recoveryCodePreview = syncAccountRecoveryCode?.take(7)?.let { "$it••••" },
+        accountEmail = syncAccountEmail,
+        lastAccountSyncAtMs = syncLastAccountSyncAtMs
+    )
+}
+
+class DesktopSettingsStore(private val paths: DesktopPaths) {
+
+    private val lock = Any()
+    private val _settings = MutableStateFlow(loadOrInit())
+    val settings: StateFlow<DesktopSettings> = _settings.asStateFlow()
+
+    val current: DesktopSettings get() = _settings.value
+
+    fun update(transform: (DesktopSettings) -> DesktopSettings) {
+        synchronized(lock) {
+            val next = transform(_settings.value)
+            _settings.value = next
+            persist(next)
+        }
+    }
+
+    private fun loadOrInit(): DesktopSettings {
+        val file = paths.settingsFile
+        val defaultFolders = buildList {
+            if (paths.defaultMusicDir.exists()) add(paths.defaultMusicDir.absolutePath)
+            if (paths.defaultDownloadsDir.exists()) add(paths.defaultDownloadsDir.absolutePath)
+        }.distinct()
+        val defaultDeviceName = runCatching {
+            InetAddress.getLocalHost().hostName?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: "Windows PC"
+
+        if (!file.isFile) {
+            val initial = DesktopSettings(
+                musicFolders = defaultFolders,
+                downloadDirectory = paths.defaultDownloadsDir.absolutePath,
+                syncDeviceId = UUID.randomUUID().toString(),
+                syncDeviceName = defaultDeviceName
+            )
+            persist(initial)
+            return initial
+        }
+
+        return runCatching {
+            val json = JSONObject(file.readText(Charsets.UTF_8))
+            val foldersArr = json.optJSONArray("musicFolders")
+            val folders = if (foldersArr != null) {
+                (0 until foldersArr.length())
+                    .mapNotNull { idx -> foldersArr.optString(idx)?.trim()?.takeIf { it.isNotBlank() } }
+                    .distinct()
+            } else {
+                defaultFolders
+            }
+            fun readStringList(key: String): List<String> {
+                val arr = json.optJSONArray(key) ?: return emptyList()
+                return (0 until arr.length())
+                    .mapNotNull { idx -> arr.optString(idx)?.trim()?.takeIf { it.isNotBlank() } }
+                    .distinct()
+            }
+            val excludedFolders = readStringList("excludedFolders")
+            val whitelistedFolders = readStringList("whitelistedFolders")
+            val hiddenTrackIds = readStringList("hiddenTrackIds")
+            val deviceId = json.optString("syncDeviceId").trim().ifBlank { UUID.randomUUID().toString() }
+            val deviceName = json.optString("syncDeviceName").trim().ifBlank { defaultDeviceName }
+            val dlDir = json.optString("downloadDirectory").trim()
+                .ifBlank { paths.defaultDownloadsDir.absolutePath }
+
+            DesktopSettings(
+                language = json.optString("language", "en").ifBlank { "en" },
+                themeMode = json.optString("themeMode", "dark").ifBlank { "dark" },
+                themeStyle = json.optString("themeStyle", "ink_ember").ifBlank { "ink_ember" },
+                themePresetId = json.optString("themePresetId", "midnight_emerald").ifBlank { "midnight_emerald" },
+                cornerRoundness = json.optString("cornerRoundness", "standard").ifBlank { "standard" },
+                appFont = json.optString("appFont", "vazirmatn").ifBlank { "vazirmatn" },
+                customAccentHex = json.optLong("customAccentHex", 0xFFF4B266L),
+                musicFolders = folders,
+                excludedFolders = excludedFolders,
+                folderWhitelistMode = json.optBoolean("folderWhitelistMode", false),
+                whitelistedFolders = whitelistedFolders,
+                hiddenTrackIds = hiddenTrackIds,
+                minTrackDurationSec = json.optInt("minTrackDurationSec", 0).coerceAtLeast(0),
+                showPlayerSeekButtons = json.optBoolean("showPlayerSeekButtons", true),
+                minimizeToTray = json.optBoolean("minimizeToTray", true),
+                crossfadeSec = json.optInt("crossfadeSec", 0).coerceIn(0, 8),
+                downloadDirectory = dlDir,
+                volume = json.optDouble("volume", 0.85).toFloat().coerceIn(0f, 1f),
+                shuffleEnabled = json.optBoolean("shuffleEnabled", false),
+                repeatMode = json.optString("repeatMode", "OFF").ifBlank { "OFF" },
+                customLyricsUrl = json.optString("customLyricsUrl", "").trim(),
+                syncDeviceId = deviceId,
+                syncDeviceName = deviceName,
+                syncRoomId = json.optString("syncRoomId").trim().takeIf { it.isNotBlank() },
+                syncRoomSecret = json.optString("syncRoomSecret").trim().takeIf { it.isNotBlank() },
+                syncCustomServerBaseUrl = json.optString("syncCustomServerBaseUrl").trim().takeIf { it.startsWith("https://") },
+                syncListeningState = json.optBoolean("syncListeningState", true),
+                syncLibraryTracks = json.optBoolean("syncLibraryTracks", true),
+                syncPlaylists = json.optBoolean("syncPlaylists", true),
+                autoSyncForeground = json.optBoolean("autoSyncForeground", true),
+                syncPreferredCatalog = SyncCatalogSource.fromRaw(json.optString("syncPreferredCatalog")),
+                syncLastSyncedAtMs = json.optLong("syncLastSyncedAtMs", 0L),
+                floatingWindowX = json.optDouble("floatingWindowX", -1.0).toFloat(),
+                floatingWindowY = json.optDouble("floatingWindowY", -1.0).toFloat(),
+                syncAccountId = json.optString("syncAccountId").trim().takeIf { it.isNotBlank() },
+                syncAccountAuthToken = json.optString("syncAccountAuthToken").trim().takeIf { it.isNotBlank() },
+                syncAccountRecoveryCode = json.optString("syncAccountRecoveryCode").trim().takeIf { it.isNotBlank() },
+                syncAccountEmail = json.optString("syncAccountEmail").trim().takeIf { it.isNotBlank() },
+                syncLastAccountSyncAtMs = json.optLong("syncLastAccountSyncAtMs", 0L),
+                lyricsCrowdsourceEnabled = json.optBoolean("lyricsCrowdsourceEnabled", true)
+            )
+        }.getOrElse {
+            DesktopSettings(
+                musicFolders = defaultFolders,
+                downloadDirectory = paths.defaultDownloadsDir.absolutePath,
+                syncDeviceId = UUID.randomUUID().toString(),
+                syncDeviceName = defaultDeviceName
+            )
+        }
+    }
+
+    private fun persist(state: DesktopSettings) {
+        runCatching {
+            paths.dataDir.mkdirs()
+            val obj = JSONObject().apply {
+                put("language", state.language)
+                put("themeMode", state.themeMode)
+                put("themeStyle", state.themeStyle)
+                put("themePresetId", state.themePresetId)
+                put("cornerRoundness", state.cornerRoundness)
+                put("appFont", state.appFont)
+                put("customAccentHex", state.customAccentHex)
+                put("musicFolders", JSONArray(state.musicFolders))
+                put("excludedFolders", JSONArray(state.excludedFolders))
+                put("folderWhitelistMode", state.folderWhitelistMode)
+                put("whitelistedFolders", JSONArray(state.whitelistedFolders))
+                put("hiddenTrackIds", JSONArray(state.hiddenTrackIds))
+                put("minTrackDurationSec", state.minTrackDurationSec)
+                put("showPlayerSeekButtons", state.showPlayerSeekButtons)
+                put("minimizeToTray", state.minimizeToTray)
+                put("crossfadeSec", state.crossfadeSec)
+                put("downloadDirectory", state.downloadDirectory)
+                put("volume", state.volume.toDouble())
+                put("shuffleEnabled", state.shuffleEnabled)
+                put("repeatMode", state.repeatMode)
+                put("customLyricsUrl", state.customLyricsUrl)
+                put("syncDeviceId", state.syncDeviceId)
+                put("syncDeviceName", state.syncDeviceName)
+                put("syncRoomId", state.syncRoomId.orEmpty())
+                put("syncRoomSecret", state.syncRoomSecret.orEmpty())
+                put("syncCustomServerBaseUrl", state.syncCustomServerBaseUrl.orEmpty())
+                put("syncListeningState", state.syncListeningState)
+                put("syncLibraryTracks", state.syncLibraryTracks)
+                put("syncPlaylists", state.syncPlaylists)
+                put("autoSyncForeground", state.autoSyncForeground)
+                put("syncPreferredCatalog", state.syncPreferredCatalog.raw)
+                put("syncLastSyncedAtMs", state.syncLastSyncedAtMs)
+                put("floatingWindowX", state.floatingWindowX.toDouble())
+                put("floatingWindowY", state.floatingWindowY.toDouble())
+                put("syncAccountId", state.syncAccountId.orEmpty())
+                put("syncAccountAuthToken", state.syncAccountAuthToken.orEmpty())
+                put("syncAccountRecoveryCode", state.syncAccountRecoveryCode.orEmpty())
+                put("syncAccountEmail", state.syncAccountEmail.orEmpty())
+                put("syncLastAccountSyncAtMs", state.syncLastAccountSyncAtMs)
+                put("lyricsCrowdsourceEnabled", state.lyricsCrowdsourceEnabled)
+            }
+            val tmp = File(paths.dataDir, "settings.json.tmp")
+            tmp.writeText(obj.toString(2), Charsets.UTF_8)
+            if (!tmp.renameTo(paths.settingsFile)) {
+                tmp.copyTo(paths.settingsFile, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+}

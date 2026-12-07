@@ -3,10 +3,12 @@ package com.yasinjahantigh.logarhythm.ui.navigation
 import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Search
@@ -53,10 +55,18 @@ sealed class NavDestination(
         unselectedIcon = Icons.Outlined.Settings
     )
 
+    data object Devices : NavDestination(
+        route = ROUTE_SYNC,
+        labelRes = R.string.sync_tab_devices,
+        contentDescriptionRes = R.string.sync_tab_devices,
+        selectedIcon = Icons.Filled.Devices,
+        unselectedIcon = Icons.Outlined.Devices
+    )
+
     companion object {
         /** Search is deliberately not a tab: it opens from the search pills on Home and Library. */
         val bottomNavDestinations: List<NavDestination>
-            get() = listOf(Home, Library, Settings)
+            get() = listOf(Home, Library, Devices, Settings)
 
         const val ROUTE_ALBUM_DETAIL = "album_detail/{albumName}?albumArtist={albumArtist}"
         const val ROUTE_ARTIST_DETAIL = "artist_detail/{artistName}"
@@ -71,6 +81,7 @@ sealed class NavDestination(
         const val ROUTE_THEME = "theme_studio"
         const val ROUTE_DOWNLOAD = "download"
         const val ROUTE_DOWNLOAD_WITH_ARGS = "download?query={query}"
+        const val ROUTE_SYNC = "sync"
 
         fun createDownloadRoute(query: String? = null): String =
             if (query.isNullOrBlank()) ROUTE_DOWNLOAD else "download?query=${Uri.encode(query.trim())}"

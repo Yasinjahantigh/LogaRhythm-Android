@@ -83,7 +83,22 @@ class MediaStoreSaver @Inject constructor(
         }
 
         val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val uri = resolver.insert(collection, values)
+        val uri = try {
+            resolver.insert(collection, values)
+        } catch (_: IllegalArgumentException) {
+            // Android MediaProvider rejects some container/MIME combinations (e.g. audio/webm) in MediaStore.Audio;
+            // fall back to MediaStore.Downloads so the downloaded track is still saved cleanly.
+            val fallbackValues = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            resolver.insert(
+                MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                fallbackValues
+            )
+        }
             ?: throw DownloadPipelineException(
                 DownloadErrorKind.STORAGE,
                 "Could not create the music file."

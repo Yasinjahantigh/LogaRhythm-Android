@@ -19,8 +19,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lyrics
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -39,17 +39,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.R
 
-/** Lyrics, sleep timer, speed and queue controls in one clean Material 3 dock. */
+/** Lyrics, sleep timer, audio output devices and queue controls in one clean Material 3 dock. */
 @Composable
 fun PlayerQuickActions(
     showLyrics: Boolean,
     onToggleLyrics: () -> Unit,
     timerLabel: String?,
     onOpenTimer: () -> Unit,
-    speedLabel: String?,
-    onOpenSpeed: () -> Unit,
+    outputIcon: ImageVector,
+    outputLabel: String,
+    outputActive: Boolean,
+    onOpenAudioOutput: () -> Unit,
     onOpenQueue: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showOutputAction: Boolean = true
 ) {
     val scheme = MaterialTheme.colorScheme
     Surface(
@@ -78,13 +81,15 @@ fun PlayerQuickActions(
                 onClick = onOpenTimer,
                 modifier = Modifier.weight(1f).testTag("player_sleep_timer_button")
             )
-            QuickAction(
-                icon = Icons.Default.Speed,
-                label = speedLabel ?: stringResource(R.string.player_action_speed),
-                active = speedLabel != null,
-                onClick = onOpenSpeed,
-                modifier = Modifier.weight(1f).testTag("player_speed_button")
-            )
+            if (showOutputAction) {
+                QuickAction(
+                    icon = outputIcon,
+                    label = outputLabel,
+                    active = outputActive,
+                    onClick = onOpenAudioOutput,
+                    modifier = Modifier.weight(1f).testTag("player_audio_output_button")
+                )
+            }
             QuickAction(
                 icon = Icons.AutoMirrored.Filled.QueueMusic,
                 label = stringResource(R.string.player_action_queue),

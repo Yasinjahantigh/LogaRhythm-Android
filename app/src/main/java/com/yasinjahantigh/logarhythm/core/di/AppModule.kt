@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
+import com.yasinjahantigh.logarhythm.data.lyrics.TranslationCacheDir
 import com.yasinjahantigh.logarhythm.data.room.DownloadDao
 import com.yasinjahantigh.logarhythm.data.room.LyricsDao
 import com.yasinjahantigh.logarhythm.data.room.MusicDao
@@ -15,6 +16,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import java.io.File
 import javax.inject.Singleton
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "music_settings")
@@ -78,8 +80,19 @@ object AppModule {
     }
 
     @Provides
+    fun provideSongMomentDao(database: MusicDatabase): com.yasinjahantigh.logarhythm.data.room.SongMomentDao {
+        return database.songMomentDao()
+    }
+
+    @Provides
     @Singleton
     fun provideDataStore(
         @ApplicationContext context: Context
     ): DataStore<Preferences> = context.dataStore
+
+    @Provides
+    @Singleton
+    fun provideTranslationCacheDir(
+        @ApplicationContext context: Context
+    ): TranslationCacheDir = TranslationCacheDir(File(context.filesDir, "lyrics_translations"))
 }

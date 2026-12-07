@@ -1,0 +1,896 @@
+package com.yasinjahantigh.logarhythm.desktop.data
+
+import com.yasinjahantigh.logarhythm.domain.lyrics.LrcParser
+import com.yasinjahantigh.logarhythm.domain.model.DownloadErrorKind
+import com.yasinjahantigh.logarhythm.domain.model.DownloadItem
+import com.yasinjahantigh.logarhythm.domain.model.DownloadQuality
+import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
+import com.yasinjahantigh.logarhythm.domain.model.DownloadStatus
+import com.yasinjahantigh.logarhythm.domain.model.Lyrics
+import com.yasinjahantigh.logarhythm.domain.model.PlayEvent
+import com.yasinjahantigh.logarhythm.domain.model.Playlist
+import com.yasinjahantigh.logarhythm.domain.model.SourceType
+import com.yasinjahantigh.logarhythm.domain.model.Track
+import com.yasinjahantigh.logarhythm.domain.model.TrackPlayStat
+import com.yasinjahantigh.logarhythm.domain.sync.SyncPlayEventDto
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.Closeable
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.Statement
+
+data class ScannedTrackRecord(
+    val track: Track,
+    val embeddedLyrics: String? = null,
+    val isDownloaded: Boolean = false
+)
+
+class DesktopDatabase(paths: DesktopPaths) : Closeable {
+
+    private val lock = Any()
+    private val connection: Connection
+
+    private val _tracks = MutableStateFlow<List<Track>>(emptyList())
+    val tracks: StateFlow<List<Track>> = _tracks.asStateFlow()
+
+    private val _favoriteIds = MutableStateFlow<Set<String>>(emptySet())
+    val favoriteIds: StateFlow<Set<String>> = _favoriteIds.asStateFlow()
+
+    private val _playlists = MutableStateFlow<List<Playlist>>(emptyList())
+    val playlists: StateFlow<List<Playlist>> = _playlists.asStateFlow()
+
+    private val _playlistTracks = MutableStateFlow<Map<Long, List<Track>>>(emptyMap())
+    val playlistTracks: StateFlow<Map<Long, List<Track>>> = _playlistTracks.asStateFlow()
+
+    private val _playStats = MutableStateFlow<Map<String, TrackPlayStat>>(emptyMap())
+    val playStats: StateFlow<Map<String, TrackPlayStat>> = _playStats.asStateFlow()
+
+    private val _playEvents = MutableStateFlow<List<PlayEvent>>(emptyList())
+    val playEvents: StateFlow<List<PlayEvent>> = _playEvents.asStateFlow()
+
+    private val _lyricsTrackIds = MutableStateFlow<Set<String>>(emptySet())
+    val lyricsTrackIds: StateFlow<Set<String>> = _lyricsTrackIds.asStateFlow()
+
+    private val _downloadedUris = MutableStateFlow<Set<String>>(emptySet())
+    val downloadedUris: StateFlow<Set<String>> = _downloadedUris.asStateFlow()
+
+    private val _downloads = MutableStateFlow<List<DownloadItem>>(emptyList())
+    val downloads: StateFlow<List<DownloadItem>> = _downloads.asStateFlow()
+
+    private val _syncedRemotePlayEvents = MutableStateFlow<List<SyncPlayEventDto>>(emptyList())
+    val syncedRemotePlayEvents: StateFlow<List<SyncPlayEventDto>> = _syncedRemotePlayEvents.asStateFlow()
+
+    init {
+        paths.dataDir.mkdirs()
+        connection = DriverManager.getConnection("jdbc:sqlite:${paths.dbFile.absolutePath}")
+        synchronized(lock) {
+            connection.createStatement().use { st ->
+                st.execute("PRAGMA journal_mode=WAL;")
+                st.execute("PRAGMA foreign_keys=ON;")
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS tracks (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        artist TEXT NOT NULL,
+                        album TEXT NOT NULL,
+                        album_artist TEXT NOT NULL DEFAULT '',
+                        genre TEXT NOT NULL DEFAULT '',
+                        duration_ms INTEGER NOT NULL DEFAULT 0,
+                        file_path TEXT NOT NULL UNIQUE,
+                        uri TEXT NOT NULL,
+                        artwork_uri TEXT,
+                        folder TEXT NOT NULL DEFAULT '',
+                        date_added INTEGER NOT NULL DEFAULT 0,
+                        date_modified INTEGER NOT NULL DEFAULT 0,
+                        year INTEGER NOT NULL DEFAULT 0,
+                        track_number INTEGER NOT NULL DEFAULT 0,
+                        disc_number INTEGER NOT NULL DEFAULT 0,
+                        composer TEXT NOT NULL DEFAULT '',
+                        mood TEXT NOT NULL DEFAULT '',
+                        vibe TEXT NOT NULL DEFAULT '',
+                        is_downloaded INTEGER NOT NULL DEFAULT 0
+                    );
+                    """.trimIndent()
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS favorites (
+                        track_id TEXT PRIMARY KEY,
+                        created_at INTEGER NOT NULL
+                    );
+                    """.trimIndent()
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS playlists (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name TEXT NOT NULL UNIQUE,
+                        created_at INTEGER NOT NULL
+                    );
+                    """.trimIndent()
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS playlist_tracks (
+                        playlist_id INTEGER NOT NULL,
+                        track_id TEXT NOT NULL,
+                        position INTEGER NOT NULL,
+                        PRIMARY KEY (playlist_id, track_id),
+                        FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE
+                    );
+                    """.trimIndent()
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS play_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        track_id TEXT NOT NULL,
+                        timestamp INTEGER NOT NULL,
+                        listened_ms INTEGER NOT NULL,
+                        skipped INTEGER NOT NULL DEFAULT 0
+                    );
+                    """.trimIndent()
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS lyrics_cache (
+                        track_id TEXT PRIMARY KEY,
+                        lrc_text TEXT,
+                        plain_text TEXT,
+                        source TEXT,
+                        offset_ms INTEGER NOT NULL DEFAULT 0,
+                        updated_at INTEGER NOT NULL
+                    );
+                    """.trimIndent()
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS synced_play_events (
+                        event_key TEXT PRIMARY KEY,
+                        source_device_id TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        artist TEXT NOT NULL,
+                        album TEXT NOT NULL DEFAULT '',
+                        duration_ms INTEGER NOT NULL DEFAULT 0,
+                        timestamp INTEGER NOT NULL,
+                        listened_ms INTEGER NOT NULL,
+                        skipped INTEGER NOT NULL DEFAULT 0
+                    );
+                    """.trimIndent()
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS download_history (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        artist TEXT NOT NULL,
+                        album TEXT NOT NULL,
+                        album_artist TEXT NOT NULL DEFAULT '',
+                        track_number INTEGER NOT NULL DEFAULT 0,
+                        duration_ms INTEGER NOT NULL DEFAULT 0,
+                        source TEXT NOT NULL,
+                        source_url TEXT NOT NULL,
+                        video_id TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        progress INTEGER NOT NULL DEFAULT 0,
+                        eta_seconds INTEGER NOT NULL DEFAULT 0,
+                        artwork_url TEXT,
+                        file_path TEXT,
+                        file_size_bytes INTEGER NOT NULL DEFAULT 0,
+                        error_kind TEXT,
+                        error_message TEXT,
+                        status_detail TEXT,
+                        used_fallback INTEGER NOT NULL DEFAULT 0,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    );
+                    """.trimIndent()
+                )
+            }
+            listOf(
+                "ALTER TABLE tracks ADD COLUMN mood TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE tracks ADD COLUMN vibe TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE play_events ADD COLUMN title TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE play_events ADD COLUMN artist TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE play_events ADD COLUMN album TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE play_events ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0"
+            ).forEach { ddl ->
+                connection.createStatement().use { st -> runCatching { st.execute(ddl) } }
+            }
+            refreshAllLocked()
+        }
+    }
+
+    fun replaceScannedTracks(records: List<ScannedTrackRecord>) {
+        synchronized(lock) {
+            val prevAutoCommit = connection.autoCommit
+            connection.autoCommit = false
+            try {
+                val existingDownloaded = HashSet<String>()
+                connection.createStatement().use { st ->
+                    st.executeQuery("SELECT file_path FROM tracks WHERE is_downloaded = 1").use { rs ->
+                        while (rs.next()) existingDownloaded += rs.getString(1)
+                    }
+                    st.execute("DELETE FROM tracks")
+                }
+
+                connection.prepareStatement(
+                    """
+                    INSERT OR REPLACE INTO tracks (
+                        id, title, artist, album, album_artist, genre, duration_ms,
+                        file_path, uri, artwork_uri, folder, date_added, date_modified,
+                        year, track_number, disc_number, composer, mood, vibe, is_downloaded
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """.trimIndent()
+                ).use { ps ->
+                    for (rec in records) {
+                        val t = rec.track
+                        ps.setString(1, t.id)
+                        ps.setString(2, t.title)
+                        ps.setString(3, t.artist)
+                        ps.setString(4, t.album)
+                        ps.setString(5, t.albumArtist)
+                        ps.setString(6, t.genre)
+                        ps.setLong(7, t.durationMs)
+                        ps.setString(8, t.filePath)
+                        ps.setString(9, t.uri)
+                        ps.setString(10, t.artworkUri)
+                        ps.setString(11, t.folder)
+                        ps.setLong(12, t.dateAdded)
+                        ps.setLong(13, t.dateModified)
+                        ps.setInt(14, t.year)
+                        ps.setInt(15, t.trackNumber)
+                        ps.setInt(16, t.discNumber)
+                        ps.setString(17, t.composer)
+                        ps.setString(18, t.mood)
+                        ps.setString(19, t.vibe)
+                        ps.setInt(20, if (rec.isDownloaded || t.filePath in existingDownloaded) 1 else 0)
+                        ps.addBatch()
+                    }
+                    ps.executeBatch()
+                }
+
+                // Seed lyrics_cache from embedded/sidecar lyrics if no user-cached entry exists
+                val now = System.currentTimeMillis()
+                connection.prepareStatement(
+                    """
+                    INSERT OR IGNORE INTO lyrics_cache (track_id, lrc_text, plain_text, source, offset_ms, updated_at)
+                    VALUES (?, ?, ?, ?, 0, ?)
+                    """.trimIndent()
+                ).use { ps ->
+                    var added = 0
+                    for (rec in records) {
+                        val raw = rec.embeddedLyrics?.takeIf { it.isNotBlank() } ?: continue
+                        val parsed = LrcParser.parse(raw)
+                        if (parsed.isEmpty) continue
+                        ps.setString(1, rec.track.id)
+                        ps.setString(2, if (parsed.isSynced) raw else null)
+                        ps.setString(3, parsed.plainText ?: if (!parsed.isSynced) raw else null)
+                        ps.setString(4, "embedded")
+                        ps.setLong(5, now)
+                        ps.addBatch()
+                        added++
+                    }
+                    if (added > 0) ps.executeBatch()
+                }
+
+                connection.commit()
+            } catch (t: Throwable) {
+                runCatching { connection.rollback() }
+                throw t
+            } finally {
+                connection.autoCommit = prevAutoCommit
+            }
+            listOf(
+                "ALTER TABLE tracks ADD COLUMN mood TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE tracks ADD COLUMN vibe TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE play_events ADD COLUMN title TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE play_events ADD COLUMN artist TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE play_events ADD COLUMN album TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE play_events ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0"
+            ).forEach { ddl ->
+                connection.createStatement().use { st -> runCatching { st.execute(ddl) } }
+            }
+            refreshAllLocked()
+        }
+    }
+
+    fun upsertTrack(record: ScannedTrackRecord) {
+        synchronized(lock) {
+            val t = record.track
+            connection.prepareStatement(
+                """
+                INSERT OR REPLACE INTO tracks (
+                    id, title, artist, album, album_artist, genre, duration_ms,
+                    file_path, uri, artwork_uri, folder, date_added, date_modified,
+                    year, track_number, disc_number, composer, mood, vibe, is_downloaded
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent()
+            ).use { ps ->
+                ps.setString(1, t.id)
+                ps.setString(2, t.title)
+                ps.setString(3, t.artist)
+                ps.setString(4, t.album)
+                ps.setString(5, t.albumArtist)
+                ps.setString(6, t.genre)
+                ps.setLong(7, t.durationMs)
+                ps.setString(8, t.filePath)
+                ps.setString(9, t.uri)
+                ps.setString(10, t.artworkUri)
+                ps.setString(11, t.folder)
+                ps.setLong(12, t.dateAdded)
+                ps.setLong(13, t.dateModified)
+                ps.setInt(14, t.year)
+                ps.setInt(15, t.trackNumber)
+                ps.setInt(16, t.discNumber)
+                ps.setString(17, t.composer)
+                ps.setString(18, t.mood)
+                ps.setString(19, t.vibe)
+                ps.setInt(20, if (record.isDownloaded) 1 else 0)
+                ps.executeUpdate()
+            }
+            record.embeddedLyrics?.takeIf { it.isNotBlank() }?.let { raw ->
+                val parsed = LrcParser.parse(raw)
+                if (!parsed.isEmpty) {
+                    connection.prepareStatement(
+                        """
+                        INSERT OR IGNORE INTO lyrics_cache (track_id, lrc_text, plain_text, source, offset_ms, updated_at)
+                        VALUES (?, ?, ?, ?, 0, ?)
+                        """.trimIndent()
+                    ).use { ps ->
+                        ps.setString(1, t.id)
+                        ps.setString(2, if (parsed.isSynced) raw else null)
+                        ps.setString(3, parsed.plainText ?: if (!parsed.isSynced) raw else null)
+                        ps.setString(4, "embedded")
+                        ps.setLong(5, System.currentTimeMillis())
+                        ps.executeUpdate()
+                    }
+                }
+            }
+            listOf(
+                "ALTER TABLE tracks ADD COLUMN mood TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE tracks ADD COLUMN vibe TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE play_events ADD COLUMN title TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE play_events ADD COLUMN artist TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE play_events ADD COLUMN album TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE play_events ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0"
+            ).forEach { ddl ->
+                connection.createStatement().use { st -> runCatching { st.execute(ddl) } }
+            }
+            refreshAllLocked()
+        }
+    }
+
+    fun toggleFavorite(trackId: String): Boolean {
+        synchronized(lock) {
+            val exists = connection.prepareStatement("SELECT 1 FROM favorites WHERE track_id = ?").use { ps ->
+                ps.setString(1, trackId)
+                ps.executeQuery().use { it.next() }
+            }
+            if (exists) {
+                connection.prepareStatement("DELETE FROM favorites WHERE track_id = ?").use { ps ->
+                    ps.setString(1, trackId)
+                    ps.executeUpdate()
+                }
+            } else {
+                connection.prepareStatement("INSERT OR REPLACE INTO favorites (track_id, created_at) VALUES (?, ?)").use { ps ->
+                    ps.setString(1, trackId)
+                    ps.setLong(2, System.currentTimeMillis())
+                    ps.executeUpdate()
+                }
+            }
+            refreshFavoritesLocked()
+            return !exists
+        }
+    }
+
+    fun setFavorite(trackId: String, favorite: Boolean) {
+        synchronized(lock) {
+            if (favorite) {
+                connection.prepareStatement("INSERT OR IGNORE INTO favorites (track_id, created_at) VALUES (?, ?)").use { ps ->
+                    ps.setString(1, trackId)
+                    ps.setLong(2, System.currentTimeMillis())
+                    ps.executeUpdate()
+                }
+            } else {
+                connection.prepareStatement("DELETE FROM favorites WHERE track_id = ?").use { ps ->
+                    ps.setString(1, trackId)
+                    ps.executeUpdate()
+                }
+            }
+            refreshFavoritesLocked()
+        }
+    }
+
+    fun createPlaylist(name: String): Long {
+        val clean = name.trim()
+        require(clean.isNotBlank()) { "Playlist name cannot be blank" }
+        synchronized(lock) {
+            connection.prepareStatement("SELECT id FROM playlists WHERE lower(name) = lower(?)").use { ps ->
+                ps.setString(1, clean)
+                ps.executeQuery().use { rs ->
+                    if (rs.next()) return rs.getLong(1)
+                }
+            }
+            val id = connection.prepareStatement(
+                "INSERT INTO playlists (name, created_at) VALUES (?, ?)",
+                Statement.RETURN_GENERATED_KEYS
+            ).use { ps ->
+                ps.setString(1, clean)
+                ps.setLong(2, System.currentTimeMillis())
+                ps.executeUpdate()
+                ps.generatedKeys.use { keys -> if (keys.next()) keys.getLong(1) else 0L }
+            }
+            refreshPlaylistsLocked()
+            return id
+        }
+    }
+
+    fun deletePlaylist(playlistId: Long) {
+        synchronized(lock) {
+            connection.prepareStatement("DELETE FROM playlists WHERE id = ?").use { ps ->
+                ps.setLong(1, playlistId)
+                ps.executeUpdate()
+            }
+            refreshPlaylistsLocked()
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: Long, trackId: String) {
+        synchronized(lock) {
+            val nextPos = connection.prepareStatement(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?"
+            ).use { ps ->
+                ps.setLong(1, playlistId)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+            }
+            connection.prepareStatement(
+                "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)"
+            ).use { ps ->
+                ps.setLong(1, playlistId)
+                ps.setString(2, trackId)
+                ps.setInt(3, nextPos)
+                ps.executeUpdate()
+            }
+            refreshPlaylistsLocked()
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: Long, trackId: String) {
+        synchronized(lock) {
+            connection.prepareStatement("DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?").use { ps ->
+                ps.setLong(1, playlistId)
+                ps.setString(2, trackId)
+                ps.executeUpdate()
+            }
+            refreshPlaylistsLocked()
+        }
+    }
+
+    fun recordPlayEvent(
+        trackId: String,
+        listenedMs: Long,
+        skipped: Boolean,
+        timestamp: Long = System.currentTimeMillis(),
+        title: String = "",
+        artist: String = "",
+        album: String = "",
+        durationMs: Long = 0L
+    ) {
+        synchronized(lock) {
+            val fallback = _tracks.value.firstOrNull { it.id == trackId }
+            val resolvedTitle = title.ifBlank { fallback?.title.orEmpty() }
+            val resolvedArtist = artist.ifBlank { fallback?.artist.orEmpty() }
+            val resolvedAlbum = album.ifBlank { fallback?.album.orEmpty() }
+            val resolvedDur = if (durationMs > 0L) durationMs else (fallback?.durationMs ?: 0L)
+            connection.prepareStatement(
+                "INSERT INTO play_events (track_id, timestamp, listened_ms, skipped, title, artist, album, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            ).use { ps ->
+                ps.setString(1, trackId)
+                ps.setLong(2, timestamp)
+                ps.setLong(3, listenedMs.coerceAtLeast(0L))
+                ps.setInt(4, if (skipped) 1 else 0)
+                ps.setString(5, resolvedTitle)
+                ps.setString(6, resolvedArtist)
+                ps.setString(7, resolvedAlbum)
+                ps.setLong(8, resolvedDur.coerceAtLeast(0L))
+                ps.executeUpdate()
+            }
+            refreshPlayEventsLocked()
+        }
+    }
+
+    fun getLyrics(trackId: String): Lyrics? {
+        synchronized(lock) {
+            return connection.prepareStatement(
+                "SELECT lrc_text, plain_text, source, offset_ms FROM lyrics_cache WHERE track_id = ?"
+            ).use { ps ->
+                ps.setString(1, trackId)
+                ps.executeQuery().use { rs ->
+                    if (!rs.next()) return@use null
+                    val lrc = rs.getString("lrc_text")
+                    val plain = rs.getString("plain_text")
+                    val source = rs.getString("source")
+                    val offset = rs.getLong("offset_ms")
+                    val parsed = if (!lrc.isNullOrBlank()) {
+                        LrcParser.parse(lrc)
+                    } else {
+                        Lyrics(plainText = plain, isSynced = false)
+                    }
+                    parsed.copy(
+                        offsetMs = offset,
+                        source = source
+                    ).takeUnless { it.isEmpty }
+                }
+            }
+        }
+    }
+
+    fun saveLyrics(trackId: String, lrcText: String?, plainText: String?, source: String?, offsetMs: Long = 0L) {
+        synchronized(lock) {
+            connection.prepareStatement(
+                """
+                INSERT OR REPLACE INTO lyrics_cache (track_id, lrc_text, plain_text, source, offset_ms, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """.trimIndent()
+            ).use { ps ->
+                ps.setString(1, trackId)
+                ps.setString(2, lrcText)
+                ps.setString(3, plainText)
+                ps.setString(4, source)
+                ps.setLong(5, offsetMs)
+                ps.setLong(6, System.currentTimeMillis())
+                ps.executeUpdate()
+            }
+            refreshLyricsIdsLocked()
+        }
+    }
+
+    fun updateLyricsOffset(trackId: String, offsetMs: Long) {
+        synchronized(lock) {
+            connection.prepareStatement("UPDATE lyrics_cache SET offset_ms = ?, updated_at = ? WHERE track_id = ?").use { ps ->
+                ps.setLong(1, offsetMs)
+                ps.setLong(2, System.currentTimeMillis())
+                ps.setString(3, trackId)
+                ps.executeUpdate()
+            }
+        }
+    }
+
+    fun upsertDownload(item: DownloadItem) {
+        synchronized(lock) {
+            connection.prepareStatement(
+                """
+                INSERT OR REPLACE INTO download_history (
+                    id, title, artist, album, album_artist, track_number, duration_ms,
+                    source, source_url, video_id, status, progress, eta_seconds,
+                    artwork_url, file_path, file_size_bytes, error_kind, error_message,
+                    status_detail, used_fallback, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent()
+            ).use { ps ->
+                ps.setString(1, item.id)
+                ps.setString(2, item.title)
+                ps.setString(3, item.artist)
+                ps.setString(4, item.album)
+                ps.setString(5, item.albumArtist)
+                ps.setInt(6, item.trackNumber)
+                ps.setLong(7, item.durationMs)
+                ps.setString(8, item.source.raw)
+                ps.setString(9, item.sourceUrl)
+                ps.setString(10, item.videoId)
+                ps.setString(11, item.status.raw)
+                ps.setInt(12, item.progress)
+                ps.setLong(13, item.etaSeconds)
+                ps.setString(14, item.artworkUrl)
+                ps.setString(15, item.filePath)
+                ps.setLong(16, item.fileSizeBytes)
+                ps.setString(17, item.errorKind?.raw)
+                ps.setString(18, item.errorMessage)
+                ps.setString(19, item.statusDetail)
+                ps.setInt(20, if (item.usedFallback) 1 else 0)
+                ps.setLong(21, item.createdAt)
+                ps.setLong(22, item.updatedAt)
+                ps.executeUpdate()
+            }
+            refreshDownloadsLocked()
+        }
+    }
+
+    fun clearFinishedDownloads() {
+        synchronized(lock) {
+            connection.createStatement().use { st ->
+                st.execute("DELETE FROM download_history WHERE status IN ('saved', 'failed', 'cancelled')")
+            }
+            refreshDownloadsLocked()
+        }
+    }
+
+    private fun refreshAllLocked() {
+        refreshTracksLocked()
+        refreshFavoritesLocked()
+        refreshPlaylistsLocked()
+        refreshPlayEventsLocked()
+        refreshSyncedRemotePlayEventsLocked()
+        refreshLyricsIdsLocked()
+        refreshDownloadsLocked()
+    }
+
+    private fun refreshTracksLocked() {
+        val list = ArrayList<Track>()
+        val downloaded = HashSet<String>()
+        connection.createStatement().use { st ->
+            st.executeQuery("SELECT * FROM tracks ORDER BY title COLLATE NOCASE ASC").use { rs ->
+                while (rs.next()) {
+                    val uri = rs.getString("uri")
+                    val track = Track(
+                        id = rs.getString("id"),
+                        title = rs.getString("title"),
+                        artist = rs.getString("artist"),
+                        album = rs.getString("album"),
+                        durationMs = rs.getLong("duration_ms"),
+                        artworkUri = rs.getString("artwork_uri"),
+                        sourceType = SourceType.LOCAL,
+                        uri = uri,
+                        dateModified = rs.getLong("date_modified"),
+                        folder = rs.getString("folder"),
+                        genre = rs.getString("genre"),
+                        dateAdded = rs.getLong("date_added"),
+                        albumArtist = rs.getString("album_artist"),
+                        filePath = rs.getString("file_path"),
+                        year = rs.getInt("year"),
+                        trackNumber = rs.getInt("track_number"),
+                        discNumber = rs.getInt("disc_number"),
+                        composer = rs.getString("composer"),
+                        mood = runCatching { rs.getString("mood") }.getOrDefault(""),
+                        vibe = runCatching { rs.getString("vibe") }.getOrDefault("")
+                    )
+                    list.add(track)
+                    if (rs.getInt("is_downloaded") == 1) downloaded.add(uri)
+                }
+            }
+        }
+        _tracks.value = list
+        _downloadedUris.value = downloaded
+    }
+
+    private fun refreshFavoritesLocked() {
+        val ids = HashSet<String>()
+        connection.createStatement().use { st ->
+            st.executeQuery("SELECT track_id FROM favorites").use { rs ->
+                while (rs.next()) ids.add(rs.getString(1))
+            }
+        }
+        _favoriteIds.value = ids
+    }
+
+    private fun refreshPlaylistsLocked() {
+        val tracksById = _tracks.value.associateBy { it.id }
+        val playlistMap = LinkedHashMap<Long, MutableList<Track>>()
+        val playlists = ArrayList<Playlist>()
+        connection.createStatement().use { st ->
+            st.executeQuery("SELECT id, name, created_at FROM playlists ORDER BY created_at DESC").use { rs ->
+                while (rs.next()) {
+                    val id = rs.getLong("id")
+                    playlists += Playlist(
+                        id = id,
+                        name = rs.getString("name"),
+                        trackCount = 0,
+                        createdAt = rs.getLong("created_at"),
+                        isBuiltIn = false
+                    )
+                    playlistMap[id] = ArrayList()
+                }
+            }
+            st.executeQuery("SELECT playlist_id, track_id FROM playlist_tracks ORDER BY position ASC").use { rs ->
+                while (rs.next()) {
+                    val pid = rs.getLong("playlist_id")
+                    val tid = rs.getString("track_id")
+                    val track = tracksById[tid] ?: continue
+                    playlistMap[pid]?.add(track)
+                }
+            }
+        }
+        _playlistTracks.value = playlistMap
+        _playlists.value = playlists.map { pl ->
+            pl.copy(trackCount = playlistMap[pl.id]?.size ?: 0)
+        }
+    }
+
+    private fun refreshPlayEventsLocked() {
+        val events = ArrayList<PlayEvent>()
+        val counts = HashMap<String, Int>()
+        val lastPlayed = HashMap<String, Long>()
+        connection.createStatement().use { st ->
+            st.executeQuery("SELECT id, track_id, timestamp, listened_ms, skipped FROM play_events ORDER BY timestamp DESC LIMIT 5000").use { rs ->
+                while (rs.next()) {
+                    val trackId = rs.getString("track_id")
+                    val ts = rs.getLong("timestamp")
+                    val skipped = rs.getInt("skipped") == 1
+                    events += PlayEvent(
+                        id = rs.getLong("id"),
+                        trackId = trackId,
+                        timestamp = ts,
+                        listenedMs = rs.getLong("listened_ms"),
+                        skipped = skipped
+                    )
+                    if (!skipped) {
+                        counts[trackId] = (counts[trackId] ?: 0) + 1
+                        val prev = lastPlayed[trackId]
+                        if (prev == null || ts > prev) lastPlayed[trackId] = ts
+                    }
+                }
+            }
+        }
+        val stats = counts.mapValues { (id, count) ->
+            TrackPlayStat(trackId = id, playCount = count, lastPlayedAt = lastPlayed[id] ?: 0L)
+        }
+        _playEvents.value = events
+        _playStats.value = stats
+    }
+
+    fun buildLocalSyncPlayEvents(localDeviceId: String, limit: Int = 1000): List<SyncPlayEventDto> {
+        val tracksById = _tracks.value.associateBy { it.id }
+        val metaMap = HashMap<Long, Triple<String, String, Long>>()
+        synchronized(lock) {
+            connection.createStatement().use { st ->
+                runCatching {
+                    st.executeQuery("SELECT id, title, artist, duration_ms FROM play_events ORDER BY timestamp DESC LIMIT $limit").use { rs ->
+                        while (rs.next()) {
+                            val t = rs.getString("title").orEmpty()
+                            if (t.isNotBlank()) {
+                                metaMap[rs.getLong("id")] = Triple(t, rs.getString("artist").orEmpty(), rs.getLong("duration_ms"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return _playEvents.value
+            .asSequence()
+            .filter { it.timestamp > 0L && it.listenedMs > 0L }
+            .take(limit)
+            .mapNotNull { ev ->
+                val tr = tracksById[ev.trackId]
+                val stored = metaMap[ev.id]
+                val title = tr?.title ?: stored?.first ?: return@mapNotNull null
+                val artist = tr?.artist ?: stored?.second.orEmpty()
+                val dur = tr?.durationMs ?: stored?.third ?: 0L
+                SyncPlayEventDto(
+                    sourceDeviceId = localDeviceId,
+                    title = title,
+                    artist = artist,
+                    album = tr?.album.orEmpty(),
+                    durationMs = dur,
+                    timestamp = ev.timestamp,
+                    listenedMs = ev.listenedMs,
+                    skipped = ev.skipped
+                )
+            }
+            .toList()
+    }
+
+    fun mergeRemotePlayEvents(localDeviceId: String, incoming: List<SyncPlayEventDto>) {
+        if (incoming.isEmpty()) return
+        synchronized(lock) {
+            var changed = false
+            connection.prepareStatement(
+                """
+                INSERT INTO synced_play_events (
+                    event_key, source_device_id, title, artist, album, duration_ms, timestamp, listened_ms, skipped
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(event_key) DO UPDATE SET
+                    listened_ms = MAX(synced_play_events.listened_ms, excluded.listened_ms),
+                    skipped = MIN(synced_play_events.skipped, excluded.skipped)
+                WHERE excluded.listened_ms > synced_play_events.listened_ms
+                   OR excluded.skipped < synced_play_events.skipped
+                """.trimIndent()
+            ).use { ps ->
+                for (e in incoming) {
+                    if (e.sourceDeviceId.isBlank() || e.sourceDeviceId == localDeviceId) continue
+                    if (e.title.isBlank() || e.timestamp <= 0L || e.listenedMs <= 0L) continue
+                    ps.setString(1, "${e.sourceDeviceId}:${e.timestamp}")
+                    ps.setString(2, e.sourceDeviceId)
+                    ps.setString(3, e.title)
+                    ps.setString(4, e.artist)
+                    ps.setString(5, e.album)
+                    ps.setLong(6, e.durationMs)
+                    ps.setLong(7, e.timestamp)
+                    ps.setLong(8, e.listenedMs)
+                    ps.setInt(9, if (e.skipped) 1 else 0)
+                    ps.addBatch()
+                    changed = true
+                }
+                if (changed) ps.executeBatch()
+            }
+            if (changed) refreshSyncedRemotePlayEventsLocked()
+        }
+    }
+
+    fun clearSyncedRemotePlayEvents() {
+        synchronized(lock) {
+            connection.createStatement().use { st -> st.execute("DELETE FROM synced_play_events") }
+            refreshSyncedRemotePlayEventsLocked()
+        }
+    }
+
+    private fun refreshSyncedRemotePlayEventsLocked() {
+        val list = ArrayList<SyncPlayEventDto>()
+        connection.createStatement().use { st ->
+            st.executeQuery(
+                "SELECT source_device_id, title, artist, album, duration_ms, timestamp, listened_ms, skipped FROM synced_play_events ORDER BY timestamp DESC LIMIT 2500"
+            ).use { rs ->
+                while (rs.next()) {
+                    list += SyncPlayEventDto(
+                        sourceDeviceId = rs.getString("source_device_id"),
+                        title = rs.getString("title"),
+                        artist = rs.getString("artist"),
+                        album = rs.getString("album"),
+                        durationMs = rs.getLong("duration_ms"),
+                        timestamp = rs.getLong("timestamp"),
+                        listenedMs = rs.getLong("listened_ms"),
+                        skipped = rs.getInt("skipped") == 1
+                    )
+                }
+            }
+        }
+        _syncedRemotePlayEvents.value = list
+    }
+
+    private fun refreshLyricsIdsLocked() {
+        val ids = HashSet<String>()
+        connection.createStatement().use { st ->
+            st.executeQuery("SELECT track_id FROM lyrics_cache WHERE lrc_text IS NOT NULL OR plain_text IS NOT NULL").use { rs ->
+                while (rs.next()) ids.add(rs.getString(1))
+            }
+        }
+        _lyricsTrackIds.value = ids
+    }
+
+    private fun refreshDownloadsLocked() {
+        val list = ArrayList<DownloadItem>()
+        connection.createStatement().use { st ->
+            st.executeQuery("SELECT * FROM download_history ORDER BY created_at DESC LIMIT 200").use { rs ->
+                while (rs.next()) {
+                    list += DownloadItem(
+                        id = rs.getString("id"),
+                        title = rs.getString("title"),
+                        artist = rs.getString("artist"),
+                        album = rs.getString("album"),
+                        albumArtist = rs.getString("album_artist"),
+                        trackNumber = rs.getInt("track_number"),
+                        durationMs = rs.getLong("duration_ms"),
+                        source = DownloadSource.fromRaw(rs.getString("source")),
+                        sourceUrl = rs.getString("source_url"),
+                        videoId = rs.getString("video_id"),
+                        quality = DownloadQuality.BEST,
+                        status = DownloadStatus.fromRaw(rs.getString("status")),
+                        progress = rs.getInt("progress"),
+                        etaSeconds = rs.getLong("eta_seconds"),
+                        artworkUrl = rs.getString("artwork_url"),
+                        mediaStoreId = null,
+                        contentUri = rs.getString("file_path")?.let { java.io.File(it).toURI().toString() },
+                        filePath = rs.getString("file_path"),
+                        fileSizeBytes = rs.getLong("file_size_bytes"),
+                        errorKind = DownloadErrorKind.fromRaw(rs.getString("error_kind")),
+                        errorMessage = rs.getString("error_message"),
+                        statusDetail = rs.getString("status_detail"),
+                        usedFallback = rs.getInt("used_fallback") == 1,
+                        createdAt = rs.getLong("created_at"),
+                        updatedAt = rs.getLong("updated_at")
+                    )
+                }
+            }
+        }
+        _downloads.value = list
+    }
+
+    override fun close() {
+        synchronized(lock) {
+            runCatching { connection.close() }
+        }
+    }
+}

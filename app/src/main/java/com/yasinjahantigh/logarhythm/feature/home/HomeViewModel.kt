@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.yasinjahantigh.logarhythm.core.library.LibrarySync
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.data.datastore.UiVisibilityPreferences
+import com.yasinjahantigh.logarhythm.data.datastore.UiVisibilityToggle
 import com.yasinjahantigh.logarhythm.data.radar.ArtistFollowRepository
 import com.yasinjahantigh.logarhythm.data.radar.RadarRefreshSummary
 import com.yasinjahantigh.logarhythm.data.radar.ReleaseRadarNotifications
@@ -24,7 +25,12 @@ import com.yasinjahantigh.logarhythm.domain.repository.PlaylistRepository
 import com.yasinjahantigh.logarhythm.domain.repository.StatsRepository
 import com.yasinjahantigh.logarhythm.domain.repository.TrackRepository
 import com.yasinjahantigh.logarhythm.domain.session.ListeningSessionPlanner
+import com.yasinjahantigh.logarhythm.data.sync.SyncManager
+import com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole
+import com.yasinjahantigh.logarhythm.domain.sync.SyncJamSession
+import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
 import com.yasinjahantigh.logarhythm.domain.taste.TasteProfile
+import com.yasinjahantigh.logarhythm.feature.sync.PeerListeningItem
 import com.yasinjahantigh.logarhythm.playback.PlayerController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -56,8 +62,68 @@ class HomeViewModel @Inject constructor(
     private val preferencesManager: PreferencesManager,
     private val artistFollowRepository: ArtistFollowRepository,
     private val releaseRadarNotifications: ReleaseRadarNotifications,
-    private val artistPhotoRepository: ArtistPhotoRepository
+    private val artistPhotoRepository: ArtistPhotoRepository,
+    private val syncManager: SyncManager
 ) : ViewModel() {
+
+    val activePeerListening: StateFlow<PeerListeningItem?> = combine(
+        syncManager.state,
+        preferencesManager.syncPreferences,
+        trackRepository.getAllTracks()
+    ) { runtime, prefs, localTracks ->
+        if (!prefs.isPaired) return@combine null
+        val selfId = syncManager.deviceId
+        val peers = runtime.room?.devices?.filter { it.deviceId != selfId }.orEmpty()
+        val bestPeer = peers.firstOrNull { peer -> peer.listeningState?.let { it.isRecent() && it.isPlaying } == true }
+            ?: peers.firstOrNull { it.listeningState?.isRecent() == true }
+            ?: return@combine null
+        val ls = bestPeer.listeningState ?: return@combine null
+        val match = SyncTrackMatcher.buildIndex(localTracks, runtime.scannedFolderFiles).match(ls.artist, ls.title)
+        PeerListeningItem(
+            deviceId = bestPeer.deviceId,
+            deviceName = bestPeer.deviceName,
+            platform = bestPeer.platform,
+            listening = ls,
+            matchedLocalTrackId = match.localTrackId,
+            matchedFolderName = match.folderName
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val activeLiveJam: StateFlow<SyncJamSession?> = syncManager.state
+        .map { it.activeJam }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val liveJamRole: StateFlow<SyncJamRole> = syncManager.state
+        .map { it.jamRole }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SyncJamRole.NONE)
+
+    fun listenAlongToPeer(peer: PeerListeningItem) {
+        viewModelScope.launch {
+            syncManager.listenAlong(peer.listening, peer.matchedLocalTrackId)
+        }
+    }
+
+    fun handoffFromPeer(peer: PeerListeningItem) {
+        viewModelScope.launch {
+            syncManager.handoffFromPeer(peer.deviceId, peer.listening, peer.matchedLocalTrackId)
+        }
+    }
+
+    fun sendPeerCommand(peer: PeerListeningItem, command: String) {
+        viewModelScope.launch {
+            syncManager.sendDeviceCommand(peer.deviceId, command)
+        }
+    }
+
+    fun openRemotePlayer(peer: PeerListeningItem) {
+        syncManager.selectRemoteDevice(peer.deviceId)
+    }
+
+    fun joinLiveJam() {
+        viewModelScope.launch {
+            syncManager.joinLiveJam()
+        }
+    }
 
     val followedArtists: StateFlow<List<FollowedArtistEntity>> = artistFollowRepository.observeFollowed()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -74,12 +140,36 @@ class HomeViewModel @Inject constructor(
     val quickPicksMinimized: StateFlow<Boolean> = preferencesManager.quickPicksMinimized
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    val homePlaylistsMinimized: StateFlow<Boolean> = preferencesManager.homePlaylistsMinimized
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val homeFavoritesMinimized: StateFlow<Boolean> = preferencesManager.homeFavoritesMinimized
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val uiVisibility: StateFlow<UiVisibilityPreferences> = preferencesManager.uiVisibility
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiVisibilityPreferences())
 
     fun toggleQuickPicksMinimized() {
         viewModelScope.launch {
             preferencesManager.setQuickPicksMinimized(!quickPicksMinimized.value)
+        }
+    }
+
+    fun toggleHomePlaylistsMinimized() {
+        viewModelScope.launch {
+            preferencesManager.setHomePlaylistsMinimized(!homePlaylistsMinimized.value)
+        }
+    }
+
+    fun toggleHomeFavoritesMinimized() {
+        viewModelScope.launch {
+            preferencesManager.setHomeFavoritesMinimized(!homeFavoritesMinimized.value)
+        }
+    }
+
+    fun setHomeSectionVisible(toggle: UiVisibilityToggle, visible: Boolean) {
+        viewModelScope.launch {
+            preferencesManager.setUiVisibility(toggle, visible)
         }
     }
 
@@ -108,6 +198,10 @@ class HomeViewModel @Inject constructor(
 
     fun unfollowArtist(artistKey: String) {
         viewModelScope.launch { artistFollowRepository.unfollow(artistKey) }
+    }
+
+    fun toggleFollowArtist(displayName: String, artworkUrl: String? = null) {
+        viewModelScope.launch { artistFollowRepository.toggleFollow(displayName, artworkUrl) }
     }
 
     fun setReleaseRadarEnabled(enabled: Boolean) {
@@ -196,6 +290,20 @@ class HomeViewModel @Inject constructor(
     private val allPlayEvents = statsRepository.getAllPlayEvents()
 
     private val favoritesTrackIds = trackRepository.getFavoriteTrackIds()
+
+    val favoriteTracks: StateFlow<List<Track>> = combine(
+        allTracks,
+        favoritesTrackIds
+    ) { tracks, favIds ->
+        if (favIds.isEmpty()) emptyList()
+        else tracks.filter { it.id in favIds }
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
 
     /** What the listener's own history says about their taste; empty until there is history. */
     private val tasteProfile: StateFlow<TasteProfile> = combine(
@@ -289,6 +397,60 @@ class HomeViewModel @Inject constructor(
             initialValue = null
         )
 
+    val libraryArtists: StateFlow<List<LibraryArtistPick>> = combine(
+        allTracks,
+        artistPhotoRepository.photos
+    ) { tracks, photos ->
+        if (tracks.isEmpty()) return@combine emptyList()
+        val counts = LinkedHashMap<String, Int>()
+        val displayNames = HashMap<String, String>()
+        val fallbackArt = HashMap<String, String>()
+        tracks.forEach { track ->
+            val names = ArtistSplitter.split(track.artist).ifEmpty { listOf(track.artist) }
+            names.forEach { rawName ->
+                val clean = rawName.trim()
+                if (clean.isBlank() ||
+                    clean.equals("<unknown>", ignoreCase = true) ||
+                    clean.equals("unknown", ignoreCase = true) ||
+                    clean.equals("unknown artist", ignoreCase = true)
+                ) return@forEach
+                val key = ReleaseRadarService.normalizeArtistKey(clean)
+                if (key.isBlank()) return@forEach
+                counts[key] = (counts[key] ?: 0) + 1
+                displayNames.putIfAbsent(key, clean)
+                if (!fallbackArt.containsKey(key) && !track.artworkUri.isNullOrBlank()) {
+                    fallbackArt[key] = track.artworkUri!!
+                }
+            }
+        }
+        counts.entries
+            .sortedByDescending { it.value }
+            .map { (key, count) ->
+                val name = displayNames.getValue(key)
+                val photoKey = artistPhotoRepository.normalizeKey(name)
+                LibraryArtistPick(
+                    artistKey = key,
+                    displayName = name,
+                    artworkUrl = photos[photoKey] ?: fallbackArt[key],
+                    trackCount = count
+                )
+            }
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    val playlistArtworks: StateFlow<Map<Long, List<String>>> = playlistRepository
+        .getAllPlaylistArtworkUris()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyMap()
+        )
+
     val quickPicks: StateFlow<List<QuickPickItem>> = combine(
         allTracks,
         playlists,
@@ -296,7 +458,8 @@ class HomeViewModel @Inject constructor(
         dailyMixes,
         mostPlayed,
         favoritesTrackIds,
-        artistPhotoRepository.photos
+        artistPhotoRepository.photos,
+        playlistArtworks
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val tracks = values[0] as List<Track>
@@ -312,6 +475,8 @@ class HomeViewModel @Inject constructor(
         val favIds = values[5] as Set<String>
         @Suppress("UNCHECKED_CAST")
         val photos = values[6] as Map<String, String>
+        @Suppress("UNCHECKED_CAST")
+        val plArtworks = values[7] as Map<Long, List<String>>
 
         if (tracks.isEmpty()) return@combine emptyList()
 
@@ -345,7 +510,8 @@ class HomeViewModel @Inject constructor(
                         id = id,
                         kind = QuickPickKind.PLAYLIST,
                         title = pl.name,
-                        artworkUri = null,
+                        artworkUri = plArtworks[pl.id]?.firstOrNull(),
+                        artworkUris = plArtworks[pl.id].orEmpty(),
                         trackCount = pl.trackCount,
                         playlistId = pl.id
                     )
@@ -360,6 +526,7 @@ class HomeViewModel @Inject constructor(
                     kind = QuickPickKind.DAILY_MIX,
                     title = mix.id,
                     artworkUri = mix.tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                    artworkUris = mix.tracks.mapNotNull { it.artworkUri?.takeIf(String::isNotBlank) }.distinct().take(4),
                     trackCount = mix.tracks.size,
                     tracks = mix.tracks
                 )
@@ -394,6 +561,7 @@ class HomeViewModel @Inject constructor(
                         kind = QuickPickKind.ARTIST,
                         title = topArtistName,
                         artworkUri = photoUri,
+                        artworkUris = listOfNotNull(photoUri) + artistTracks.mapNotNull { it.artworkUri?.takeIf(String::isNotBlank) }.distinct().take(4),
                         trackCount = artistTracks.size,
                         tracks = artistTracks
                     )
@@ -412,7 +580,8 @@ class HomeViewModel @Inject constructor(
                         id = id,
                         kind = QuickPickKind.PLAYLIST,
                         title = pl.name,
-                        artworkUri = null,
+                        artworkUri = plArtworks[pl.id]?.firstOrNull(),
+                        artworkUris = plArtworks[pl.id].orEmpty(),
                         trackCount = pl.trackCount,
                         playlistId = pl.id
                     )
@@ -474,6 +643,26 @@ class HomeViewModel @Inject constructor(
         if (tracks.isEmpty()) return
         playerController.setShuffleEnabled(true)
         playerController.play(tracks, tracks.indices.random())
+    }
+
+    fun playPlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            val tracks = playlistRepository.getPlaylistTracks(playlistId).first()
+            if (tracks.isNotEmpty()) {
+                playerController.play(tracks, 0)
+            }
+        }
+    }
+
+    fun playFavorites(shuffle: Boolean = false) {
+        val tracks = favoriteTracks.value
+        if (tracks.isEmpty()) return
+        if (shuffle) {
+            playerController.setShuffleEnabled(true)
+            playerController.play(tracks, tracks.indices.random())
+        } else {
+            playerController.play(tracks, 0)
+        }
     }
 
     /** Starts a varied queue that fits the listener's available time. */
@@ -551,6 +740,25 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun loadMoodMix(
+        mood: TrackCuration.Mood,
+        onResult: (List<Track>) -> Unit,
+        onEmpty: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val tracks = allTracks.value.ifEmpty { trackRepository.getAllTracks().first() }
+            val profile = tasteProfile.value
+            val moodTracks = withContext(Dispatchers.Default) {
+                TrackCuration.generateMoodPlaylist(mood, tracks, profile = profile)
+            }
+            if (moodTracks.isNotEmpty()) {
+                onResult(moodTracks)
+            } else {
+                onEmpty()
+            }
+        }
+    }
+
     fun playMoodPlaylist(mood: TrackCuration.Mood, onEmpty: () -> Unit = {}) {
         viewModelScope.launch {
             // A tap should create one playlist from the current library snapshot. Keeping a
@@ -578,6 +786,13 @@ class HomeViewModel @Inject constructor(
     }
 }
 
+data class LibraryArtistPick(
+    val artistKey: String,
+    val displayName: String,
+    val artworkUrl: String?,
+    val trackCount: Int
+)
+
 enum class QuickPickKind { FAVORITES, PLAYLIST, DAILY_MIX, ARTIST }
 
 data class QuickPickItem(
@@ -587,5 +802,6 @@ data class QuickPickItem(
     val artworkUri: String?,
     val trackCount: Int,
     val playlistId: Long? = null,
-    val tracks: List<Track> = emptyList()
+    val tracks: List<Track> = emptyList(),
+    val artworkUris: List<String> = emptyList()
 )

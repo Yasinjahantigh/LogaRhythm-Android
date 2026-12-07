@@ -2,5 +2,6 @@
 <paths>
     <cache-path name="updates" path="updates/" />
     <cache-path name="share_cards" path="share_cards/" />
+    <cache-path name="share_videos" path="share_videos/" />
     <cache-path name="logs" path="logs/" />
 </paths>

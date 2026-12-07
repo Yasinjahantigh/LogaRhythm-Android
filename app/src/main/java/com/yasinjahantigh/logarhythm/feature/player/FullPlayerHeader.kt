@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Edit
@@ -25,9 +26,11 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -55,8 +58,8 @@ import com.yasinjahantigh.logarhythm.ui.components.ArtworkImage
 
 /**
  * Slim header: collapse on the left, a live "Now playing" label (with the equaliser) and the
- * album in the middle, and one overflow menu on the right. Lyrics, queue, timer and speed moved
- * down to [PlayerQuickActions] where the thumb is; everything else lives in the menu.
+ * album in the middle, and one overflow menu on the right. Lyrics, queue, timer and audio output
+ * live down in [PlayerQuickActions] where the thumb is; speed and other secondary tools live in the menu.
  */
 @Composable
 fun FullPlayerHeader(
@@ -73,6 +76,8 @@ fun FullPlayerHeader(
     onShareSong: () -> Unit,
     onEditSongDetails: () -> Unit,
     modifier: Modifier = Modifier,
+    speedLabel: String? = null,
+    onOpenSpeed: (() -> Unit)? = null,
     abLoopLabel: String? = null,
     onToggleAbLoop: () -> Unit = {},
     onOpenCarMode: () -> Unit = {},
@@ -81,7 +86,11 @@ fun FullPlayerHeader(
     nextTrackTitle: String? = null,
     nextTrackArtworkUri: String? = null,
     showNextInHeader: Boolean = true,
-    onOpenQueue: (() -> Unit)? = null
+    onOpenQueue: (() -> Unit)? = null,
+    isFloatingModeActive: Boolean = false,
+    onToggleFloatingMode: (() -> Unit)? = null,
+    momentsCount: Int = 0,
+    onOpenSongMoments: (() -> Unit)? = null
 ) {
     var showMoreMenu by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
@@ -171,26 +180,63 @@ fun FullPlayerHeader(
             }
         }
 
-        Box {
-            IconButton(
-                onClick = { showMoreMenu = true },
-                modifier = Modifier.size(48.dp).testTag("player_more_options_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = stringResource(R.string.player_more_options),
-                    tint = scheme.onSurface
-                )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onToggleFloatingMode != null) {
+                IconButton(
+                    onClick = onToggleFloatingMode,
+                    modifier = Modifier.size(48.dp).testTag("player_floating_mode_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PictureInPictureAlt,
+                        contentDescription = stringResource(R.string.floating_lyrics_action),
+                        tint = if (isFloatingModeActive) scheme.primary else scheme.onSurface.copy(alpha = 0.80f),
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
             }
-            DropdownMenu(
-                expanded = showMoreMenu,
-                onDismissRequest = { showMoreMenu = false }
-            ) {
+            Box {
+                IconButton(
+                    onClick = { showMoreMenu = true },
+                    modifier = Modifier.size(48.dp).testTag("player_more_options_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = stringResource(R.string.player_more_options),
+                        tint = scheme.onSurface
+                    )
+                }
+                DropdownMenu(
+                    expanded = showMoreMenu,
+                    onDismissRequest = { showMoreMenu = false }
+                ) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.action_add_to_playlist)) },
                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAddCheck, contentDescription = null) },
                     onClick = { showMoreMenu = false; onAddToPlaylist() }
                 )
+                if (onOpenSongMoments != null) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (momentsCount > 0) {
+                                    "${stringResource(R.string.song_moments_title)} ($momentsCount)"
+                                } else {
+                                    stringResource(R.string.song_moments_title)
+                                },
+                                color = if (momentsCount > 0) scheme.primary else scheme.onSurface
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.BookmarkAdd,
+                                contentDescription = null,
+                                tint = if (momentsCount > 0) scheme.primary else scheme.onSurfaceVariant
+                            )
+                        },
+                        onClick = { showMoreMenu = false; onOpenSongMoments() },
+                        modifier = Modifier.testTag("player_menu_song_moments")
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.player_menu_start_radio)) },
                     leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
@@ -211,6 +257,29 @@ fun FullPlayerHeader(
                     leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null) },
                     onClick = { showMoreMenu = false; onOpenEqualizer() }
                 )
+                if (onOpenSpeed != null) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (speedLabel != null) {
+                                    "${stringResource(R.string.player_menu_speed)} · $speedLabel"
+                                } else {
+                                    stringResource(R.string.player_menu_speed)
+                                },
+                                color = if (speedLabel != null) scheme.primary else scheme.onSurface
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = null,
+                                tint = if (speedLabel != null) scheme.primary else scheme.onSurfaceVariant
+                            )
+                        },
+                        onClick = { showMoreMenu = false; onOpenSpeed() },
+                        modifier = Modifier.testTag("player_menu_speed")
+                    )
+                }
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -226,6 +295,29 @@ fun FullPlayerHeader(
                     leadingIcon = { Icon(Icons.Default.DirectionsCar, contentDescription = null) },
                     onClick = { showMoreMenu = false; onOpenCarMode() }
                 )
+                if (onToggleFloatingMode != null) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (isFloatingModeActive) {
+                                    "${stringResource(R.string.floating_lyrics_action)} · ${stringResource(R.string.floating_lyrics_active_badge)}"
+                                } else {
+                                    stringResource(R.string.floating_lyrics_action)
+                                },
+                                color = if (isFloatingModeActive) scheme.primary else scheme.onSurface
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.PictureInPictureAlt,
+                                contentDescription = null,
+                                tint = if (isFloatingModeActive) scheme.primary else scheme.onSurfaceVariant
+                            )
+                        },
+                        onClick = { showMoreMenu = false; onToggleFloatingMode() },
+                        modifier = Modifier.testTag("player_menu_floating_mode")
+                    )
+                }
                 HorizontalDivider(modifier = Modifier)
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.action_edit_track_info)) },
@@ -274,6 +366,7 @@ fun FullPlayerHeader(
                         modifier = Modifier.testTag("player_menu_delete_song")
                     )
                 }
+            }
             }
         }
     }

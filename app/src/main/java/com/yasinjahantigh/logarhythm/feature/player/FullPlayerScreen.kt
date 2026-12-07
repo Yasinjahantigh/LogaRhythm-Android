@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -50,6 +52,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Person
@@ -115,6 +118,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.produceState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.Canvas
 import androidx.compose.animation.core.animateFloatAsState
@@ -132,7 +136,9 @@ import com.yasinjahantigh.logarhythm.core.utils.ArtworkColorExtractor
 import com.yasinjahantigh.logarhythm.core.utils.FileUtils
 import com.yasinjahantigh.logarhythm.core.utils.TimeUtils
 import com.yasinjahantigh.logarhythm.core.utils.rememberMediaStoreConsent
+import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.model.Track
+import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
 import com.yasinjahantigh.logarhythm.feature.equalizer.EqualizerScreen
 import com.yasinjahantigh.logarhythm.feature.lyrics.LyricsView
 import com.yasinjahantigh.logarhythm.feature.lyrics.LyricsViewModel
@@ -172,13 +178,22 @@ fun FullPlayerScreen(
         return
     }
 
-    val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
-    val queue by viewModel.queue.collectAsStateWithLifecycle()
-    val queueIndex by viewModel.queueIndex.collectAsStateWithLifecycle()
-    val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
+    val localTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
+    val localQueue by viewModel.queue.collectAsStateWithLifecycle()
+    val localQueueIndex by viewModel.queueIndex.collectAsStateWithLifecycle()
+    val localIsPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
     // Deliberately NOT read here: position ticks twice a second and would recompose this whole screen.
-    val positionState = viewModel.position.collectAsStateWithLifecycle()
-    val durationMs by viewModel.duration.collectAsStateWithLifecycle()
+    val localPositionState = viewModel.position.collectAsStateWithLifecycle()
+    val localDurationMs by viewModel.duration.collectAsStateWithLifecycle()
+    val controlledRemoteDeviceId by viewModel.controlledRemoteDeviceId.collectAsStateWithLifecycle()
+    val remotePeers by viewModel.remotePeers.collectAsStateWithLifecycle()
+    val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+    val allLocalTracks by viewModel.allLocalTracks.collectAsStateWithLifecycle()
+    val activeRemotePeer = remember(controlledRemoteDeviceId, remotePeers) {
+        controlledRemoteDeviceId?.let { id -> remotePeers.firstOrNull { it.deviceId == id } }
+    }
+    val activeRemoteState = activeRemotePeer?.listeningState
+    val isRemoteControlling = activeRemotePeer != null && activeRemoteState != null
     val shuffle by viewModel.shuffle.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     val isFavorite by viewModel.isFavorite.collectAsStateWithLifecycle()
@@ -191,6 +206,9 @@ fun FullPlayerScreen(
     val sleepTimerRemainingMs by viewModel.sleepTimerRemainingMs.collectAsStateWithLifecycle()
     val sleepTimerRemainingTracks by viewModel.sleepTimerRemainingTracks.collectAsStateWithLifecycle()
     val isSleepTimerEndOfTrack by viewModel.isSleepTimerEndOfTrack.collectAsStateWithLifecycle()
+    val sleepTimerSmartFadeEnabled by viewModel.sleepTimerSmartFadeEnabled.collectAsStateWithLifecycle()
+    val currentTrackMoments by viewModel.currentTrackMoments.collectAsStateWithLifecycle()
+    val momentTimestampsMs = remember(currentTrackMoments) { currentTrackMoments.map { it.timestampMs } }
     val playlists by playlistViewModel.playlists.collectAsStateWithLifecycle()
     val artistSplitConfig by artistSplitViewModel.config.collectAsStateWithLifecycle()
 
@@ -200,6 +218,12 @@ fun FullPlayerScreen(
     val artistsInfo by viewModel.currentArtistsInfo.collectAsStateWithLifecycle()
     val uiVisibility by viewModel.uiVisibility.collectAsStateWithLifecycle()
     val isInstrumentalSilence by lyricsViewModel.isInstrumentalSilence.collectAsStateWithLifecycle()
+    val isFloatingModeActive by viewModel.isFloatingModeActive.collectAsStateWithLifecycle()
+    val onToggleFloatingMode = com.yasinjahantigh.logarhythm.feature.floating.rememberFloatingModeController(
+        isFloatingActive = isFloatingModeActive,
+        onToggleFloating = viewModel::toggleFloatingMode,
+        onStartFloating = viewModel::startFloatingMode
+    )
 
     var showLyrics by remember { mutableStateOf(false) }
     LaunchedEffect(showLyrics) {
@@ -216,9 +240,172 @@ fun FullPlayerScreen(
     var showSongShareSheet by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var showAboutArtistSheet by remember { mutableStateOf(false) }
+    var showSongMomentsSheet by remember { mutableStateOf(false) }
+    var previewedMoment by remember { mutableStateOf<com.yasinjahantigh.logarhythm.data.room.SongMomentEntity?>(null) }
     var isCarMode by remember { mutableStateOf(false) }
 
-    val track = currentTrack
+    val resolvedRemoteArtworkUrl by produceState<String?>(
+        initialValue = activeRemoteState?.artworkUrl?.takeIf { it.isNotBlank() },
+        activeRemoteState?.artist,
+        activeRemoteState?.title,
+        activeRemoteState?.artworkUrl
+    ) {
+        val direct = activeRemoteState?.artworkUrl?.takeIf { it.isNotBlank() }
+        value = if (direct != null) {
+            direct
+        } else if (activeRemoteState != null) {
+            viewModel.resolveRemoteArtworkUrl(activeRemoteState.artist, activeRemoteState.title)
+        } else {
+            null
+        }
+    }
+    val remoteSyntheticTrack = remember(activeRemotePeer?.deviceId, activeRemoteState, allLocalTracks, resolvedRemoteArtworkUrl) {
+        val ls = activeRemoteState ?: return@remember null
+        val matchId = SyncTrackMatcher.buildIndex(allLocalTracks)
+            .match(ls.artist, ls.title, ls.durationMs).localTrackId
+        val matched = matchId?.let { id -> allLocalTracks.firstOrNull { it.id == id } }
+        matched?.copy(artworkUri = matched.artworkUri ?: resolvedRemoteArtworkUrl)
+            ?: Track(
+                id = "remote_${activeRemotePeer?.deviceId.orEmpty()}_${ls.artist}_${ls.title}",
+                title = ls.title,
+                artist = ls.artist,
+                album = ls.album,
+                durationMs = ls.durationMs.coerceAtLeast(1L),
+                artworkUri = resolvedRemoteArtworkUrl,
+                sourceType = SourceType.WEB,
+                uri = ""
+            )
+    }
+    val remotePositionState = produceState(
+        initialValue = activeRemoteState?.estimatedPositionMs() ?: 0L,
+        isRemoteControlling,
+        activeRemoteState?.positionMs,
+        activeRemoteState?.isPlaying,
+        activeRemoteState?.updatedAtMs,
+        activeRemoteState?.title
+    ) {
+        val ls = activeRemoteState
+        if (!isRemoteControlling || ls == null) {
+            value = 0L
+            return@produceState
+        }
+        value = ls.estimatedPositionMs()
+        while (ls.isPlaying) {
+            kotlinx.coroutines.delay(250L)
+            value = ls.estimatedPositionMs()
+        }
+    }
+    val jamFallback = syncState.jamFallbackDisplay
+    val isJamCoverLyricsMode = !isRemoteControlling &&
+        syncState.jamRole == com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole.LISTENER &&
+        jamFallback != null
+    val jamFallbackTrack = remember(jamFallback) {
+        jamFallback?.let { fb ->
+            Track(
+                id = "jam_fb_${fb.track.artist}_${fb.track.title}",
+                title = fb.track.title,
+                artist = fb.track.artist,
+                album = fb.track.album,
+                durationMs = fb.track.durationMs.coerceAtLeast(1L),
+                artworkUri = fb.artworkUrl,
+                sourceType = SourceType.WEB,
+                uri = ""
+            )
+        }
+    }
+    val jamPositionState = produceState(
+        initialValue = syncState.activeJam?.expectedPositionMs(System.currentTimeMillis() + syncState.jamClockOffsetMs) ?: 0L,
+        isJamCoverLyricsMode,
+        syncState.activeJam?.rev,
+        syncState.activeJam?.isPlaying,
+        syncState.activeJam?.positionMs,
+        syncState.jamClockOffsetMs
+    ) {
+        val jam = syncState.activeJam
+        if (!isJamCoverLyricsMode || jam == null) {
+            value = 0L
+            return@produceState
+        }
+        value = jam.expectedPositionMs(System.currentTimeMillis() + syncState.jamClockOffsetMs)
+        while (jam.isPlaying) {
+            kotlinx.coroutines.delay(250L)
+            value = jam.expectedPositionMs(System.currentTimeMillis() + syncState.jamClockOffsetMs)
+        }
+    }
+    val track = when {
+        isRemoteControlling -> remoteSyntheticTrack
+        isJamCoverLyricsMode -> jamFallbackTrack
+        else -> localTrack
+    }
+    val remoteQueue = remember(activeRemoteState?.queue, allLocalTracks) {
+        val ls = activeRemoteState ?: return@remember emptyList()
+        val idx = SyncTrackMatcher.buildIndex(allLocalTracks)
+        ls.queue.mapIndexed { qIdx, qt ->
+            val mId = idx.match(qt.artist, qt.title, qt.durationMs).localTrackId
+            mId?.let { id -> allLocalTracks.firstOrNull { it.id == id } }
+                ?: Track(
+                    id = "remote_q_${qIdx}_${qt.artist}_${qt.title}",
+                    title = qt.title,
+                    artist = qt.artist,
+                    album = qt.album,
+                    durationMs = qt.durationMs,
+                    artworkUri = qt.artworkUrl.ifBlank { null },
+                    sourceType = SourceType.WEB,
+                    uri = ""
+                )
+        }
+    }
+    val queue = if (isRemoteControlling && remoteQueue.isNotEmpty()) remoteQueue else localQueue
+    val queueIndex = if (isRemoteControlling && remoteQueue.isNotEmpty()) {
+        (activeRemoteState?.queueIndex ?: 0).coerceIn(0, (remoteQueue.size - 1).coerceAtLeast(0))
+    } else localQueueIndex
+    val isPlaying = when {
+        isRemoteControlling -> activeRemoteState?.isPlaying == true
+        isJamCoverLyricsMode -> syncState.activeJam?.isPlaying == true
+        else -> localIsPlaying
+    }
+    val positionState = when {
+        isRemoteControlling -> remotePositionState
+        isJamCoverLyricsMode -> jamPositionState
+        else -> localPositionState
+    }
+    val durationMs = when {
+        isRemoteControlling -> activeRemoteState?.durationMs ?: 0L
+        isJamCoverLyricsMode -> jamFallback?.track?.durationMs ?: 0L
+        else -> localDurationMs
+    }
+    val onPlayerSeek: (Long) -> Unit = { pos ->
+        val peerId = activeRemotePeer?.deviceId
+        if (isRemoteControlling && peerId != null) {
+            viewModel.sendRemoteCommand(peerId, "seek", pos)
+        } else {
+            viewModel.seekTo(pos)
+        }
+    }
+    val onPlayerTogglePlayPause: () -> Unit = {
+        val peerId = activeRemotePeer?.deviceId
+        if (isRemoteControlling && peerId != null) {
+            viewModel.sendRemoteCommand(peerId, if (isPlaying) "pause" else "play")
+        } else {
+            viewModel.togglePlayPause()
+        }
+    }
+    val onPlayerNext: () -> Unit = {
+        val peerId = activeRemotePeer?.deviceId
+        if (isRemoteControlling && peerId != null) {
+            viewModel.sendRemoteCommand(peerId, "next")
+        } else {
+            viewModel.next()
+        }
+    }
+    val onPlayerPrevious: () -> Unit = {
+        val peerId = activeRemotePeer?.deviceId
+        if (isRemoteControlling && peerId != null) {
+            viewModel.sendRemoteCommand(peerId, "previous")
+        } else {
+            viewModel.previous()
+        }
+    }
     val nextTrack = remember(queue, queueIndex) { queue.getOrNull(queueIndex + 1) }
     val silencePulseActive = isPlaying && isInstrumentalSilence
     val context = LocalContext.current
@@ -243,6 +430,11 @@ fun FullPlayerScreen(
                 showAudioOutputSheet = false
                 viewModel.openSystemAudioOutputSwitcher(context)
             },
+            remotePeers = remotePeers,
+            controlledRemoteDeviceId = controlledRemoteDeviceId,
+            onSelectRemoteDevice = { deviceId ->
+                viewModel.selectRemoteDevice(deviceId)
+            },
             onDismiss = { showAudioOutputSheet = false }
         )
     }
@@ -265,9 +457,9 @@ fun FullPlayerScreen(
             track = track,
             isPlaying = isPlaying,
             isFavorite = isFavorite,
-            onTogglePlayPause = viewModel::togglePlayPause,
-            onPrevious = viewModel::previous,
-            onNext = viewModel::next,
+            onTogglePlayPause = onPlayerTogglePlayPause,
+            onPrevious = onPlayerPrevious,
+            onNext = onPlayerNext,
             onToggleFavorite = viewModel::toggleFavorite,
             onExit = { isCarMode = false }
         )
@@ -282,7 +474,78 @@ fun FullPlayerScreen(
             onSetTimerTracks = viewModel::setSleepTimerTracks,
             onSetEndOfTrack = viewModel::setSleepTimerEndOfTrack,
             onCancelTimer = viewModel::cancelSleepTimer,
+            smartFadeEnabled = sleepTimerSmartFadeEnabled,
+            onToggleSmartFade = viewModel::setSleepTimerSmartFadeEnabled,
             onDismiss = { showSleepTimerDialog = false }
+        )
+    }
+
+    if (showSongMomentsSheet && track != null) {
+        SongMomentsSheet(
+            track = track,
+            currentPositionMs = positionState.value,
+            moments = currentTrackMoments,
+            onAddMoment = { ts, note, photoUri ->
+                viewModel.addSongMoment(track.id, ts, note, photoUri)
+            },
+            onJumpToMoment = viewModel::seekTo,
+            onDeleteMoment = viewModel::deleteSongMoment,
+            onDismiss = { showSongMomentsSheet = false }
+        )
+    }
+
+    previewedMoment?.let { moment ->
+        AlertDialog(
+            onDismissRequest = { previewedMoment = null },
+            title = {
+                Text("${stringResource(R.string.song_moment_popup_label)} · ${TimeUtils.formatDuration(moment.timestampMs)}")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!moment.photoPath.isNullOrBlank()) {
+                        AsyncImage(
+                            model = File(moment.photoPath),
+                            contentDescription = stringResource(R.string.song_moments_photo_cd),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                        )
+                    }
+                    if (moment.note.isNotBlank()) {
+                        Text(
+                            text = moment.note,
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onPlayerSeek(moment.timestampMs)
+                        previewedMoment = null
+                    }
+                ) {
+                    Text(TimeUtils.formatDuration(moment.timestampMs))
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            previewedMoment = null
+                            showSongMomentsSheet = true
+                        }
+                    ) {
+                        Text(stringResource(R.string.song_moments_title))
+                    }
+                    TextButton(onClick = { previewedMoment = null }) {
+                        Text(stringResource(R.string.btn_close))
+                    }
+                }
+            }
         )
     }
 
@@ -458,10 +721,18 @@ fun FullPlayerScreen(
         else -> stringResource(R.string.player_ab_loop_clear)
     }
 
-    val onRewind10 = { viewModel.seekTo((positionState.value - 10_000L).coerceAtLeast(0L)) }
-    val onForward10 = { viewModel.seekTo((positionState.value + 10_000L).coerceAtMost(durationMs)) }
+    val onRewind10 = { onPlayerSeek((positionState.value - 10_000L).coerceAtLeast(0L)) }
+    val onForward10 = { onPlayerSeek((positionState.value + 10_000L).coerceAtMost(durationMs.coerceAtLeast(0L))) }
 
     val primaryArtistPhotoUri = artistsInfo.firstOrNull()?.photoUri
+    val isExternalAudioOutput = isRemoteControlling || audioOutputState.activeKind != com.yasinjahantigh.logarhythm.playback.AudioOutputKind.SPEAKER
+    val outputActionIcon = if (isRemoteControlling) Icons.Default.Devices else audioOutputState.activeKind.icon()
+    val outputActionLabel = when {
+        isRemoteControlling && activeRemotePeer != null -> activeRemotePeer.deviceName
+        isExternalAudioOutput && audioOutputState.activeName.isNotBlank() -> audioOutputState.activeName
+        else -> stringResource(R.string.player_action_devices)
+    }
+    val showFallbackOutputButton = uiVisibility.playerShowOutputButton && !uiVisibility.playerShowQuickActions
 
     // The middle of the screen: big artwork, or lyrics (with a compact song row in portrait).
     val stage: @Composable (Modifier, Boolean) -> Unit = { stageModifier, compactIdentity ->
@@ -486,7 +757,7 @@ fun FullPlayerScreen(
                                 isFavorite = isFavorite,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 audioOutputState = audioOutputState,
-                                onOpenAudioOutput = if (uiVisibility.playerShowOutputButton) {
+                                onOpenAudioOutput = if (showFallbackOutputButton) {
                                     { showAudioOutputSheet = true }
                                 } else null,
                                 artistPhotoUri = primaryArtistPhotoUri,
@@ -494,22 +765,40 @@ fun FullPlayerScreen(
                                 onOpenAboutArtist = { showAboutArtistSheet = true }
                             )
                         }
-                        LyricsView(
-                            viewModel = lyricsViewModel,
-                            onNext = viewModel::next,
-                            onPrevious = viewModel::previous,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                                .padding(top = 4.dp, bottom = 8.dp)
-                        )
+                        if (isJamCoverLyricsMode) {
+                            JamFallbackLyricsPanel(
+                                lyrics = jamFallback?.lyrics,
+                                isLoading = jamFallback?.isLoading == true,
+                                positionMs = jamPositionState.value,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .padding(top = 4.dp, bottom = 8.dp)
+                            )
+                        } else {
+                            LyricsView(
+                                viewModel = lyricsViewModel,
+                                onNext = onPlayerNext,
+                                onPrevious = onPlayerPrevious,
+                                isFloatingModeActive = isFloatingModeActive,
+                                onToggleFloatingMode = onToggleFloatingMode,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .padding(top = 4.dp, bottom = 8.dp)
+                            )
+                        }
                     }
                 } else {
                     BoxWithConstraints(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
-                        val artworkSize = minOf(maxWidth, maxHeight - 8.dp, 430.dp).coerceAtLeast(132.dp)
+                        val artworkSize = minOf(
+                            maxWidth,
+                            maxHeight - 8.dp,
+                            if (maxWidth >= 520.dp) 460.dp else 430.dp
+                        ).coerceAtLeast(132.dp)
                         PlayerArtwork(
                             track = track,
                             isPlaying = isPlaying,
@@ -521,7 +810,7 @@ fun FullPlayerScreen(
                             doubleTapSeekEnabled = doubleTapSeekEnabled,
                             positionProvider = { positionState.value },
                             durationMs = durationMs,
-                            onSeek = viewModel::seekTo,
+                            onSeek = onPlayerSeek,
                             onRewind10 = onRewind10,
                             onForward10 = onForward10,
                             onCommit = viewModel::commitCoverPeek,
@@ -549,7 +838,8 @@ fun FullPlayerScreen(
             )
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                val isLandscapeLayout = maxWidth > maxHeight || maxWidth >= 700.dp
+                // Only use side-by-side layout when actually landscape; portrait tablets stay single-column.
+                val isLandscapeLayout = maxWidth > maxHeight && maxWidth >= 540.dp
 
                 Column(
                     modifier = Modifier
@@ -594,6 +884,8 @@ fun FullPlayerScreen(
                             }
                         },
                         onEditSongDetails = { track?.let { onNavigateToTagEditor(it.id) } },
+                        speedLabel = speedLabel,
+                        onOpenSpeed = { showSpeedDialog = true },
                         abLoopLabel = abLoopMenuLabel,
                         onToggleAbLoop = viewModel::toggleAbLoopMarker,
                         onOpenCarMode = { isCarMode = true },
@@ -608,8 +900,74 @@ fun FullPlayerScreen(
                         nextTrackTitle = nextTrack?.title.cleanMetaOrNull(),
                         nextTrackArtworkUri = nextTrack?.artworkUri,
                         showNextInHeader = uiVisibility.playerShowUpNextHeader,
-                        onOpenQueue = viewModel::openQueue
+                        onOpenQueue = viewModel::openQueue,
+                        isFloatingModeActive = isFloatingModeActive,
+                        onToggleFloatingMode = onToggleFloatingMode,
+                        momentsCount = currentTrackMoments.size,
+                        onOpenSongMoments = if (track != null && !isRemoteControlling && !isJamCoverLyricsMode) {
+                            { showSongMomentsSheet = true }
+                        } else null
                     )
+
+                    JamPlayerLookaheadBanner(
+                        syncState = syncState,
+                        isJamCoverLyricsMode = isJamCoverLyricsMode,
+                        onDownloadCurrent = viewModel::downloadCurrentJamTrack,
+                        onDownloadUpcoming = viewModel::downloadUpcomingJamTrack,
+                        onSkipToShared = viewModel::skipJamToSharedTrack
+                    )
+
+                    if (isRemoteControlling && activeRemotePeer != null) {
+                        Surface(
+                            color = Color(0xFF1DB954).copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, Color(0xFF1DB954).copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Devices,
+                                    contentDescription = null,
+                                    tint = Color(0xFF1DB954),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.sync_controlling_remote, activeRemotePeer.deviceName),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { viewModel.handoffFromPeer(activeRemotePeer) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.sync_handoff_continue_here),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF1DB954),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { viewModel.selectRemoteDevice(null) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.sync_back_to_this_phone),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     if (!showLyrics) {
                         com.yasinjahantigh.logarhythm.ui.components.FeatureMicroTip(
@@ -649,7 +1007,7 @@ fun FullPlayerScreen(
                                     isFavorite = isFavorite,
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     audioOutputState = audioOutputState,
-                                    onOpenAudioOutput = if (uiVisibility.playerShowOutputButton) {
+                                    onOpenAudioOutput = if (showFallbackOutputButton) {
                                         { showAudioOutputSheet = true }
                                     } else null,
                                     showFormatBadge = uiVisibility.playerShowFormatBadge,
@@ -663,20 +1021,24 @@ fun FullPlayerScreen(
                                     trackKey = track?.id.orEmpty(),
                                     showRemainingTime = showRemainingTime,
                                     onRemainingTimeClick = { showRemainingTime = !showRemainingTime },
-                                    onSeek = viewModel::seekTo,
+                                    onSeek = onPlayerSeek,
                                     onRewind10 = onRewind10,
                                     onForward10 = onForward10,
                                     showSeekButtons = uiVisibility.playerShowSeekButtons,
                                     useWaveform = uiVisibility.playerWaveformSeekbar,
+                                    momentTimestampsMs = momentTimestampsMs,
+                                    onMomentPinClick = { ts ->
+                                        previewedMoment = currentTrackMoments.minByOrNull { abs(it.timestampMs - ts) }
+                                    },
                                     modifier = Modifier.padding(top = 6.dp)
                                 )
                                 FullPlayerControls(
                                     isPlaying = isPlaying,
                                     shuffle = shuffle,
                                     repeatMode = repeatMode,
-                                    onTogglePlayPause = viewModel::togglePlayPause,
-                                    onPrevious = viewModel::previous,
-                                    onNext = viewModel::next,
+                                    onTogglePlayPause = onPlayerTogglePlayPause,
+                                    onPrevious = onPlayerPrevious,
+                                    onNext = onPlayerNext,
                                     onToggleShuffle = viewModel::toggleShuffle,
                                     onCycleRepeat = viewModel::cycleRepeat,
                                     modifier = Modifier.padding(vertical = 8.dp),
@@ -688,14 +1050,24 @@ fun FullPlayerScreen(
                                         onToggleLyrics = { showLyrics = !showLyrics },
                                         timerLabel = timerLabel,
                                         onOpenTimer = { showSleepTimerDialog = true },
-                                        speedLabel = speedLabel,
-                                        onOpenSpeed = { showSpeedDialog = true },
-                                        onOpenQueue = viewModel::openQueue
+                                        outputIcon = outputActionIcon,
+                                        outputLabel = outputActionLabel,
+                                        outputActive = isExternalAudioOutput,
+                                        onOpenAudioOutput = { showAudioOutputSheet = true },
+                                        onOpenQueue = viewModel::openQueue,
+                                        showOutputAction = uiVisibility.playerShowOutputButton
                                     )
                                 }
                             }
                         }
                     } else {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .widthIn(max = 580.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
                         stage(Modifier.fillMaxWidth().weight(1f), true)
 
                         if (!showLyrics) {
@@ -705,7 +1077,7 @@ fun FullPlayerScreen(
                                 isFavorite = isFavorite,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 audioOutputState = audioOutputState,
-                                onOpenAudioOutput = if (uiVisibility.playerShowOutputButton) {
+                                onOpenAudioOutput = if (showFallbackOutputButton) {
                                     { showAudioOutputSheet = true }
                                 } else null,
                                 showFormatBadge = uiVisibility.playerShowFormatBadge,
@@ -745,17 +1117,27 @@ fun FullPlayerScreen(
                             }
                         }
 
+                        LiveMomentPopupBanner(
+                            moments = currentTrackMoments,
+                            positionState = positionState,
+                            onMomentClick = { previewedMoment = it }
+                        )
+
                         PlaybackTimeline(
                             positionState = positionState,
                             durationMs = durationMs,
                             trackKey = track?.id.orEmpty(),
                             showRemainingTime = showRemainingTime,
                             onRemainingTimeClick = { showRemainingTime = !showRemainingTime },
-                            onSeek = viewModel::seekTo,
+                            onSeek = onPlayerSeek,
                             onRewind10 = onRewind10,
                             onForward10 = onForward10,
                             showSeekButtons = uiVisibility.playerShowSeekButtons,
                             useWaveform = uiVisibility.playerWaveformSeekbar,
+                            momentTimestampsMs = momentTimestampsMs,
+                            onMomentPinClick = { ts ->
+                                previewedMoment = currentTrackMoments.minByOrNull { abs(it.timestampMs - ts) }
+                            },
                             modifier = Modifier.padding(top = 8.dp)
                         )
 
@@ -763,9 +1145,9 @@ fun FullPlayerScreen(
                             isPlaying = isPlaying,
                             shuffle = shuffle,
                             repeatMode = repeatMode,
-                            onTogglePlayPause = viewModel::togglePlayPause,
-                            onPrevious = viewModel::previous,
-                            onNext = viewModel::next,
+                            onTogglePlayPause = onPlayerTogglePlayPause,
+                            onPrevious = onPlayerPrevious,
+                            onNext = onPlayerNext,
                             onToggleShuffle = viewModel::toggleShuffle,
                             onCycleRepeat = viewModel::cycleRepeat,
                             modifier = Modifier.padding(top = 6.dp, bottom = 14.dp)
@@ -777,11 +1159,15 @@ fun FullPlayerScreen(
                                 onToggleLyrics = { showLyrics = !showLyrics },
                                 timerLabel = timerLabel,
                                 onOpenTimer = { showSleepTimerDialog = true },
-                                speedLabel = speedLabel,
-                                onOpenSpeed = { showSpeedDialog = true },
+                                outputIcon = outputActionIcon,
+                                outputLabel = outputActionLabel,
+                                outputActive = isExternalAudioOutput,
+                                onOpenAudioOutput = { showAudioOutputSheet = true },
                                 onOpenQueue = viewModel::openQueue,
+                                showOutputAction = uiVisibility.playerShowOutputButton,
                                 modifier = Modifier.padding(bottom = 6.dp)
                             )
+                        }
                         }
                     }
                 }
@@ -797,6 +1183,61 @@ fun FullPlayerScreen(
  * GPU blur and made the player feel heavy on mid-range phones.
  */
 private val HeroArtworkShape = RoundedCornerShape(32.dp)
+
+@Composable
+private fun LiveMomentPopupBanner(
+    moments: List<com.yasinjahantigh.logarhythm.data.room.SongMomentEntity>,
+    positionState: State<Long>,
+    onMomentClick: (com.yasinjahantigh.logarhythm.data.room.SongMomentEntity) -> Unit
+) {
+    if (moments.isEmpty()) return
+    val pos = positionState.value
+    val activeMoment = moments.firstOrNull { pos in (it.timestampMs - 400L)..(it.timestampMs + 3_500L) }
+    androidx.compose.animation.AnimatedVisibility(visible = activeMoment != null) {
+        val m = activeMoment ?: return@AnimatedVisibility
+        Surface(
+            onClick = { onMomentClick(m) },
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.92f),
+            tonalElevation = 4.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (!m.photoPath.isNullOrBlank()) {
+                    AsyncImage(
+                        model = File(m.photoPath),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp))
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${stringResource(R.string.song_moment_popup_label)} · ${TimeUtils.formatDuration(m.timestampMs)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                    )
+                    if (m.note.isNotBlank()) {
+                        Text(
+                            text = m.note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun PlayerBackdrop(
@@ -1109,263 +1550,6 @@ private fun PlayerArtwork(
 }
 
 @Composable
-private fun FavoriteButton(
-    isFavorite: Boolean,
-    onToggleFavorite: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val scheme = MaterialTheme.colorScheme
-    val haptic = LocalHapticFeedback.current
-    val favoriteContainer by animateColorAsState(
-        targetValue = if (isFavorite) scheme.primary.copy(alpha = 0.20f) else scheme.onSurface.copy(alpha = 0.08f),
-        animationSpec = tween(250),
-        label = "favorite_container"
-    )
-    val heartScale by animateFloatAsState(
-        targetValue = if (isFavorite) 1.16f else 1f,
-        animationSpec = spring(dampingRatio = 0.45f, stiffness = 400f),
-        label = "favorite_scale"
-    )
-    IconButton(
-        onClick = {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            onToggleFavorite()
-        },
-        modifier = modifier
-            .size(42.dp)
-            .background(favoriteContainer, CircleShape)
-            .testTag("player_favorite_button")
-    ) {
-        Icon(
-            imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-            contentDescription = stringResource(if (isFavorite) R.string.cd_unfavorite else R.string.cd_favorite),
-            tint = if (isFavorite) scheme.primary else scheme.onSurface.copy(alpha = 0.78f),
-            modifier = Modifier
-                .size(21.dp)
-                .graphicsLayer {
-                    scaleX = heartScale
-                    scaleY = heartScale
-                }
-        )
-    }
-}
-
-@Composable
-private fun AudioOutputButton(
-    audioOutputState: com.yasinjahantigh.logarhythm.playback.AudioOutputState,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val scheme = MaterialTheme.colorScheme
-    val isExternal = audioOutputState.activeKind != com.yasinjahantigh.logarhythm.playback.AudioOutputKind.SPEAKER
-    val container by animateColorAsState(
-        targetValue = if (isExternal) scheme.primary.copy(alpha = 0.16f) else scheme.onSurface.copy(alpha = 0.08f),
-        animationSpec = tween(250),
-        label = "audio_output_container"
-    )
-    IconButton(
-        onClick = onClick,
-        modifier = modifier
-            .size(42.dp)
-            .background(container, CircleShape)
-            .testTag("player_audio_output_button")
-    ) {
-        Icon(
-            imageVector = audioOutputState.activeKind.icon(),
-            contentDescription = stringResource(R.string.cd_audio_output_switcher),
-            tint = if (isExternal) scheme.primary else scheme.onSurface.copy(alpha = 0.78f),
-            modifier = Modifier.size(20.dp)
-        )
-    }
-}
-
-@Composable
-private fun ArtistActionPill(
-    artistName: String,
-    artistPhotoUri: String?,
-    showArtistBadge: Boolean,
-    textStyle: androidx.compose.ui.text.TextStyle,
-    onClick: (() -> Unit)?,
-    modifier: Modifier = Modifier
-) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .then(
-                if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
-            )
-            .padding(vertical = 2.dp)
-    ) {
-        if (showArtistBadge) {
-            Box(
-                modifier = Modifier
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(scheme.primary.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!artistPhotoUri.isNullOrBlank()) {
-                    ArtworkImage(
-                        uri = artistPhotoUri,
-                        fallbackKey = artistName,
-                        shape = CircleShape,
-                        glyphSize = 10.sp,
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.Person,
-                        contentDescription = null,
-                        tint = scheme.primary,
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(6.dp))
-        }
-        Text(
-            text = artistName,
-            style = textStyle,
-            color = scheme.primary.copy(alpha = 0.94f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
-        )
-        if (onClick != null) {
-            Spacer(modifier = Modifier.width(2.dp))
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = stringResource(R.string.player_about_artist),
-                tint = scheme.primary.copy(alpha = 0.72f),
-                modifier = Modifier.size(16.dp)
-            )
-        }
-    }
-}
-
-/** Small song row shown above the lyrics (portrait), so the song is never anonymous. */
-@Composable
-private fun CompactTrackRow(
-    track: Track?,
-    isFavorite: Boolean,
-    onToggleFavorite: () -> Unit,
-    modifier: Modifier = Modifier,
-    audioOutputState: com.yasinjahantigh.logarhythm.playback.AudioOutputState = com.yasinjahantigh.logarhythm.playback.AudioOutputState(),
-    onOpenAudioOutput: (() -> Unit)? = null,
-    artistPhotoUri: String? = null,
-    showArtistBadge: Boolean = true,
-    onOpenAboutArtist: (() -> Unit)? = null
-) {
-    val title = track?.title.cleanMetaOrNull() ?: stringResource(R.string.unknown_title)
-    val artist = track?.artist.cleanMetaOrNull() ?: stringResource(R.string.unknown_artist)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        ArtworkImage(
-            uri = track?.artworkUri,
-            fallbackKey = title,
-            modifier = Modifier.size(56.dp),
-            shape = RoundedCornerShape(16.dp),
-            contentDescription = stringResource(R.string.cd_artwork, title)
-        )
-        Column(modifier = Modifier.weight(1f).padding(horizontal = 14.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            ArtistActionPill(
-                artistName = artist,
-                artistPhotoUri = artistPhotoUri,
-                showArtistBadge = showArtistBadge,
-                textStyle = MaterialTheme.typography.bodyMedium,
-                onClick = if (track != null) onOpenAboutArtist else null
-            )
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (onOpenAudioOutput != null) {
-                AudioOutputButton(audioOutputState = audioOutputState, onClick = onOpenAudioOutput)
-            }
-            FavoriteButton(isFavorite = isFavorite, onToggleFavorite = onToggleFavorite)
-        }
-    }
-}
-
-@Composable
-fun TrackIdentityAndActions(
-    track: Track?,
-    isFavorite: Boolean,
-    onToggleFavorite: () -> Unit,
-    modifier: Modifier = Modifier,
-    audioOutputState: com.yasinjahantigh.logarhythm.playback.AudioOutputState = com.yasinjahantigh.logarhythm.playback.AudioOutputState(),
-    onOpenAudioOutput: (() -> Unit)? = null,
-    showFormatBadge: Boolean = true,
-    showArtistBadge: Boolean = true,
-    artistPhotoUri: String? = null,
-    onOpenAboutArtist: (() -> Unit)? = null
-) {
-    val displayTitle = track?.title.cleanMetaOrNull() ?: stringResource(R.string.unknown_title)
-    val displayArtist = track?.artist.cleanMetaOrNull() ?: stringResource(R.string.unknown_artist)
-    val scheme = MaterialTheme.colorScheme
-
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(
-                text = displayTitle,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = scheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.basicMarquee(
-                    iterations = Int.MAX_VALUE,
-                    initialDelayMillis = 2400,
-                    spacing = MarqueeSpacing(48.dp),
-                    velocity = 28.dp
-                )
-            )
-            Spacer(modifier = Modifier.height(3.dp))
-            ArtistActionPill(
-                artistName = displayArtist,
-                artistPhotoUri = artistPhotoUri,
-                showArtistBadge = showArtistBadge,
-                textStyle = MaterialTheme.typography.titleMedium,
-                onClick = if (track != null) onOpenAboutArtist else null,
-                modifier = Modifier.testTag("player_about_artist_pill")
-            )
-            if (showFormatBadge) {
-                Spacer(modifier = Modifier.height(2.dp))
-                TrackFormatLabel(track)
-            }
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (onOpenAudioOutput != null) {
-                AudioOutputButton(audioOutputState = audioOutputState, onClick = onOpenAudioOutput)
-            }
-            FavoriteButton(isFavorite = isFavorite, onToggleFavorite = onToggleFavorite)
-        }
-    }
-}
-
-@Composable
 private fun FullPlayerSongDetailsDialog(
     track: Track,
     onDismiss: () -> Unit
@@ -1536,6 +1720,240 @@ private fun FullArtworkDialog(
                         tint = Color.White
                     )
                 }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun JamPlayerLookaheadBanner(
+    syncState: com.yasinjahantigh.logarhythm.data.sync.SyncRuntimeState,
+    isJamCoverLyricsMode: Boolean,
+    onDownloadCurrent: () -> Unit,
+    onDownloadUpcoming: (com.yasinjahantigh.logarhythm.domain.sync.SyncJamTrack) -> Unit,
+    onSkipToShared: () -> Unit
+) {
+    val role = syncState.jamRole
+    if (role == com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole.NONE) return
+
+    var dismissedUpcomingKey by remember { mutableStateOf<String?>(null) }
+    var dismissedHostKey by remember { mutableStateOf<String?>(null) }
+
+    val nextMissing = if (role == com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole.LISTENER) {
+        syncState.jamMissingQueueTracks.firstOrNull()
+    } else null
+    val nextMissingKey = nextMissing?.let { "${it.artist}|${it.title}" }
+
+    val hostCurrentMissing = if (role == com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole.HOST) {
+        syncState.jamMissingOnPeers
+    } else emptyList()
+    val hostNextMissing = if (role == com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole.HOST) {
+        syncState.jamNextMissingOnPeers
+    } else emptyList()
+    val hostBannerKey = when {
+        hostCurrentMissing.isNotEmpty() -> "cur_${syncState.activeJam?.track?.title}_${hostCurrentMissing.joinToString()}"
+        hostNextMissing.isNotEmpty() -> "next_${syncState.jamNextMissingTitle}_${hostNextMissing.joinToString()}"
+        else -> null
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (isJamCoverLyricsMode) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.jam_cover_lyrics_mode),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = onDownloadCurrent,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text(stringResource(R.string.jam_next_missing_download), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
+        if (nextMissing != null && nextMissingKey != dismissedUpcomingKey) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.jam_next_missing_prompt, nextMissing.title),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = { onDownloadUpcoming(nextMissing) },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text(stringResource(R.string.jam_next_missing_download), style = MaterialTheme.typography.labelSmall)
+                    }
+                    IconButton(
+                        onClick = { dismissedUpcomingKey = nextMissingKey },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = stringResource(R.string.close),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (hostBannerKey != null && hostBannerKey != dismissedHostKey) {
+            val msg = if (hostCurrentMissing.isNotEmpty()) {
+                stringResource(
+                    R.string.jam_host_peer_missing_current,
+                    hostCurrentMissing.joinToString(", "),
+                    syncState.activeJam?.track?.title.orEmpty()
+                )
+            } else {
+                stringResource(
+                    R.string.jam_host_peer_missing_next,
+                    hostNextMissing.joinToString(", "),
+                    syncState.jamNextMissingTitle.orEmpty()
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = onSkipToShared,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text(stringResource(R.string.jam_host_skip_shared), style = MaterialTheme.typography.labelSmall)
+                    }
+                    IconButton(
+                        onClick = { dismissedHostKey = hostBannerKey },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = stringResource(R.string.close),
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun JamFallbackLyricsPanel(
+    lyrics: com.yasinjahantigh.logarhythm.domain.model.Lyrics?,
+    isLoading: Boolean,
+    positionMs: Long,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        when {
+            isLoading -> androidx.compose.material3.CircularProgressIndicator()
+            lyrics != null && lyrics.isSynced && lyrics.lines.isNotEmpty() -> {
+                val effectivePos = positionMs + lyrics.offsetMs
+                val activeIdx = remember(effectivePos, lyrics.lines) {
+                    var found = -1
+                    for (i in lyrics.lines.indices) {
+                        if (lyrics.lines[i].timestampMs <= effectivePos) found = i else break
+                    }
+                    found
+                }
+                val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+                LaunchedEffect(activeIdx) {
+                    if (activeIdx >= 0) {
+                        runCatching { listState.animateScrollToItem(activeIdx, scrollOffset = -120) }
+                    }
+                }
+                androidx.compose.foundation.lazy.LazyColumn(
+                    state = listState,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 48.dp, horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(lyrics.lines.size) { idx ->
+                        val line = lyrics.lines[idx]
+                        val isActive = idx == activeIdx
+                        Text(
+                            text = line.text.ifBlank { "♪" },
+                            style = if (isActive) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isActive) 1f else 0.45f),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+            !lyrics?.plainText.isNullOrBlank() -> {
+                Text(
+                    text = lyrics?.plainText.orEmpty(),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp)
+                )
+            }
+            else -> {
+                Text(
+                    text = stringResource(R.string.lyrics_empty_title),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
             }
         }
     }
