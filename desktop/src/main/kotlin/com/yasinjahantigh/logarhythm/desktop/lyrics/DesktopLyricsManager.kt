@@ -1,7 +1,9 @@
 package com.yasinjahantigh.logarhythm.desktop.lyrics
 
 import com.yasinjahantigh.logarhythm.data.lyrics.CustomLyricsUrlProvider
+import com.yasinjahantigh.logarhythm.data.lyrics.LyricsCircuitBreaker
 import com.yasinjahantigh.logarhythm.data.lyrics.LyricsHttpClient
+import com.yasinjahantigh.logarhythm.data.lyrics.OnlineLyricsSearchEngine
 import com.yasinjahantigh.logarhythm.data.lyrics.OnlineLyricsSource
 import com.yasinjahantigh.logarhythm.data.sources.CustomLyricsSource
 import com.yasinjahantigh.logarhythm.data.sources.GeniusLyricsSource
@@ -10,26 +12,19 @@ import com.yasinjahantigh.logarhythm.data.sources.LrclibLyricsSource
 import com.yasinjahantigh.logarhythm.data.sources.LyricsOvhLyricsSource
 import com.yasinjahantigh.logarhythm.data.sources.NeteaseLyricsSource
 import com.yasinjahantigh.logarhythm.data.sync.SyncApiClient
-import com.yasinjahantigh.logarhythm.data.sync.SyncApiResult
 import com.yasinjahantigh.logarhythm.data.sync.SyncServerConfigProvider
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopDatabase
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopSettingsStore
 import com.yasinjahantigh.logarhythm.domain.lyrics.LrcParser
-import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsMatchScorer
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsQuery
 import com.yasinjahantigh.logarhythm.domain.model.Lyrics
 import com.yasinjahantigh.logarhythm.domain.model.LyricsCandidate
 import com.yasinjahantigh.logarhythm.domain.model.Track
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 data class DesktopLyricsState(
     val trackId: String? = null,
@@ -56,6 +51,13 @@ class DesktopLyricsManager(
         NeteaseLyricsSource(http),
         LyricsOvhLyricsSource(http),
         CustomLyricsSource(http, urlProvider)
+    )
+    private val circuitBreaker = LyricsCircuitBreaker()
+    private val searchEngine = OnlineLyricsSearchEngine(
+        circuitBreaker = circuitBreaker,
+        syncApiClient = syncApiClient,
+        providerTimeoutMs = 6_000L,
+        totalBudgetMs = 7_000L
     )
 
     private val _state = MutableStateFlow(DesktopLyricsState())
@@ -96,8 +98,17 @@ class DesktopLyricsManager(
     }
 
     private suspend fun loadForQuery(trackId: String, query: LyricsQuery, forceOnline: Boolean) {
-        val cached = withContext(Dispatchers.IO) { database.getLyrics(trackId) }
-        if (cached != null && !forceOnline) {
+        val record = withContext(Dispatchers.IO) { database.getLyricsRecord(trackId) }
+        if (record?.isDeleted == true && !forceOnline) {
+            _state.value = DesktopLyricsState(trackId = trackId, lyrics = null, isLoading = false)
+            return
+        }
+        val cached = record?.lyrics
+        val isFresh = record != null && (
+            record.isManual ||
+                (record.updatedAtMs > 0L && System.currentTimeMillis() - record.updatedAtMs < CACHE_TTL_MS)
+            )
+        if (cached != null && !forceOnline && (record?.isManual == true || (cached.isSynced && isFresh))) {
             _state.value = DesktopLyricsState(
                 trackId = trackId,
                 lyrics = cached,
@@ -112,82 +123,59 @@ class DesktopLyricsManager(
             isLoading = true
         )
 
-        val fetchedCandidates = fetchOnlineCandidates(query)
-        val ranked = fetchedCandidates
-            .map { cand -> cand to LyricsMatchScorer.match(query, cand) }
-            .sortedWith(
-                compareByDescending<Pair<LyricsCandidate, com.yasinjahantigh.logarhythm.domain.lyrics.LyricsMatchScore>> {
-                    it.second.confident
-                }.thenByDescending { it.first.isSynced }
-                    .thenByDescending { it.second.total }
-            )
+        val crowdUrl = if (settingsStore.current.lyricsCrowdsourceEnabled && syncApiClient != null) {
+            val customUrl = syncServerConfigProvider?.getCustomBaseUrl() ?: settingsStore.current.syncCustomServerBaseUrl
+            syncApiClient.resolveBaseUrl(customUrl)
+        } else null
 
-        val best = ranked.firstOrNull { it.second.confident }?.first
-            ?: ranked.firstOrNull()?.first
+        val match = searchEngine.findBestMatch(
+            providers = sources,
+            query = query,
+            crowdsourceBaseUrl = crowdUrl
+        )
 
-        val resolvedLyrics: Lyrics?
-        val resolvedSource: String
-        if (best != null) {
-            resolvedLyrics = best.lyrics
-            resolvedSource = best.sourceName
-        } else {
-            val crowd = lookupCrowdsourced(query)
-            if (crowd != null) {
-                resolvedLyrics = crowd
-                resolvedSource = "community"
-            } else {
-                resolvedLyrics = null
-                resolvedSource = ""
-            }
-        }
-
-        if (resolvedLyrics != null) {
-            val existingOffset = cached?.offsetMs ?: resolvedLyrics.offsetMs
-            val lrcText = if (resolvedLyrics.isSynced) {
-                resolvedLyrics.lines.joinToString("\n") { line ->
-                    val mm = (line.timestampMs / 60_000L).toString().padStart(2, '0')
-                    val ss = ((line.timestampMs % 60_000L) / 1000L).toString().padStart(2, '0')
-                    val xx = ((line.timestampMs % 1000L) / 10L).toString().padStart(2, '0')
-                    "[$mm:$ss.$xx]${line.text}"
-                }
-            } else null
+        if (match != null && (match.lyrics.isSynced || cached == null)) {
+            val existingOffset = cached?.offsetMs ?: match.lyrics.offsetMs
+            val lrcText = formatLrcLines(match.lyrics)
 
             withContext(Dispatchers.IO) {
                 database.saveLyrics(
                     trackId = trackId,
                     lrcText = lrcText,
-                    plainText = resolvedLyrics.plainText ?: resolvedLyrics.lines.joinToString("\n") { it.text },
-                    source = resolvedSource,
+                    plainText = match.lyrics.plainText ?: match.lyrics.lines.joinToString("\n") { it.text },
+                    source = match.sourceName,
                     offsetMs = existingOffset
                 )
             }
-            val saved = withContext(Dispatchers.IO) { database.getLyrics(trackId) } ?: resolvedLyrics
+            val saved = withContext(Dispatchers.IO) { database.getLyrics(trackId) } ?: match.lyrics
             _state.value = DesktopLyricsState(
                 trackId = trackId,
                 lyrics = saved,
                 isLoading = false,
-                candidates = ranked.map { it.first }
+                candidates = match.candidates
+            )
+        } else if (cached != null && !forceOnline) {
+            _state.value = DesktopLyricsState(
+                trackId = trackId,
+                lyrics = cached,
+                isLoading = false
             )
         } else {
+            val allCandidates = if (forceOnline) {
+                searchEngine.searchCandidates(sources, query)
+            } else emptyList()
             _state.value = DesktopLyricsState(
                 trackId = trackId,
                 lyrics = cached,
                 isLoading = false,
-                candidates = emptyList(),
+                candidates = allCandidates,
                 error = "not_found"
             )
         }
     }
 
     suspend fun selectCandidate(track: Track, candidate: LyricsCandidate) {
-        val lrcText = if (candidate.lyrics.isSynced) {
-            candidate.lyrics.lines.joinToString("\n") { line ->
-                val mm = (line.timestampMs / 60_000L).toString().padStart(2, '0')
-                val ss = ((line.timestampMs % 60_000L) / 1000L).toString().padStart(2, '0')
-                val xx = ((line.timestampMs % 1000L) / 10L).toString().padStart(2, '0')
-                "[$mm:$ss.$xx]${line.text}"
-            }
-        } else null
+        val lrcText = formatLrcLines(candidate.lyrics)
         withContext(Dispatchers.IO) {
             database.saveLyrics(
                 trackId = track.id,
@@ -201,6 +189,20 @@ class DesktopLyricsManager(
         _state.value = _state.value.copy(lyrics = saved, error = null)
     }
 
+    companion object {
+        private const val CACHE_TTL_MS = 30L * 24 * 60 * 60 * 1000L
+
+        fun formatLrcLines(lyrics: Lyrics): String? {
+            if (!lyrics.isSynced || lyrics.lines.isEmpty()) return null
+            return LrcParser.formatLines(lyrics.lines)
+        }
+
+        fun toEditableText(lyrics: Lyrics?): String {
+            if (lyrics == null || lyrics.isEmpty) return ""
+            return formatLrcLines(lyrics) ?: lyrics.plainText.orEmpty()
+        }
+    }
+
     suspend fun adjustOffset(trackId: String, deltaMs: Long) {
         val current = _state.value.lyrics ?: return
         val next = (current.offsetMs + deltaMs).coerceIn(-15_000L, 15_000L)
@@ -212,19 +214,6 @@ class DesktopLyricsManager(
         val current = _state.value.lyrics ?: return
         withContext(Dispatchers.IO) { database.updateLyricsOffset(trackId, 0L) }
         _state.value = _state.value.copy(lyrics = current.copy(offsetMs = 0L))
-    }
-
-    private suspend fun lookupCrowdsourced(query: LyricsQuery): Lyrics? {
-        if (!settingsStore.current.lyricsCrowdsourceEnabled) return null
-        val client = syncApiClient ?: return null
-        val customUrl = syncServerConfigProvider?.getCustomBaseUrl() ?: settingsStore.current.syncCustomServerBaseUrl
-        val baseUrl = client.resolveBaseUrl(customUrl)
-        val res = withTimeoutOrNull(3_500L) {
-            client.lookupCrowdsourcedLyrics(baseUrl, query.title, query.artist, query.durationMs)
-        } as? SyncApiResult.Success ?: return null
-        val entry = res.data ?: return null
-        val parsed = LrcParser.parse(entry.lrcContent)
-        return parsed.takeIf { !it.isEmpty }
     }
 
     suspend fun contributeLyrics(track: Track, lrcContent: String, synced: Boolean) {
@@ -243,19 +232,5 @@ class DesktopLyricsManager(
                 synced = synced
             )
         }
-    }
-
-    private suspend fun fetchOnlineCandidates(query: LyricsQuery): List<LyricsCandidate> = coroutineScope {
-        sources.map { src ->
-            async(Dispatchers.IO) {
-                try {
-                    withTimeoutOrNull(9_000L) { src.search(query) }?.candidates.orEmpty()
-                } catch (c: CancellationException) {
-                    throw c
-                } catch (_: Exception) {
-                    emptyList()
-                }
-            }
-        }.awaitAll().flatten()
     }
 }

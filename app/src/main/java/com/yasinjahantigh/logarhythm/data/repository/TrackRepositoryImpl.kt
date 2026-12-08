@@ -491,6 +491,10 @@ class TrackRepositoryImpl @Inject constructor(
         }
     }
 
+    override suspend fun updateTrackMoodVibe(id: String, mood: String, vibe: String, dateModified: Long) {
+        musicDao.updateTrackMoodVibe(id = id, mood = mood, vibe = vibe, dateModified = dateModified)
+    }
+
     override suspend fun updateTrackDetails(id: String, edit: TrackEdit): TrackEditResult =
         withContext(Dispatchers.IO) {
             val existing = musicDao.getTrackByIdOnce(id)

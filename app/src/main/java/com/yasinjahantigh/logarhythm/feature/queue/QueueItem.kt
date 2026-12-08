@@ -34,10 +34,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +76,7 @@ fun QueueItem(
     isDragging: Boolean = false,
     dragTranslationY: Float = 0f
 ) {
+    val rowShape = MaterialTheme.shapes.large
     if (isPlayed) {
         QueueItemRow(
             track = track,
@@ -92,12 +95,14 @@ fun QueueItem(
             modifier = modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 1.dp)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(rowShape)
         )
     } else {
+        val haptics = LocalHapticFeedback.current
         val dismissState = rememberSwipeToDismissBoxState(
             confirmValueChange = { value ->
                 if (value == SwipeToDismissBoxValue.EndToStart || value == SwipeToDismissBoxValue.StartToEnd) {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     onDismiss()
                     true
                 } else {
@@ -111,7 +116,7 @@ fun QueueItem(
             modifier = modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 1.dp)
-                .clip(RoundedCornerShape(22.dp)),
+                .clip(rowShape),
             backgroundContent = {
                 val direction = dismissState.dismissDirection
                 if (direction != SwipeToDismissBoxValue.Settled) {
@@ -170,9 +175,14 @@ private fun QueueItemRow(
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
+    val artShape = MaterialTheme.shapes.medium
+    val haptics = LocalHapticFeedback.current
     var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val title = track.title.cleanMetaOrNull() ?: stringResource(R.string.unknown_title)
-    val artist = track.artist.cleanMetaOrNull() ?: stringResource(R.string.unknown_artist)
+    val unknownTitle = stringResource(R.string.unknown_title)
+    val unknownArtist = stringResource(R.string.unknown_artist)
+    val title = remember(track.title, unknownTitle) { track.title.cleanMetaOrNull() ?: unknownTitle }
+    val artist = remember(track.artist, unknownArtist) { track.artist.cleanMetaOrNull() ?: unknownArtist }
+    val durationLabel = remember(track.durationMs) { TimeUtils.formatDuration(track.durationMs) }
 
     Row(
         modifier = modifier
@@ -194,14 +204,14 @@ private fun QueueItemRow(
                 uri = track.artworkUri,
                 fallbackKey = title,
                 modifier = Modifier.fillMaxSize(),
-                shape = RoundedCornerShape(15.dp),
+                shape = artShape,
                 contentDescription = stringResource(R.string.cd_artwork, title)
             )
             if (isCurrent) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(15.dp))
+                        .clip(artShape)
                         .background(Color.Black.copy(alpha = 0.48f)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -227,7 +237,7 @@ private fun QueueItemRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "$artist · ${TimeUtils.formatDuration(track.durationMs)}",
+                text = "$artist · $durationLabel",
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant,
                 maxLines = 1,
@@ -245,6 +255,7 @@ private fun QueueItemRow(
                     .pointerInput(Unit) {
                         detectDragGestures(
                             onDragStart = { offset ->
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 val fingerY = handleCoords?.let { coords ->
                                     runCatching {
                                         toViewportY(coords.positionInWindow().y + offset.y)

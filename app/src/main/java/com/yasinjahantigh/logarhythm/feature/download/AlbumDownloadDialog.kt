@@ -72,7 +72,11 @@ fun AlbumDownloadDialog(
                     )
                 }
                 LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                    items(preview.tracks.indices.toList()) { index ->
+                    items(
+                        count = preview.tracks.size,
+                        key = { index -> "${preview.tracks[index].title}_${preview.tracks[index].artist}_$index" },
+                        contentType = { "album_track_pick" }
+                    ) { index ->
                         val track = preview.tracks[index]
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

@@ -61,22 +61,34 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.yasinjahantigh.logarhythm.data.tagger.engine.TagEdit
 import com.yasinjahantigh.logarhythm.desktop.DesktopAppContainer
 import com.yasinjahantigh.logarhythm.desktop.i18n.LocalDesktopStrings
+import com.yasinjahantigh.logarhythm.desktop.lyrics.DesktopLyricsManager
 import com.yasinjahantigh.logarhythm.domain.model.Playlist
 import com.yasinjahantigh.logarhythm.domain.model.Track
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class LibraryTab {
     SONGS, ALBUMS, ARTISTS, FOLDERS, PLAYLISTS, FAVORITES
@@ -86,15 +98,25 @@ private enum class LibrarySort {
     TITLE, ARTIST, RECENT, MOST_PLAYED
 }
 
+private data class LibraryComputedState(
+    val filteredTracks: List<Track> = emptyList(),
+    val albums: List<Map.Entry<String, List<Track>>> = emptyList(),
+    val artists: List<Map.Entry<String, List<Track>>> = emptyList(),
+    val favoriteTracks: List<Track> = emptyList(),
+    val folders: List<Map.Entry<String, List<Track>>> = emptyList()
+)
+
 @Composable
 fun LibraryScreen(
     container: DesktopAppContainer,
     requestedPlaylistId: Long? = null,
     onClearRequestedPlaylist: () -> Unit = {},
+    searchFocusTick: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalDesktopStrings.current
     val scope = rememberCoroutineScope()
+    val searchFocusRequester = remember { FocusRequester() }
 
     val tracks by container.visibleTracks.collectAsState()
     val favoriteIds by container.database.favoriteIds.collectAsState()
@@ -113,7 +135,15 @@ fun LibraryScreen(
     var selectedFolder by remember { mutableStateOf<String?>(null) }
     var selectedPlaylist by remember { mutableStateOf<Playlist?>(null) }
     var playlistTargetTrack by remember { mutableStateOf<Track?>(null) }
+    var tagEditorTarget by remember { mutableStateOf<Pair<Track, String>?>(null) }
+    var playlistPendingDelete by remember { mutableStateOf<Playlist?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(searchFocusTick) {
+        if (searchFocusTick > 0) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
 
     LaunchedEffect(requestedPlaylistId, playlists) {
         if (requestedPlaylistId == -1L) {
@@ -133,48 +163,82 @@ fun LibraryScreen(
         }
     }
 
-    val filteredTracks = remember(tracks, searchQuery, sortMode, playStats) {
-        val q = searchQuery.trim()
-        val matched = if (q.isBlank()) tracks
-        else tracks.filter {
-            it.title.contains(q, ignoreCase = true) ||
-                it.artist.contains(q, ignoreCase = true) ||
-                it.album.contains(q, ignoreCase = true)
+    val computed by produceState(
+        initialValue = LibraryComputedState(filteredTracks = tracks),
+        tracks,
+        searchQuery,
+        sortMode,
+        playStats,
+        favoriteIds,
+        strings.unknownAlbum,
+        strings.unknownArtist
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val q = searchQuery.trim()
+            val matched = if (q.isBlank()) tracks
+            else tracks.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.artist.contains(q, ignoreCase = true) ||
+                    it.album.contains(q, ignoreCase = true)
+            }
+            val sorted = when (sortMode) {
+                LibrarySort.TITLE -> matched.sortedBy { it.title.lowercase() }
+                LibrarySort.ARTIST -> matched.sortedBy { it.artist.lowercase() }
+                LibrarySort.RECENT -> matched.sortedByDescending { it.dateAdded }
+                LibrarySort.MOST_PLAYED -> matched.sortedByDescending { playStats[it.id]?.playCount ?: 0 }
+            }
+            val albumList = sorted
+                .groupBy { it.album.ifBlank { strings.unknownAlbum } }
+                .entries
+                .sortedBy { it.key.lowercase() }
+            val artistList = sorted
+                .groupBy { it.artist.ifBlank { strings.unknownArtist } }
+                .entries
+                .sortedBy { it.key.lowercase() }
+            val favList = sorted.filter { it.id in favoriteIds }
+            val folderList = sorted
+                .groupBy { File(it.filePath).parentFile?.absolutePath ?: it.folder }
+                .entries
+                .sortedBy { File(it.key).name.ifBlank { it.key }.lowercase() }
+            LibraryComputedState(
+                filteredTracks = sorted,
+                albums = albumList,
+                artists = artistList,
+                favoriteTracks = favList,
+                folders = folderList
+            )
         }
-        when (sortMode) {
-            LibrarySort.TITLE -> matched.sortedBy { it.title.lowercase() }
-            LibrarySort.ARTIST -> matched.sortedBy { it.artist.lowercase() }
-            LibrarySort.RECENT -> matched.sortedByDescending { it.dateAdded }
-            LibrarySort.MOST_PLAYED -> matched.sortedByDescending { playStats[it.id]?.playCount ?: 0 }
+    }
+    val filteredTracks = computed.filteredTracks
+    val albums = computed.albums
+    val artists = computed.artists
+    val favoriteTracks = computed.favoriteTracks
+    val folders = computed.folders
+
+    val openTagEditor: (Track) -> Unit = { track ->
+        scope.launch {
+            val cachedLyr = withContext(Dispatchers.IO) { container.database.getLyrics(track.id) }
+            tagEditorTarget = track to DesktopLyricsManager.toEditableText(cachedLyr)
         }
     }
 
-    val albums = remember(filteredTracks, strings.unknownAlbum) {
-        filteredTracks
-            .groupBy { it.album.ifBlank { strings.unknownAlbum } }
-            .entries
-            .sortedBy { it.key.lowercase() }
-    }
-
-    val artists = remember(filteredTracks, strings.unknownArtist) {
-        filteredTracks
-            .groupBy { it.artist.ifBlank { strings.unknownArtist } }
-            .entries
-            .sortedBy { it.key.lowercase() }
-    }
-
-    val favoriteTracks = remember(filteredTracks, favoriteIds) {
-        filteredTracks.filter { it.id in favoriteIds }
-    }
-
-    val folders = remember(filteredTracks) {
-        filteredTracks
-            .groupBy { File(it.filePath).parentFile?.absolutePath ?: it.folder }
-            .entries
-            .sortedBy { File(it.key).name.ifBlank { it.key }.lowercase() }
-    }
-
-    Column(modifier = modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                    when {
+                        selectedAlbum != null -> { selectedAlbum = null; true }
+                        selectedArtist != null -> { selectedArtist = null; true }
+                        selectedFolder != null -> { selectedFolder = null; true }
+                        selectedPlaylist != null -> { selectedPlaylist = null; true }
+                        searchQuery.isNotEmpty() -> { searchQuery = ""; true }
+                        else -> false
+                    }
+                } else false
+            }
+            .padding(horizontal = 28.dp, vertical = 20.dp)
+    ) {
         // Header row: title + search + actions
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -208,14 +272,19 @@ fun LibraryScreen(
                 },
                 singleLine = true,
                 shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.width(300.dp).testTag("library_search_input")
+                modifier = Modifier
+                    .width(300.dp)
+                    .focusRequester(searchFocusRequester)
+                    .testTag("library_search_input")
             )
 
             FilledTonalButton(
                 onClick = {
                     scope.launch {
                         val picked = container.pickDirectoryDialog(strings.addMusicFolder)
-                        if (picked != null) container.addMusicFolder(picked)
+                        if (picked != null) {
+                            container.addMusicFolder(picked) { count -> strings.scanCompleteMessage(count) }
+                        }
                     }
                 },
                 modifier = Modifier.testTag("library_add_folder_btn")
@@ -226,7 +295,9 @@ fun LibraryScreen(
             }
 
             OutlinedButton(
-                onClick = { container.rescanMusicFolders() },
+                onClick = {
+                    container.rescanMusicFolders { count -> strings.scanCompleteMessage(count) }
+                },
                 enabled = !isScanning,
                 modifier = Modifier.testTag("library_rescan_btn")
             ) {
@@ -287,14 +358,19 @@ fun LibraryScreen(
         Spacer(Modifier.height(16.dp))
 
         if (tracks.isEmpty() && selectedTab != LibraryTab.PLAYLISTS) {
-            EmptyLibraryPlaceholder(
-                title = strings.emptyLibraryTitle,
+            DesktopEmptyStateCard(
+                icon = Icons.Filled.LibraryMusic,
+                title = if (isScanning) strings.scanningFolders else strings.emptyLibraryTitle,
                 body = strings.emptyLibraryBody,
-                actionLabel = strings.addMusicFolder,
-                onAction = {
+                isLoading = isScanning,
+                primaryActionLabel = if (isScanning) null else strings.addMusicFolder,
+                primaryActionIcon = Icons.Filled.FolderOpen,
+                onPrimaryAction = {
                     scope.launch {
                         val picked = container.pickDirectoryDialog(strings.addMusicFolder)
-                        if (picked != null) container.addMusicFolder(picked)
+                        if (picked != null) {
+                            container.addMusicFolder(picked) { count -> strings.scanCompleteMessage(count) }
+                        }
                     }
                 }
             )
@@ -310,7 +386,8 @@ fun LibraryScreen(
                     currentTrack = currentTrack,
                     isPlaying = isPlaying,
                     emptyText = strings.noSearchResults,
-                    onOpenAddToPlaylist = { playlistTargetTrack = it }
+                    onOpenAddToPlaylist = { playlistTargetTrack = it },
+                    onEditTags = openTagEditor
                 )
             }
 
@@ -322,7 +399,8 @@ fun LibraryScreen(
                     currentTrack = currentTrack,
                     isPlaying = isPlaying,
                     emptyText = strings.noSearchResults,
-                    onOpenAddToPlaylist = { playlistTargetTrack = it }
+                    onOpenAddToPlaylist = { playlistTargetTrack = it },
+                    onEditTags = openTagEditor
                 )
             }
 
@@ -349,6 +427,7 @@ fun LibraryScreen(
                         isPlaying = isPlaying,
                         emptyText = strings.noSearchResults,
                         onOpenAddToPlaylist = { playlistTargetTrack = it },
+                        onEditTags = openTagEditor,
                         showActionBar = false
                     )
                 } else {
@@ -397,6 +476,7 @@ fun LibraryScreen(
                         isPlaying = isPlaying,
                         emptyText = strings.noSearchResults,
                         onOpenAddToPlaylist = { playlistTargetTrack = it },
+                        onEditTags = openTagEditor,
                         showActionBar = false
                     )
                 } else {
@@ -446,6 +526,7 @@ fun LibraryScreen(
                         isPlaying = isPlaying,
                         emptyText = strings.noSearchResults,
                         onOpenAddToPlaylist = { playlistTargetTrack = it },
+                        onEditTags = openTagEditor,
                         showActionBar = false
                     )
                 } else {
@@ -497,7 +578,14 @@ fun LibraryScreen(
                                             )
                                         }
                                         IconButton(
-                                            onClick = { container.excludeFolder(folderPath) }
+                                            onClick = {
+                                                container.excludeFolder(folderPath)
+                                                container.showSnack(
+                                                    message = strings.folderHiddenMessage(folderTitle),
+                                                    actionLabel = strings.undoAction,
+                                                    onAction = { container.unexcludeFolder(folderPath) }
+                                                )
+                                            }
                                         ) {
                                             Icon(
                                                 Icons.Filled.VisibilityOff,
@@ -540,6 +628,7 @@ fun LibraryScreen(
                         onExtraAction = { track ->
                             container.database.removeTrackFromPlaylist(activePl.id, track.id)
                         },
+                        onEditTags = openTagEditor,
                         showActionBar = false
                     )
                 } else {
@@ -603,7 +692,7 @@ fun LibraryScreen(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        IconButton(onClick = { container.database.deletePlaylist(pl.id) }) {
+                                        IconButton(onClick = { playlistPendingDelete = pl }) {
                                             Icon(Icons.Filled.DeleteOutline, contentDescription = strings.delete)
                                         }
                                     }
@@ -626,6 +715,44 @@ fun LibraryScreen(
                 container.database.addTrackToPlaylist(pid, target.id)
             },
             onDismiss = { playlistTargetTrack = null }
+        )
+    }
+
+    playlistPendingDelete?.let { pl ->
+        DesktopConfirmDialog(
+            title = strings.confirmDeletePlaylistTitle,
+            message = strings.confirmDeletePlaylistBody(pl.name),
+            confirmLabel = strings.delete,
+            cancelLabel = strings.cancel,
+            onConfirm = {
+                container.database.deletePlaylist(pl.id)
+                if (selectedPlaylist?.id == pl.id) selectedPlaylist = null
+            },
+            onDismiss = { playlistPendingDelete = null }
+        )
+    }
+
+    tagEditorTarget?.let { (track, initialLyrics) ->
+        TrackTagEditorDialog(
+            strings = strings,
+            track = track,
+            initialLyrics = initialLyrics,
+            onSave = { title, artist, album, mood, vibe, lyrText ->
+                val ok = container.editTrackTags(
+                    track,
+                    TagEdit(
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        mood = mood,
+                        vibe = vibe,
+                        lyrics = lyrText
+                    )
+                )
+                container.showSnack(if (ok) strings.tagsSavedMessage else strings.failed)
+                if (ok) tagEditorTarget = null
+            },
+            onDismiss = { tagEditorTarget = null }
         )
     }
 
@@ -789,6 +916,7 @@ fun TrackCollectionList(
     onOpenAddToPlaylist: (Track) -> Unit,
     extraActionLabel: String? = null,
     onExtraAction: ((Track) -> Unit)? = null,
+    onEditTags: ((Track) -> Unit)? = null,
     showActionBar: Boolean = true
 ) {
     val strings = LocalDesktopStrings.current
@@ -853,39 +981,9 @@ fun TrackCollectionList(
                     onAddToPlaylist = { onOpenAddToPlaylist(track) },
                     indexLabel = "${idx + 1}",
                     extraActionLabel = extraActionLabel,
-                    onExtraAction = onExtraAction?.let { fn -> { fn(track) } }
+                    onExtraAction = onExtraAction?.let { fn -> { fn(track) } },
+                    onEditTags = onEditTags?.let { fn -> { fn(track) } }
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptyLibraryPlaceholder(
-    title: String,
-    body: String,
-    actionLabel: String,
-    onAction: () -> Unit
-) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.padding(32.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Filled.LibraryMusic,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
-                modifier = Modifier.size(64.dp)
-            )
-            Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(4.dp))
-            Button(onClick = onAction) {
-                Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(actionLabel)
             }
         }
     }

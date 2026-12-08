@@ -173,6 +173,21 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    fun setHideDesktopPromoDialog(hide: Boolean) {
+        viewModelScope.launch {
+            preferencesManager.setHideDesktopPromoDialog(hide)
+        }
+    }
+
+    val hideDesktopPromoDialog: StateFlow<Boolean?> = preferencesManager.hideDesktopPromoDialog
+        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, null)
+
+    fun takeOverJamHost() {
+        viewModelScope.launch {
+            syncManager.takeOverJamHost()
+        }
+    }
+
     val isFloatingModeActive: StateFlow<Boolean> = floatingLyricsManager.isActive
 
     fun toggleFloatingMode(): Boolean = floatingLyricsManager.toggle()
@@ -455,6 +470,10 @@ class PlayerViewModel @Inject constructor(
 
     fun deleteSavedQueueSlot(queueId: String) {
         viewModelScope.launch { savedQueueDao.delete(queueId) }
+    }
+
+    fun restoreSavedQueueSlot(slot: com.yasinjahantigh.logarhythm.data.room.SavedQueueEntity) {
+        viewModelScope.launch { savedQueueDao.upsert(slot) }
     }
     fun setSleepTimer(minutes: Int) = playerController.setSleepTimer(minutes)
     fun setSleepTimerTracks(tracks: Int) = playerController.setSleepTimerTracks(tracks)

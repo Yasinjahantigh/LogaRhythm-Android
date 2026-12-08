@@ -33,7 +33,7 @@ class AudioBitmapLoader(private val context: Context) : BitmapLoader {
     override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
         val future = SettableFuture.create<Bitmap>()
         try {
-            val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size)
+            val bitmap = decodeSampledByteArray(data, targetEdge = 512)
             if (bitmap != null) {
                 future.set(bitmap)
             } else {
@@ -49,7 +49,7 @@ class AudioBitmapLoader(private val context: Context) : BitmapLoader {
         val cacheKey = "$uri#v${ArtworkVersionStore.versionOf(uri.toString())}"
         synchronized(cache) {
             val cached = cache.get(cacheKey)
-            if (cached != null) {
+            if (cached != null && !cached.isRecycled) {
                 return Futures.immediateFuture(cached)
             }
         }
@@ -84,29 +84,37 @@ class AudioBitmapLoader(private val context: Context) : BitmapLoader {
     }
 
     companion object {
+        fun decodeSampledByteArray(data: ByteArray, targetEdge: Int = 512): Bitmap? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= targetEdge && bounds.outHeight / (sample * 2) >= targetEdge) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            return BitmapFactory.decodeByteArray(data, 0, data.size, opts)
+        }
+
         fun loadAudioArtwork(context: Context, uri: Uri, targetEdge: Int = 512): Bitmap? {
             // 1. Try embedded picture via MediaMetadataRetriever (original high-quality cover art)
+            var retriever: MediaMetadataRetriever? = null
             try {
-                val retriever = MediaMetadataRetriever()
+                retriever = MediaMetadataRetriever()
                 retriever.setDataSource(context, uri)
                 val picture = retriever.embeddedPicture
-                try { retriever.release() } catch (_: Exception) {}
-
                 if (picture != null) {
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(picture, 0, picture.size, bounds)
-                    var sample = 1
-                    while (bounds.outWidth / (sample * 2) >= targetEdge && bounds.outHeight / (sample * 2) >= targetEdge) {
-                        sample *= 2
-                    }
-                    val opts = BitmapFactory.Options().apply {
-                        inSampleSize = sample
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                    }
-                    val bitmap = BitmapFactory.decodeByteArray(picture, 0, picture.size, opts)
+                    val bitmap = decodeSampledByteArray(picture, targetEdge)
                     if (bitmap != null) return bitmap
                 }
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            } finally {
+                try {
+                    retriever?.release()
+                } catch (_: Exception) {}
+            }
 
             // 2. Try scoped storage loadThumbnail on Android Q+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -117,8 +125,9 @@ class AudioBitmapLoader(private val context: Context) : BitmapLoader {
 
             // 3. Try standard image stream decoding if URI points to image data
             try {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val bitmap = BitmapFactory.decodeStream(stream)
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val bitmap = decodeSampledByteArray(bytes, targetEdge)
                     if (bitmap != null) return bitmap
                 }
             } catch (_: Exception) {}

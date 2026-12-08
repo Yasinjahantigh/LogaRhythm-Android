@@ -525,17 +525,20 @@ object LyricVideoExporter {
             var pendingAudioFormat: MediaFormat? = null
             if (audioM4aFile != null) {
                 val ex = MediaExtractor()
+                audioExtractor = ex
                 ex.setDataSource(audioM4aFile.absolutePath)
                 for (i in 0 until ex.trackCount) {
                     val fmt = ex.getTrackFormat(i)
                     if (fmt.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
                         ex.selectTrack(i)
                         pendingAudioFormat = fmt
-                        audioExtractor = ex
                         break
                     }
                 }
-                if (pendingAudioFormat == null) ex.release()
+                if (pendingAudioFormat == null) {
+                    audioExtractor = null
+                    ex.release()
+                }
             }
 
             val (regularTf, boldTf) = resolveAppTypefacePair(request.fontKey, context, request.customFontPath)

@@ -259,4 +259,89 @@ class DesktopSyncManagerTest {
         assertEquals(3, mgr.state.value.activeJam?.queue?.size)
         mgr.leaveLiveJam()
     }
+
+    @Test
+    fun account_delta_merges_playlists_non_destructively_and_applies_track_tags() = runBlocking {
+        settingsStore.update {
+            it.copy(
+                syncAccountId = "acc-1",
+                syncAccountAuthToken = "tok-1",
+                syncLastAccountSyncAtMs = 0L
+            )
+        }
+        val tracks = listOf(
+            com.yasinjahantigh.logarhythm.desktop.data.ScannedTrackRecord(
+                track = com.yasinjahantigh.logarhythm.domain.model.Track(
+                    id = "loc_1",
+                    title = "Song A",
+                    artist = "Artist 1",
+                    album = "Album",
+                    durationMs = 200_000L,
+                    artworkUri = null,
+                    sourceType = com.yasinjahantigh.logarhythm.domain.model.SourceType.LOCAL,
+                    uri = "file:///loc_1.mp3",
+                    filePath = "/music/loc_1.mp3",
+                    dateModified = 1000L,
+                    mood = "",
+                    vibe = "ManualVibe"
+                )
+            ),
+            com.yasinjahantigh.logarhythm.desktop.data.ScannedTrackRecord(
+                track = com.yasinjahantigh.logarhythm.domain.model.Track(
+                    id = "loc_2",
+                    title = "Song B",
+                    artist = "Artist 2",
+                    album = "Album",
+                    durationMs = 210_000L,
+                    artworkUri = null,
+                    sourceType = com.yasinjahantigh.logarhythm.domain.model.SourceType.LOCAL,
+                    uri = "file:///loc_2.mp3",
+                    filePath = "/music/loc_2.mp3",
+                    dateModified = 1000L
+                )
+            )
+        )
+        database.replaceScannedTracks(tracks)
+        val existingPlId = database.createPlaylist("Roadtrip")
+        database.addTrackToPlaylist(existingPlId, "loc_1")
+
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "serverTimeMs": 1700000020000,
+                  "playlists": [
+                    {
+                      "name": "Roadtrip",
+                      "tracks": [
+                        { "title": "Song A", "artist": "Artist 1", "durationMs": 200000 },
+                        { "title": "Song B", "artist": "Artist 2", "durationMs": 210000 }
+                      ]
+                    }
+                  ],
+                  "favorites": [],
+                  "playEvents": [],
+                  "trackTags": [
+                    {
+                      "title": "Song A",
+                      "artist": "Artist 1",
+                      "mood": "Dreamy",
+                      "vibe": "OtherVibe",
+                      "updatedAtMs": 500
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+
+        assertTrue(syncManager.syncAccountNow(silent = false))
+        val roadtripTracks = database.playlistTracks.value[existingPlId].orEmpty().map { it.id }
+        assertEquals(listOf("loc_1", "loc_2"), roadtripTracks)
+
+        val updatedA = database.tracks.value.first { it.id == "loc_1" }
+        assertEquals("Dreamy", updatedA.mood)
+        // Older incoming timestamp (500 < 1000) must not overwrite existing ManualVibe
+        assertEquals("ManualVibe", updatedA.vibe)
+    }
 }

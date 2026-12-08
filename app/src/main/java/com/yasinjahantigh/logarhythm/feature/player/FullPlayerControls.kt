@@ -6,7 +6,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
@@ -36,13 +34,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
@@ -106,24 +108,37 @@ fun FullPlayerControls(
 
             val playInteractionSource = remember { MutableInteractionSource() }
             val isPressed by playInteractionSource.collectIsPressedAsState()
-            val playButtonScale by animateFloatAsState(
+            val playButtonScaleState = animateFloatAsState(
                 targetValue = if (isPressed) 0.92f else 1f,
                 animationSpec = spring(dampingRatio = 0.5f, stiffness = 320f),
                 label = "play_button_press"
             )
-            val corner by animateDpAsState(
+            val cornerState = animateDpAsState(
                 targetValue = if (isPlaying) 24.dp else playSize / 2,
                 animationSpec = spring(dampingRatio = 0.62f, stiffness = 260f),
                 label = "play_button_morph"
             )
+            val playShape = remember(cornerState) {
+                object : Shape {
+                    override fun createOutline(
+                        size: Size,
+                        layoutDirection: LayoutDirection,
+                        density: Density
+                    ) = RoundedCornerShape(cornerState.value).createOutline(size, layoutDirection, density)
+                }
+            }
 
             FilledIconButton(
                 onClick = onTogglePlayPause,
                 interactionSource = playInteractionSource,
-                shape = RoundedCornerShape(corner),
+                shape = playShape,
                 modifier = Modifier
                     .size(playSize)
-                    .scale(playButtonScale)
+                    .graphicsLayer {
+                        val s = playButtonScaleState.value
+                        scaleX = s
+                        scaleY = s
+                    }
                     .testTag("player_play_pause_button"),
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = scheme.primary,
@@ -206,7 +221,7 @@ private fun ModeToggle(
 ) {
     val scheme = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
-    val container by animateColorAsState(
+    val containerState = animateColorAsState(
         targetValue = if (active) scheme.primary.copy(alpha = 0.16f) else scheme.primary.copy(alpha = 0f),
         label = "mode_toggle_container"
     )
@@ -216,8 +231,10 @@ private fun ModeToggle(
             onClick()
         },
         modifier = modifier
-            .size(42.dp)
-            .background(container, CircleShape)
+            .size(48.dp)
+            .drawBehind {
+                drawCircle(color = containerState.value, radius = 21.dp.toPx())
+            }
     ) {
         Icon(
             imageVector = icon,

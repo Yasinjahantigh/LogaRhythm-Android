@@ -1033,14 +1033,21 @@ object ShareCardGenerator {
         if (artworkUri.isNullOrBlank()) return null
         val uri = runCatching { Uri.parse(artworkUri) }.getOrNull() ?: return null
         return try {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
-            } ?: run {
+            val streamBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            if (streamBytes != null && streamBytes.isNotEmpty()) {
+                com.yasinjahantigh.logarhythm.playback.AudioBitmapLoader.decodeSampledByteArray(
+                    streamBytes,
+                    targetEdge = 1080
+                )
+            } else {
                 val mmr = MediaMetadataRetriever()
                 try {
                     mmr.setDataSource(context, uri)
                     mmr.embeddedPicture?.let { bytes ->
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        com.yasinjahantigh.logarhythm.playback.AudioBitmapLoader.decodeSampledByteArray(
+                            bytes,
+                            targetEdge = 1080
+                        )
                     }
                 } finally {
                     runCatching { mmr.release() }

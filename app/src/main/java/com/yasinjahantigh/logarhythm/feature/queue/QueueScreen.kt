@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
@@ -118,21 +120,55 @@ fun QueueScreen(
     val undoMsg = stringResource(R.string.queue_undo)
     var showSavePlaylistDialog by remember { mutableStateOf(false) }
     var showSaveSlotDialog by remember { mutableStateOf(false) }
+    var showClearQueueDialog by remember { mutableStateOf(false) }
     var slotNameInput by remember { mutableStateOf("") }
     var showFilterBar by remember { mutableStateOf(false) }
     var filterQuery by remember { mutableStateOf("") }
 
     val filteredEntries = remember(queue, filterQuery) {
         val q = filterQuery.trim().lowercase()
-        queue.mapIndexed { idx, track -> idx to track }
-            .filter { (_, t) ->
-                q.isEmpty() ||
-                    t.title.lowercase().contains(q) ||
-                    t.artist.lowercase().contains(q) ||
-                    t.album.lowercase().contains(q)
+        if (q.isEmpty()) {
+            queue.mapIndexed { idx, track -> idx to track }
+        } else {
+            buildList(queue.size) {
+                queue.forEachIndexed { idx, track ->
+                    if (track.title.lowercase().contains(q) ||
+                        track.artist.lowercase().contains(q) ||
+                        track.album.lowercase().contains(q)
+                    ) {
+                        add(idx to track)
+                    }
+                }
             }
+        }
     }
     val isFiltering = filterQuery.isNotBlank()
+
+    if (showClearQueueDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearQueueDialog = false },
+            title = { Text(stringResource(R.string.queue_clear_confirm_title)) },
+            text = { Text(stringResource(R.string.queue_clear_confirm_msg, queue.size)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearQueueDialog = false
+                        viewModel.clearQueue()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text(stringResource(R.string.queue_clear_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearQueueDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
 
     if (showSaveSlotDialog) {
         AlertDialog(
@@ -188,7 +224,10 @@ fun QueueScreen(
         )
     }
 
-    val currentIndex = queue.indexOfFirst { it.id == currentTrack?.id }
+    val currentIndex = remember(queue, currentTrack?.id) {
+        val id = currentTrack?.id ?: return@remember -1
+        queue.indexOfFirst { it.id == id }
+    }
 
     // Open on the current song (one item of "played" context above it), once per queue screen.
     LaunchedEffect(currentIndex >= 0) {
@@ -278,12 +317,12 @@ fun QueueScreen(
                         )
                     }
                     IconButton(
-                        onClick = viewModel::clearQueue,
+                        onClick = { showClearQueueDialog = true },
                         modifier = Modifier.testTag("queue_clear_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.ClearAll,
-                            contentDescription = stringResource(R.string.search_clear_recent)
+                            contentDescription = stringResource(R.string.queue_clear_action)
                         )
                     }
                 }
@@ -326,12 +365,22 @@ fun QueueScreen(
                             },
                             label = { Text(slot.name) },
                             trailingIcon = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .clickable { viewModel.deleteSavedQueueSlot(slot.queueId) },
-                                    contentAlignment = Alignment.Center
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.deleteSavedQueueSlot(slot.queueId)
+                                        scope.launch {
+                                            val result = snackbarHostState.showSnackbar(
+                                                message = removedMsg,
+                                                actionLabel = undoMsg,
+                                                duration = SnackbarDuration.Short
+                                            )
+                                            if (result == SnackbarResult.ActionPerformed) {
+                                                viewModel.restoreSavedQueueSlot(slot)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
@@ -386,7 +435,8 @@ fun QueueScreen(
                     ) {
                         itemsIndexed(
                             items = filteredEntries,
-                            key = { _, entry -> "${entry.second.id}_${entry.first}" }
+                            key = { _, entry -> "${entry.second.id}_${entry.first}" },
+                            contentType = { _, _ -> "queue_item" }
                         ) { _, (index, track) ->
                             Column {
                                 // Section labels ride on the first row of each section when unfiltered.
@@ -498,7 +548,7 @@ private fun QueueInsertionMarker() {
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 2.dp)
             .height(4.dp)
-            .clip(RoundedCornerShape(2.dp))
+            .clip(MaterialTheme.shapes.extraSmall)
             .background(MaterialTheme.colorScheme.primary)
             .testTag("queue_insertion_marker")
     )

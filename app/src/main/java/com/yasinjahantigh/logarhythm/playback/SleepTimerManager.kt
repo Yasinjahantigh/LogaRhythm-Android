@@ -1,6 +1,7 @@
 package com.yasinjahantigh.logarhythm.playback
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -82,6 +83,7 @@ class SleepTimerManager @Inject constructor(
 
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) return
             val tracks = _remainingTracks.value
             if (tracks != null) {
                 val newCount = tracks - 1
@@ -124,11 +126,11 @@ class SleepTimerManager @Inject constructor(
         _remainingTracks.value = null
         val initialRemaining = minutes.coerceAtLeast(1) * 60 * 1000L
         _remainingMs.value = initialRemaining
-        targetEndTimeMs = System.currentTimeMillis() + initialRemaining
+        targetEndTimeMs = SystemClock.elapsedRealtime() + initialRemaining
 
         countdownJob = scope.launch {
             while (isActive) {
-                val now = System.currentTimeMillis()
+                val now = SystemClock.elapsedRealtime()
                 val remaining = (targetEndTimeMs - now).coerceAtLeast(0L)
                 _remainingMs.value = remaining
 
@@ -155,7 +157,7 @@ class SleepTimerManager @Inject constructor(
         val extraMs = extraMinutes.coerceAtLeast(1) * 60_000L
         if (currentLeft != null && _remainingTracks.value == null && countdownJob?.isActive == true) {
             targetEndTimeMs += extraMs
-            _remainingMs.value = (targetEndTimeMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            _remainingMs.value = (targetEndTimeMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
             if ((_remainingMs.value ?: 0L) > SHAKE_PRE_WINDOW_MS) {
                 shakeDetector.stop()
             }

@@ -3,6 +3,7 @@ package com.yasinjahantigh.logarhythm.desktop.playback
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopDatabase
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopSettingsStore
 import com.yasinjahantigh.logarhythm.domain.model.Track
+import com.yasinjahantigh.logarhythm.domain.playback.QueueOrder
 import com.yasinjahantigh.logarhythm.domain.stats.ListenPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,7 +12,7 @@ import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import kotlin.random.Random
+import java.util.concurrent.atomic.AtomicLong
 
 enum class DesktopRepeatMode {
     OFF,
@@ -68,6 +69,9 @@ class DesktopPlaybackController(
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _supportsSpeedControl = MutableStateFlow(true)
+    val supportsSpeedControl: StateFlow<Boolean> = _supportsSpeedControl.asStateFlow()
+
     private val _seekRevision = MutableStateFlow(0L)
     val seekRevision: StateFlow<Long> = _seekRevision.asStateFlow()
 
@@ -79,8 +83,10 @@ class DesktopPlaybackController(
     @Volatile
     private var sleepTimerDeadlineMs: Long = 0L
 
-    @Volatile
-    private var seekLatchUntilMs: Long = 0L
+    private val seekLatchUntilMs = AtomicLong(0L)
+    private val shuffleLock = Any()
+    private var originalQueue: List<Track> = emptyList()
+    private val playHistory = ArrayDeque<Int>()
 
     private var activeTrackId: String? = null
     private var activeTrackDurationMs: Long = 0L
@@ -92,14 +98,33 @@ class DesktopPlaybackController(
         if (tracks.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         flushCurrentPlayEvent(completedNaturally = false)
-        _queue.value = tracks.toList()
-        startTrackAtIndex(safeIdx)
+        val original = tracks.toList()
+        val startTrack = original[safeIdx]
+        val targetQueue = if (_shuffleEnabled.value && original.size > 1) {
+            val rest = original.filterIndexed { i, _ -> i != safeIdx }.shuffled()
+            ArrayList<Track>(original.size).apply {
+                add(startTrack)
+                addAll(rest)
+            }
+        } else {
+            original
+        }
+        val targetIdx = if (_shuffleEnabled.value && original.size > 1) 0 else safeIdx
+        synchronized(shuffleLock) {
+            originalQueue = original
+            playHistory.clear()
+        }
+        _queue.value = targetQueue
+        startTrackAtIndex(targetIdx)
     }
 
     /** Updates the queue without interrupting playback when the active track stays the same. */
     fun replaceQueueKeepingCurrent(tracks: List<Track>, currentIndex: Int) {
         if (tracks.isEmpty()) return
         val safeIdx = currentIndex.coerceIn(0, tracks.lastIndex)
+        synchronized(shuffleLock) {
+            originalQueue = tracks.toList()
+        }
         _queue.value = tracks.toList()
         _currentIndex.value = safeIdx
         if (_currentTrack.value?.id == tracks[safeIdx].id) {
@@ -110,11 +135,44 @@ class DesktopPlaybackController(
     fun playTrack(track: Track) {
         val existingIdx = _queue.value.indexOfFirst { it.id == track.id }
         if (existingIdx >= 0) {
+            val cur = _currentIndex.value
+            if (cur >= 0 && cur != existingIdx) {
+                synchronized(shuffleLock) { playHistory.addLast(cur) }
+            }
             flushCurrentPlayEvent(completedNaturally = false)
             startTrackAtIndex(existingIdx)
         } else {
             play(listOf(track), 0)
         }
+    }
+
+    fun playNextInQueue(track: Track) {
+        val current = _queue.value
+        if (current.isEmpty()) {
+            play(listOf(track), 0)
+            return
+        }
+        val curIdx = _currentIndex.value.coerceAtLeast(0)
+        val mutable = current.toMutableList()
+        val existingAfter = mutable.withIndex()
+            .firstOrNull { (i, t) -> i > curIdx && t.id == track.id }
+            ?.index
+        if (existingAfter != null) {
+            val origIdx = synchronized(shuffleLock) {
+                QueueOrder.originalOccurrence(originalQueue, mutable, existingAfter).also { idx ->
+                    if (idx >= 0) originalQueue = originalQueue.filterIndexed { i, _ -> i != idx }
+                }
+            }
+            mutable.removeAt(existingAfter)
+            @Suppress("UNUSED_VARIABLE")
+            val ignored = origIdx
+        }
+        val insertIdx = (curIdx + 1).coerceAtMost(mutable.size)
+        synchronized(shuffleLock) {
+            originalQueue = QueueOrder.insertOriginal(originalQueue, mutable, insertIdx, track)
+        }
+        mutable.add(insertIdx, track)
+        _queue.value = mutable
     }
 
     fun addToQueue(track: Track) {
@@ -123,14 +181,40 @@ class DesktopPlaybackController(
             play(listOf(track), 0)
             return
         }
+        synchronized(shuffleLock) {
+            originalQueue = originalQueue + track
+        }
         _queue.value = current + track
+    }
+
+    fun clearError() {
+        _lastError.value = null
     }
 
     fun removeFromQueue(index: Int) {
         val q = _queue.value
         if (index !in q.indices) return
         val cur = _currentIndex.value
-        val updated = q.toMutableList().apply { removeAt(index) }
+        val updated = q.toMutableList()
+        synchronized(shuffleLock) {
+            val origIdx = QueueOrder.originalOccurrence(originalQueue, updated, index)
+            if (origIdx >= 0) {
+                originalQueue = originalQueue.filterIndexed { i, _ -> i != origIdx }
+            }
+            // Re-index playHistory entries after removal
+            if (playHistory.isNotEmpty()) {
+                val adjusted = ArrayDeque<Int>(playHistory.size)
+                for (h in playHistory) {
+                    when {
+                        h < index -> adjusted.addLast(h)
+                        h > index -> adjusted.addLast(h - 1)
+                    }
+                }
+                playHistory.clear()
+                playHistory.addAll(adjusted)
+            }
+        }
+        updated.removeAt(index)
         _queue.value = updated
         if (updated.isEmpty()) {
             stop()
@@ -148,6 +232,10 @@ class DesktopPlaybackController(
 
     fun clearQueue() {
         stop()
+        synchronized(shuffleLock) {
+            originalQueue = emptyList()
+            playHistory.clear()
+        }
         _queue.value = emptyList()
         _currentIndex.value = -1
         _currentTrack.value = null
@@ -155,7 +243,7 @@ class DesktopPlaybackController(
 
     fun togglePlayPause() {
         if (_currentTrack.value == null) {
-            val first = _queue.value.firstOrNull() ?: return
+            _queue.value.firstOrNull() ?: return
             play(_queue.value, 0)
             return
         }
@@ -170,7 +258,15 @@ class DesktopPlaybackController(
     }
 
     fun resume() {
-        if (_currentTrack.value == null || _isPlaying.value) return
+        val track = _currentTrack.value ?: return
+        if (_isPlaying.value) return
+        if (recordedActiveListen) {
+            // Track was already flushed (e.g., at end of queue with repeat OFF); start a fresh listen session.
+            activeTrackId = track.id
+            activeTrackDurationMs = track.durationMs
+            accumulatedListenMs = 0L
+            recordedActiveListen = false
+        }
         playSegmentStartedAtMs = System.currentTimeMillis()
         _isPlaying.value = true
         backend.resume()
@@ -179,7 +275,7 @@ class DesktopPlaybackController(
     fun seekTo(ms: Long) {
         val dur = _durationMs.value
         val clamped = if (dur > 0L) ms.coerceIn(0L, dur) else ms.coerceAtLeast(0L)
-        seekLatchUntilMs = System.currentTimeMillis() + 450L
+        seekLatchUntilMs.set(System.currentTimeMillis() + 450L)
         _positionMs.value = clamped
         _seekRevision.value = _seekRevision.value + 1L
         backend.seekTo(clamped)
@@ -206,6 +302,17 @@ class DesktopPlaybackController(
         val next = !_shuffleEnabled.value
         _shuffleEnabled.value = next
         settingsStore.update { it.copy(shuffleEnabled = next) }
+        val visible = _queue.value
+        val current = _currentTrack.value ?: return
+        if (visible.isEmpty()) return
+        val curIdx = _currentIndex.value.takeIf { it in visible.indices }
+            ?: visible.indexOfFirst { it.id == current.id }.coerceAtLeast(0)
+        synchronized(shuffleLock) {
+            if (originalQueue.isEmpty()) originalQueue = visible
+            val newQueue = QueueOrder.shuffleUpcoming(visible, originalQueue, current, curIdx, next)
+            _queue.value = newQueue
+            _currentIndex.value = curIdx
+        }
     }
 
     fun cycleRepeatMode() {
@@ -224,11 +331,6 @@ class DesktopPlaybackController(
             return
         }
         val nextIdx = when {
-            _shuffleEnabled.value && q.size > 1 -> {
-                var candidate = Random.nextInt(q.size)
-                if (candidate == cur) candidate = (cur + 1) % q.size
-                candidate
-            }
             cur + 1 < q.size -> cur + 1
             _repeatMode.value == DesktopRepeatMode.ALL -> 0
             else -> {
@@ -236,6 +338,12 @@ class DesktopPlaybackController(
                 pause()
                 seekTo(0L)
                 return
+            }
+        }
+        if (cur in q.indices) {
+            synchronized(shuffleLock) {
+                playHistory.addLast(cur)
+                while (playHistory.size > 200) playHistory.removeFirst()
             }
         }
         flushCurrentPlayEvent(completedNaturally = fromNaturalCompletion)
@@ -250,7 +358,21 @@ class DesktopPlaybackController(
             return
         }
         val cur = _currentIndex.value
-        val prevIdx = when {
+        val prevFromHistory = if (_shuffleEnabled.value) {
+            synchronized(shuffleLock) {
+                var popped: Int? = null
+                while (playHistory.isNotEmpty()) {
+                    val idx = playHistory.removeLast()
+                    if (idx in q.indices && idx != cur) {
+                        popped = idx
+                        break
+                    }
+                }
+                popped
+            }
+        } else null
+
+        val prevIdx = prevFromHistory ?: when {
             cur - 1 >= 0 -> cur - 1
             _repeatMode.value == DesktopRepeatMode.ALL -> q.lastIndex
             else -> 0
@@ -312,6 +434,7 @@ class DesktopPlaybackController(
         }
     }
 
+    @Volatile
     private var lastAppliedFadeGain: Float = 1.0f
 
     private fun startTrackAtIndex(index: Int) {
@@ -342,7 +465,7 @@ class DesktopPlaybackController(
             volume = initialVol,
             speed = _playbackSpeed.value,
             onProgress = { pos, dur ->
-                if (System.currentTimeMillis() >= seekLatchUntilMs) {
+                if (System.currentTimeMillis() >= seekLatchUntilMs.get()) {
                     _positionMs.value = pos
                 }
                 if (dur > 0L) {
@@ -374,6 +497,7 @@ class DesktopPlaybackController(
                 _isPlaying.value = false
             }
         )
+        _supportsSpeedControl.value = backend.supportsSpeedControl
     }
 
     private fun accumulateListenSegment() {
@@ -389,7 +513,7 @@ class DesktopPlaybackController(
         if (recordedActiveListen) return
         accumulateListenSegment()
         val listened = accumulatedListenMs.coerceAtLeast(0L)
-        if (!completedNaturally && listened < 1_500L) return
+        if (!completedNaturally && listened < ListenPolicy.MIN_SKIP_SIGNAL_MS) return
         val countsAsPlay = completedNaturally || ListenPolicy.classify(listened, activeTrackDurationMs) == ListenPolicy.Outcome.PLAY
         recordedActiveListen = true
         val track = _currentTrack.value?.takeIf { it.id == tid }

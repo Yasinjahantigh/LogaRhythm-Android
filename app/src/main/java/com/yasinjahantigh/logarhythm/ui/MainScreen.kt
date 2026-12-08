@@ -18,11 +18,14 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -133,6 +136,8 @@ fun MainScreen(
     val isQueueOpen by playerViewModel.isQueueOpen.collectAsStateWithLifecycle()
     val isCompact by playerViewModel.isCompactMiniPlayer.collectAsStateWithLifecycle()
     val isDismissed by playerViewModel.isDismissed.collectAsStateWithLifecycle()
+    val hideDesktopPromo by playerViewModel.hideDesktopPromoDialog.collectAsStateWithLifecycle()
+    var dismissedDesktopPromoThisSession by remember { androidx.compose.runtime.mutableStateOf(false) }
 
     LaunchedEffect(controlledRemoteId) {
         if (controlledRemoteId != null) {
@@ -305,6 +310,68 @@ fun MainScreen(
                     onNavigateToArtist = { artistName ->
                         playerViewModel.collapse()
                         navController.navigate(NavDestination.createArtistDetailRoute(artistName))
+                    }
+                )
+            }
+            if (hideDesktopPromo == false && !dismissedDesktopPromoThisSession) {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { dismissedDesktopPromoThisSession = true },
+                    icon = {
+                        androidx.compose.material3.Icon(
+                            imageVector = Icons.Filled.Laptop,
+                            contentDescription = null
+                        )
+                    },
+                    title = {
+                        androidx.compose.material3.Text(
+                            androidx.compose.ui.res.stringResource(com.yasinjahantigh.logarhythm.R.string.desktop_promo_title)
+                        )
+                    },
+                    text = {
+                        androidx.compose.material3.Text(
+                            androidx.compose.ui.res.stringResource(com.yasinjahantigh.logarhythm.R.string.desktop_promo_body)
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.Button(
+                            onClick = {
+                                dismissedDesktopPromoThisSession = true
+                                runCatching {
+                                    ctx.startActivity(
+                                        android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse("https://github.com/Yasinjahantigh/LogaRhythm-Android/releases/latest")
+                                        )
+                                    )
+                                }
+                            }
+                        ) {
+                            androidx.compose.material3.Text(
+                                androidx.compose.ui.res.stringResource(com.yasinjahantigh.logarhythm.R.string.desktop_promo_open_github)
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        Row {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    dismissedDesktopPromoThisSession = true
+                                    playerViewModel.setHideDesktopPromoDialog(true)
+                                }
+                            ) {
+                                androidx.compose.material3.Text(
+                                    androidx.compose.ui.res.stringResource(com.yasinjahantigh.logarhythm.R.string.desktop_promo_dont_show)
+                                )
+                            }
+                            androidx.compose.material3.TextButton(
+                                onClick = { dismissedDesktopPromoThisSession = true }
+                            ) {
+                                androidx.compose.material3.Text(
+                                    androidx.compose.ui.res.stringResource(com.yasinjahantigh.logarhythm.R.string.desktop_promo_later)
+                                )
+                            }
+                        }
                     }
                 )
             }

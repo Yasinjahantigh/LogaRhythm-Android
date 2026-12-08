@@ -36,6 +36,7 @@ interface TrackRepository {
     fun getDownloadedTrackUris(): Flow<Set<String>>
     suspend fun refreshTracks()
     suspend fun updateTrackMetadata(id: String, title: String, artist: String, album: String, genre: String): Track?
+    suspend fun updateTrackMoodVibe(id: String, mood: String, vibe: String, dateModified: Long) {}
     /** Full tag/cover edit; writes the file, verifies it, mirrors MediaStore and updates Room. */
     suspend fun updateTrackDetails(id: String, edit: TrackEdit): TrackEditResult
     suspend fun deleteTrack(track: Track): Boolean

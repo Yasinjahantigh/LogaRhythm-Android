@@ -3,6 +3,7 @@ package com.yasinjahantigh.logarhythm.data.repository
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.data.lyrics.LyricsCircuitBreaker
 import com.yasinjahantigh.logarhythm.data.lyrics.LyricsSearchResult
+import com.yasinjahantigh.logarhythm.data.lyrics.OnlineLyricsSearchEngine
 import com.yasinjahantigh.logarhythm.data.lyrics.OnlineLyricsSource
 import com.yasinjahantigh.logarhythm.data.room.LyricsDao
 import com.yasinjahantigh.logarhythm.data.room.LyricsEntity
@@ -38,6 +39,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -68,6 +70,12 @@ class LyricsRepositoryImpl @Inject constructor(
 ) : LyricsRepository {
 
     private val crowdsourceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val searchEngine = OnlineLyricsSearchEngine(
+        circuitBreaker = circuitBreaker,
+        syncApiClient = syncApiClient,
+        providerTimeoutMs = PROVIDER_TIMEOUT_MS,
+        totalBudgetMs = TOTAL_BUDGET_MS
+    )
 
     private suspend fun crowdsourceBaseUrl(): String? {
         val prefs = runCatching { preferencesManager.syncPreferences.first() }.getOrNull() ?: return null
@@ -102,7 +110,7 @@ class LyricsRepositoryImpl @Inject constructor(
             } else {
                 LrcParser.parse(entity.content).copy(source = entity.source)
             }
-        }
+        }.flowOn(Dispatchers.Default)
     }
 
     override suspend fun loadLyrics(track: Track): Lyrics? = withContext(Dispatchers.IO) {
@@ -167,35 +175,7 @@ class LyricsRepositoryImpl @Inject constructor(
     ): List<LyricsCandidate> = withContext(Dispatchers.IO) {
         val query = LyricsQuery(title, artist, album, durationMs)
         val providers = enabledProviders()
-        if (providers.isEmpty()) return@withContext emptyList()
-
-        val results = raceProviders(providers, query, stopOnConfidentSynced = false)
-        val scored = results.flatMap { (_, result) ->
-            result.candidates.map { candidate ->
-                candidate to LyricsMatchScorer.match(query, candidate)
-            }
-        }.filter { (candidate, match) ->
-            !candidate.lyrics.isEmpty && match.total > 0
-        }
-
-        val seen = HashSet<String>()
-        scored
-            .sortedWith(
-                compareByDescending<Pair<LyricsCandidate, LyricsMatchScore>> {
-                    if (it.first.isSynced) 1 else 0
-                }.thenByDescending { it.second.total }
-            )
-            .map { it.first }
-            .filter { candidate ->
-                val key = buildString {
-                    append(candidate.providerId).append('|')
-                    append(LyricsTextNormalizer.normalize(candidate.trackName)).append('|')
-                    append(LyricsTextNormalizer.normalize(candidate.artistName)).append('|')
-                    append(candidate.isSynced)
-                }
-                seen.add(key)
-            }
-            .take(MAX_CANDIDATES)
+        searchEngine.searchCandidates(providers, query, MAX_CANDIDATES)
     }
 
     override suspend fun saveCandidate(track: Track, candidate: LyricsCandidate): Boolean =
@@ -331,101 +311,12 @@ class LyricsRepositoryImpl @Inject constructor(
     private suspend fun searchBest(track: Track): OnlineHit? {
         val providers = enabledProviders()
         val query = LyricsQuery(track.title, track.artist, track.album, track.durationMs)
-        val crowdHit = coroutineScope {
-            val crowdDeferred = async {
-                val baseUrl = crowdsourceBaseUrl() ?: return@async null
-                val res = withTimeoutOrNull(3_500L) {
-                    syncApiClient.lookupCrowdsourcedLyrics(baseUrl, track.title, track.artist, track.durationMs)
-                } as? SyncApiResult.Success ?: return@async null
-                val entry = res.data ?: return@async null
-                val parsed = LrcParser.parse(entry.lrcContent)
-                if (parsed.isEmpty) null else OnlineHit(parsed, "community")
-            }
-            if (providers.isEmpty()) return@coroutineScope crowdDeferred.await()
-            val results = raceProviders(providers, query, stopOnConfidentSynced = true)
-            val scored = results.flatMap { (_, result) ->
-                result.candidates.map { candidate -> candidate to LyricsMatchScorer.match(query, candidate) }
-            }.filter { (candidate, match) ->
-                !candidate.lyrics.isEmpty && match.confident &&
-                    !(candidate.isSynced && LyricsMismatch.isLikely(candidate.lyrics.lines, track.durationMs))
-            }
-
-            val bestSynced = scored
-                .filter { it.first.isSynced }
-                .maxByOrNull { it.second.total }
-            val bestPlain = scored
-                .filter { !it.first.isSynced }
-                .maxByOrNull { it.second.total }
-            val best = bestSynced ?: bestPlain
-            if (best != null) {
-                crowdDeferred.cancel()
-                OnlineHit(best.first.lyrics, best.first.providerId)
-            } else {
-                crowdDeferred.await()
-            }
-        }
-        return crowdHit
-    }
-
-    /**
-     * Runs providers concurrently and returns before the slowest source when a confident synced
-     * result arrives. The per-provider and overall deadlines keep a blocked host from freezing
-     * the lyrics screen.
-     */
-    private suspend fun raceProviders(
-        providers: List<OnlineLyricsSource>,
-        query: LyricsQuery,
-        stopOnConfidentSynced: Boolean
-    ): List<Pair<OnlineLyricsSource, LyricsSearchResult>> = supervisorScope {
-        val jobs = providers.map { provider ->
-            provider to async {
-                if (circuitBreaker.isOpen(provider.id)) {
-                    return@async LyricsSearchResult(
-                        status = LyricsSourceStatus.BLOCKED,
-                        detail = "Temporarily skipped after failures"
-                    )
-                }
-                val result = try {
-                    withTimeout(PROVIDER_TIMEOUT_MS) { provider.search(query) }
-                } catch (timeout: TimeoutCancellationException) {
-                    LyricsSearchResult(status = LyricsSourceStatus.TIMEOUT)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    LyricsSearchResult(status = LyricsSourceStatus.ERROR, detail = error.message)
-                }
-                if (result.status == LyricsSourceStatus.OK || result.status == LyricsSourceStatus.EMPTY) {
-                    circuitBreaker.recordSuccess(provider.id)
-                } else {
-                    circuitBreaker.recordFailure(provider.id)
-                }
-                result
-            }
-        }
-
-        val results = mutableListOf<Pair<OnlineLyricsSource, LyricsSearchResult>>()
-        val deadline = System.currentTimeMillis() + TOTAL_BUDGET_MS
-        for ((provider, deferred) in jobs) {
-            val remaining = deadline - System.currentTimeMillis()
-            if (remaining <= 0L) {
-                deferred.cancel()
-                continue
-            }
-            val result = withTimeoutOrNull(remaining) { deferred.await() }
-            if (result == null) {
-                deferred.cancel()
-                continue
-            }
-            results += provider to result
-            if (stopOnConfidentSynced && result.candidates.any { candidate ->
-                    candidate.isSynced && LyricsMatchScorer.match(query, candidate).confident
-                }
-            ) {
-                jobs.forEach { (_, job) -> job.cancel() }
-                break
-            }
-        }
-        results
+        val best = searchEngine.findBestMatch(
+            providers = providers,
+            query = query,
+            crowdsourceBaseUrl = crowdsourceBaseUrl()
+        ) ?: return null
+        return OnlineHit(best.lyrics, best.providerId)
     }
 
     private fun isFresh(entity: LyricsEntity): Boolean {
@@ -451,20 +342,7 @@ class LyricsRepositoryImpl @Inject constructor(
         )
     }
 
-    private fun formatLyricsToLrc(lyrics: Lyrics): String {
-        return if (lyrics.isSynced) {
-            fun stamp(ms: Long) = String.format(
-                java.util.Locale.ROOT, "%02d:%02d.%02d", ms / 60_000L, (ms % 60_000L) / 1_000L, (ms % 1_000L) / 10L
-            )
-            lyrics.lines.joinToString("\n") { line ->
-                val body = if (line.words.isEmpty()) line.text
-                else line.words.joinToString("") { "<${stamp(it.startMs)}>${it.text}" }
-                "[${stamp(line.timestampMs)}]$body"
-            }
-        } else {
-            lyrics.plainText.orEmpty()
-        }
-    }
+    private fun formatLyricsToLrc(lyrics: Lyrics): String = LrcParser.format(lyrics)
 
     private companion object {
         const val PROVIDER_TIMEOUT_MS = 6_000L

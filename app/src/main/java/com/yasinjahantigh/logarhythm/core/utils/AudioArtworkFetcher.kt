@@ -56,8 +56,8 @@ class AudioArtworkFetcher(
         val resolver = context.contentResolver
         val isThumbnail = targetEdge <= 320
 
-        // Fast path for list thumbnails: MediaStore maintains pre-scaled system thumbnails in native code.
-        if (isThumbnail && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        // Fast path for list thumbnails when artwork has not been edited locally.
+        if (isThumbnail && version == 0L && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 val thumb = resolver.loadThumbnail(uri, Size(targetEdge, targetEdge), null)
                 return@withContext DrawableResult(

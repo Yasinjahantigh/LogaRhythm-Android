@@ -111,6 +111,12 @@ class SearchViewModel @Inject constructor(
         }
     }
 
+    fun restoreRecentSearches(terms: List<String>) {
+        viewModelScope.launch {
+            preferencesManager.restoreRecentSearches(terms)
+        }
+    }
+
     fun playTrack(track: Track, allSongs: List<Track>) {
         saveRecentQuery()
         val index = allSongs.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
@@ -141,6 +147,9 @@ class SearchViewModel @Inject constructor(
     fun deleteTrack(track: Track, onDone: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
             val deleted = try {
+                if (currentTrack.value?.id == track.id) {
+                    playerController.next()
+                }
                 trackRepository.deleteTrack(track)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -157,6 +166,12 @@ class SearchViewModel @Inject constructor(
                 playerController.next()
             }
             trackRepository.hideTrack(track.id)
+        }
+    }
+
+    fun unhideTrack(trackId: String) {
+        viewModelScope.launch {
+            trackRepository.unhideTrack(trackId)
         }
     }
 }

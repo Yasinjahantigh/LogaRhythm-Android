@@ -28,7 +28,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -44,9 +47,6 @@ import com.yasinjahantigh.logarhythm.ui.components.ArtworkImage
 import com.yasinjahantigh.logarhythm.ui.components.SwipeToPlayNext
 import com.yasinjahantigh.logarhythm.ui.components.cleanMetaOrNull
 import com.yasinjahantigh.logarhythm.ui.theme.LogaRhythmTheme
-
-private val TrackRowShape = RoundedCornerShape(22.dp)
-private val TrackArtShape = RoundedCornerShape(16.dp)
 
 /**
  * The track row used across the app. Untagged songs get a generated gradient cover, and the
@@ -67,6 +67,10 @@ fun TrackListItem(
     onPlayNext: (() -> Unit)? = null
 ) {
     val scheme = MaterialTheme.colorScheme
+    val shapes = MaterialTheme.shapes
+    val haptics = LocalHapticFeedback.current
+    val trackRowShape = shapes.medium
+    val trackArtShape = shapes.small
     // Plain colour switch: hundreds of rows must not each own an animation object during fast scrolling.
     val container = when {
         isSelected -> scheme.primaryContainer.copy(alpha = 0.55f)
@@ -99,11 +103,21 @@ fun TrackListItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 1.dp)
-                .clip(TrackRowShape)
-                .background(container)
+                .clip(trackRowShape)
+                .drawBehind {
+                    if (container != Color.Transparent) drawRect(container)
+                }
                 .defaultMinSize(minHeight = 64.dp)
                 .testTag("track_item_${track.id}")
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick?.let { callback ->
+                        {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            callback()
+                        }
+                    }
+                )
                 .padding(
                     start = 8.dp,
                     end = if (onMenuClick != null && !selectionMode) 0.dp else 12.dp,
@@ -142,14 +156,14 @@ fun TrackListItem(
                     uri = track.artworkUri,
                     fallbackKey = title,
                     modifier = Modifier.fillMaxSize(),
-                    shape = TrackArtShape,
+                    shape = trackArtShape,
                     contentDescription = stringResource(R.string.cd_artwork, title)
                 )
                 if (isCurrentTrack) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(TrackArtShape)
+                            .clip(trackArtShape)
                             .background(Color.Black.copy(alpha = 0.48f)),
                         contentAlignment = Alignment.Center
                     ) {

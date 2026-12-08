@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -76,12 +77,19 @@ class LyricsViewModel @Inject constructor(
         } else {
             localTrack
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), playerController.currentTrack.value)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), playerController.currentTrack.value)
 
-    private val remoteClockTicker = flow {
-        while (true) {
-            emit(System.currentTimeMillis())
-            delay(250L)
+    private val remoteClockTicker = syncManager.controlledRemoteDeviceId.flatMapLatest { id ->
+        if (id == null) {
+            flowOf(0L)
+        } else {
+            flow {
+                while (true) {
+                    emit(System.currentTimeMillis())
+                    delay(250L)
+                }
+            }
         }
     }
 
@@ -261,10 +269,18 @@ class LyricsViewModel @Inject constructor(
                     translateJob = launch {
                         _isTranslating.value = true
                         _translationFailed.value = false
-                        val lines = lyricsTranslationService.translateLyrics(track.id, lyrics, lang)
-                        _translatedLines.value = lines
-                        _translationFailed.value = lines == null
-                        _isTranslating.value = false
+                        try {
+                            val lines = lyricsTranslationService.translateLyrics(track.id, lyrics, lang)
+                            _translatedLines.value = lines
+                            _translationFailed.value = lines == null
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            _translatedLines.value = null
+                            _translationFailed.value = true
+                        } finally {
+                            _isTranslating.value = false
+                        }
                     }
                 }
             }
@@ -277,6 +293,10 @@ class LyricsViewModel @Inject constructor(
             _isLoading.value = true
             try {
                 lyricsRepository.loadLyrics(track)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep cached/empty state on transient online failure
             } finally {
                 _isLoading.value = false
             }

@@ -40,6 +40,19 @@ data class DesktopPlaybackTarget(
  */
 object DesktopActivePlaybackTarget {
 
+    fun filterAndSortRemotePeers(
+        devices: List<SyncDeviceSnapshot>?,
+        selfDeviceId: String
+    ): List<SyncDeviceSnapshot> {
+        if (devices.isNullOrEmpty()) return emptyList()
+        return devices
+            .filter { it.deviceId != selfDeviceId && it.listeningState != null }
+            .sortedWith(
+                compareByDescending<SyncDeviceSnapshot> { it.listeningState?.isPlaying == true }
+                    .thenByDescending { it.listeningState?.updatedAtMs ?: 0L }
+            )
+    }
+
     fun select(
         localTrack: Track?,
         localIsPlaying: Boolean,
@@ -51,7 +64,9 @@ object DesktopActivePlaybackTarget {
         activeJam: SyncJamSession?,
         jamRole: SyncJamRole,
         jamClockOffsetMs: Long,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        hasJamMissingTrack: Boolean = false,
+        jamFallbackArtworkUrl: String? = null
     ): DesktopPlaybackTarget {
         val explicitRemote = controlledRemotePeer?.listeningState?.let { ls ->
             val matched = matchLocalTrack(localTracks, ls.artist, ls.title, ls.durationMs)
@@ -94,6 +109,25 @@ object DesktopActivePlaybackTarget {
             )
         }
 
+        if (activeJam != null && jamRole != SyncJamRole.HOST && (localTrack == null || hasJamMissingTrack)) {
+            val matched = matchLocalTrack(localTracks, activeJam.track.artist, activeJam.track.title, activeJam.track.durationMs)
+            return DesktopPlaybackTarget(
+                source = DesktopTargetSource.JAM_HOST,
+                title = activeJam.track.title,
+                artist = activeJam.track.artist,
+                album = activeJam.track.album,
+                artworkHint = matched?.artworkUri
+                    ?: jamFallbackArtworkUrl?.takeIf { it.isNotBlank() }
+                    ?: activeJam.track.artworkUrl.takeIf { it.startsWith("https://") },
+                isPlaying = activeJam.isPlaying,
+                positionMs = activeJam.expectedPositionMs(nowMs + jamClockOffsetMs),
+                durationMs = activeJam.track.durationMs.coerceAtLeast(1L),
+                deviceId = activeJam.hostDeviceId,
+                deviceName = activeJam.hostDeviceName,
+                localMatchedTrack = matched
+            )
+        }
+
         if (localTrack != null) {
             return localTarget(localTrack, localIsPlaying, localPositionMs, localDurationMs)
         }
@@ -105,7 +139,9 @@ object DesktopActivePlaybackTarget {
                 title = activeJam.track.title,
                 artist = activeJam.track.artist,
                 album = activeJam.track.album,
-                artworkHint = matched?.artworkUri ?: activeJam.track.artworkUrl.takeIf { it.startsWith("https://") },
+                artworkHint = matched?.artworkUri
+                    ?: jamFallbackArtworkUrl?.takeIf { it.isNotBlank() }
+                    ?: activeJam.track.artworkUrl.takeIf { it.startsWith("https://") },
                 isPlaying = activeJam.isPlaying,
                 positionMs = activeJam.expectedPositionMs(nowMs + jamClockOffsetMs),
                 durationMs = activeJam.track.durationMs.coerceAtLeast(1L),

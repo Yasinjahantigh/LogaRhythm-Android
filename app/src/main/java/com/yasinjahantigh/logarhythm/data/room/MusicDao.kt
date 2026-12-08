@@ -165,6 +165,9 @@ interface MusicDao {
         dateModified: Long
     )
 
+    @Query("UPDATE tracks SET mood = :mood, vibe = :vibe, dateModified = :dateModified WHERE id = :id")
+    suspend fun updateTrackMoodVibe(id: String, mood: String, vibe: String, dateModified: Long)
+
     @Query("DELETE FROM tracks WHERE id IN (:ids)")
     suspend fun deleteTracksByIds(ids: List<String>)
 

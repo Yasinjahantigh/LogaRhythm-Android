@@ -3,6 +3,9 @@ package com.yasinjahantigh.logarhythm.desktop.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,13 +55,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.core.utils.TimeUtils
 import com.yasinjahantigh.logarhythm.desktop.DesktopAppContainer
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopArtworkLoader
 import com.yasinjahantigh.logarhythm.desktop.i18n.LocalDesktopStrings
+import com.yasinjahantigh.logarhythm.domain.library.ArtistSplitter
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.sync.TrackKeyNormalizer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Calendar
+import java.util.Locale
 
 private enum class DesktopStatsRange(val daysBack: Long?) {
     WEEK(7L),
@@ -88,6 +98,24 @@ private data class AggregatedRow(
     val localTrack: Track?
 )
 
+private data class ComputedStatsSnapshot(
+    val combinedEvents: List<CombinedPlayEvent> = emptyList(),
+    val totalListenMs: Long = 0L,
+    val localListenMs: Long = 0L,
+    val remoteListenMs: Long = 0L,
+    val remoteCount: Int = 0,
+    val completedCount: Int = 0,
+    val completionPct: Int = 0,
+    val peakHour: Int? = null,
+    val streakDays: Int = 0,
+    val topSongs: List<AggregatedRow> = emptyList(),
+    val topArtists: List<AggregatedRow> = emptyList(),
+    val topAlbums: List<AggregatedRow> = emptyList()
+)
+
+private val HISTORY_TIME_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.ENGLISH)
+
 @Composable
 fun DesktopStatsScreen(
     container: DesktopAppContainer,
@@ -101,102 +129,93 @@ fun DesktopStatsScreen(
     var selectedRange by remember { mutableStateOf(DesktopStatsRange.ALL) }
     var selectedTab by remember { mutableStateOf(DesktopStatsTab.SONGS) }
 
-    val sinceMs = remember(selectedRange) {
-        val d = selectedRange.daysBack ?: return@remember 0L
-        System.currentTimeMillis() - d * 24L * 60L * 60L * 1000L
-    }
+    val stats by produceState(
+        initialValue = ComputedStatsSnapshot(),
+        tracks,
+        localEvents,
+        remoteEvents,
+        selectedRange
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val sinceMs = selectedRange.daysBack?.let { d ->
+                System.currentTimeMillis() - d * 24L * 60L * 60L * 1000L
+            } ?: 0L
+            val localDtos = withContext(Dispatchers.IO) {
+                container.database.buildLocalSyncPlayEvents(container.settingsStore.current.syncDeviceId, 5000)
+            }
+            val byId = tracks.associateBy { it.id }
+            val byKey = tracks.associateBy { TrackKeyNormalizer.titleKey(it.artist, it.title) }
+            val dtoByTs = localDtos.associateBy { it.timestamp }
+            val combined = ArrayList<CombinedPlayEvent>(localEvents.size + remoteEvents.size)
 
-    val combinedEvents = remember(tracks, localEvents, remoteEvents, sinceMs) {
-        val byId = tracks.associateBy { it.id }
-        val byKey = tracks.associateBy { TrackKeyNormalizer.titleKey(it.artist, it.title) }
-        val list = ArrayList<CombinedPlayEvent>(localEvents.size + remoteEvents.size)
-        val localDtos = container.database.buildLocalSyncPlayEvents(container.settingsStore.current.syncDeviceId, 5000)
-        val dtoByTs = localDtos.associateBy { it.timestamp }
-        for (ev in localEvents) {
-            if (ev.timestamp < sinceMs) continue
-            val t = byId[ev.trackId]
-            val fallback = dtoByTs[ev.timestamp]
-            val title = t?.title ?: fallback?.title ?: continue
-            val artist = t?.artist ?: fallback?.artist.orEmpty()
-            val album = t?.album ?: fallback?.album.orEmpty()
-            list += CombinedPlayEvent(
-                title = title,
-                artist = artist,
-                album = album,
-                timestamp = ev.timestamp,
-                listenedMs = ev.listenedMs,
-                skipped = ev.skipped,
-                isRemote = false,
-                matchedLocalTrack = t ?: byKey[TrackKeyNormalizer.titleKey(artist, title)]
-            )
-        }
-        for (re in remoteEvents) {
-            if (re.timestamp < sinceMs) continue
-            val key = TrackKeyNormalizer.titleKey(re.artist, re.title)
-            list += CombinedPlayEvent(
-                title = re.title,
-                artist = re.artist,
-                album = re.album,
-                timestamp = re.timestamp,
-                listenedMs = re.listenedMs,
-                skipped = re.skipped,
-                isRemote = true,
-                matchedLocalTrack = byKey[key]
-            )
-        }
-        list.sortByDescending { it.timestamp }
-        list
-    }
+            for (ev in localEvents) {
+                if (ev.timestamp < sinceMs) continue
+                val t = byId[ev.trackId]
+                val fallback = dtoByTs[ev.timestamp]
+                val title = t?.title ?: fallback?.title ?: continue
+                val artist = t?.artist ?: fallback?.artist.orEmpty()
+                val album = t?.album ?: fallback?.album.orEmpty()
+                combined += CombinedPlayEvent(
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    timestamp = ev.timestamp,
+                    listenedMs = ev.listenedMs,
+                    skipped = ev.skipped,
+                    isRemote = false,
+                    matchedLocalTrack = t ?: byKey[TrackKeyNormalizer.titleKey(artist, title)]
+                )
+            }
+            for (re in remoteEvents) {
+                if (re.timestamp < sinceMs) continue
+                val key = TrackKeyNormalizer.titleKey(re.artist, re.title)
+                combined += CombinedPlayEvent(
+                    title = re.title,
+                    artist = re.artist,
+                    album = re.album,
+                    timestamp = re.timestamp,
+                    listenedMs = re.listenedMs,
+                    skipped = re.skipped,
+                    isRemote = true,
+                    matchedLocalTrack = byKey[key]
+                )
+            }
+            combined.sortByDescending { it.timestamp }
 
-    val totalListenMs = remember(combinedEvents) { combinedEvents.sumOf { it.listenedMs } }
-    val localListenMs = remember(combinedEvents) { combinedEvents.filterNot { it.isRemote }.sumOf { it.listenedMs } }
-    val remoteListenMs = remember(combinedEvents) { combinedEvents.filter { it.isRemote }.sumOf { it.listenedMs } }
-    val completedCount = remember(combinedEvents) { combinedEvents.count { !it.skipped } }
-    val completionPct = remember(combinedEvents, completedCount) {
-        if (combinedEvents.isEmpty()) 0 else ((completedCount * 100f) / combinedEvents.size).toInt().coerceIn(0, 100)
-    }
-
-    val peakHour = remember(combinedEvents) {
-        if (combinedEvents.isEmpty()) null
-        else {
-            val counts = IntArray(24)
+            var totalMs = 0L
+            var localMs = 0L
+            var remoteMs = 0L
+            var remoteCnt = 0
+            var completed = 0
+            val hourCounts = IntArray(24)
             val cal = Calendar.getInstance()
-            for (ev in combinedEvents) {
+
+            val songMap = LinkedHashMap<String, AggregatedRow>()
+            val artistMap = LinkedHashMap<String, AggregatedRow>()
+            val albumMap = LinkedHashMap<String, AggregatedRow>()
+
+            for (ev in combined) {
+                totalMs += ev.listenedMs
+                if (ev.isRemote) {
+                    remoteMs += ev.listenedMs
+                    remoteCnt++
+                } else {
+                    localMs += ev.listenedMs
+                }
+                if (!ev.skipped) completed++
                 cal.timeInMillis = ev.timestamp
-                counts[cal.get(Calendar.HOUR_OF_DAY)]++
-            }
-            var best = 0
-            for (h in 1 until 24) if (counts[h] > counts[best]) best = h
-            best
-        }
-    }
+                hourCounts[cal.get(Calendar.HOUR_OF_DAY)]++
 
-    val streakDays = remember(localEvents, remoteEvents) {
-        val zone = ZoneId.systemDefault()
-        val activeDates = HashSet<LocalDate>()
-        for (ev in localEvents) activeDates += Instant.ofEpochMilli(ev.timestamp).atZone(zone).toLocalDate()
-        for (re in remoteEvents) activeDates += Instant.ofEpochMilli(re.timestamp).atZone(zone).toLocalDate()
-        if (activeDates.isEmpty()) 0
-        else {
-            var streak = 0
-            var day = LocalDate.now(zone)
-            if (day !in activeDates) day = day.minusDays(1)
-            while (day in activeDates) {
-                streak++
-                day = day.minusDays(1)
-            }
-            streak
-        }
-    }
-
-    val topSongs = remember(combinedEvents) {
-        val map = LinkedHashMap<String, AggregatedRow>()
-        for (ev in combinedEvents) {
-            val k = TrackKeyNormalizer.titleKey(ev.artist, ev.title)
-            val prev = map[k]
-            val addPlay = if (ev.skipped) 0 else 1
-            map[k] = if (prev == null) {
-                AggregatedRow(
+                val addPlay = if (ev.skipped) 0 else 1
+                val sKey = TrackKeyNormalizer.titleKey(ev.artist, ev.title)
+                songMap[sKey] = songMap[sKey]?.let { prev ->
+                    prev.copy(
+                        plays = prev.plays + addPlay,
+                        listenedMs = prev.listenedMs + ev.listenedMs,
+                        artworkUri = prev.artworkUri ?: ev.matchedLocalTrack?.artworkUri,
+                        localTrack = prev.localTrack ?: ev.matchedLocalTrack
+                    )
+                } ?: AggregatedRow(
                     title = ev.title,
                     subtitle = ev.artist,
                     plays = addPlay,
@@ -204,73 +223,103 @@ fun DesktopStatsScreen(
                     artworkUri = ev.matchedLocalTrack?.artworkUri,
                     localTrack = ev.matchedLocalTrack
                 )
-            } else {
-                prev.copy(
-                    plays = prev.plays + addPlay,
-                    listenedMs = prev.listenedMs + ev.listenedMs,
-                    artworkUri = prev.artworkUri ?: ev.matchedLocalTrack?.artworkUri,
-                    localTrack = prev.localTrack ?: ev.matchedLocalTrack
-                )
+
+                val cleanArtist = ev.artist.trim()
+                if (cleanArtist.isNotBlank()) {
+                    val splitArtists = ArtistSplitter.split(cleanArtist, ArtistSplitter.DEFAULT_SEPARATORS)
+                    val names = if (splitArtists.isEmpty()) listOf(cleanArtist) else splitArtists
+                    for (artistName in names) {
+                        val cleanPart = artistName.trim()
+                        if (cleanPart.isBlank()) continue
+                        val aKey = TrackKeyNormalizer.normalizeArtistKey(cleanPart)
+                        if (aKey.isBlank()) continue
+                        artistMap[aKey] = artistMap[aKey]?.let { prev ->
+                            prev.copy(
+                                plays = prev.plays + addPlay,
+                                listenedMs = prev.listenedMs + ev.listenedMs,
+                                artworkUri = prev.artworkUri ?: ev.matchedLocalTrack?.artworkUri
+                            )
+                        } ?: AggregatedRow(
+                            title = cleanPart,
+                            subtitle = "",
+                            plays = addPlay,
+                            listenedMs = ev.listenedMs,
+                            artworkUri = ev.matchedLocalTrack?.artworkUri,
+                            localTrack = ev.matchedLocalTrack
+                        )
+                    }
+                }
+
+                val cleanAlbum = ev.album.trim()
+                if (cleanAlbum.isNotBlank()) {
+                    val albKey = "${TrackKeyNormalizer.normalizeArtistKey(cleanAlbum)}|${TrackKeyNormalizer.normalizeArtistKey(cleanArtist)}"
+                    albumMap[albKey] = albumMap[albKey]?.let { prev ->
+                        prev.copy(
+                            plays = prev.plays + addPlay,
+                            listenedMs = prev.listenedMs + ev.listenedMs,
+                            artworkUri = prev.artworkUri ?: ev.matchedLocalTrack?.artworkUri
+                        )
+                    } ?: AggregatedRow(
+                        title = cleanAlbum,
+                        subtitle = ev.artist,
+                        plays = addPlay,
+                        listenedMs = ev.listenedMs,
+                        artworkUri = ev.matchedLocalTrack?.artworkUri,
+                        localTrack = ev.matchedLocalTrack
+                    )
+                }
             }
+
+            val peak = if (combined.isEmpty()) null else {
+                var best = 0
+                for (h in 1 until 24) if (hourCounts[h] > hourCounts[best]) best = h
+                best
+            }
+
+            val zone = ZoneId.systemDefault()
+            val activeDates = HashSet<LocalDate>()
+            for (ev in localEvents) activeDates += Instant.ofEpochMilli(ev.timestamp).atZone(zone).toLocalDate()
+            for (re in remoteEvents) activeDates += Instant.ofEpochMilli(re.timestamp).atZone(zone).toLocalDate()
+            val streak = if (activeDates.isEmpty()) 0 else {
+                var cnt = 0
+                var day = LocalDate.now(zone)
+                if (day !in activeDates) day = day.minusDays(1)
+                while (day in activeDates) {
+                    cnt++
+                    day = day.minusDays(1)
+                }
+                cnt
+            }
+
+            val cmp = compareByDescending<AggregatedRow> { it.plays }.thenByDescending { it.listenedMs }
+            ComputedStatsSnapshot(
+                combinedEvents = combined,
+                totalListenMs = totalMs,
+                localListenMs = localMs,
+                remoteListenMs = remoteMs,
+                remoteCount = remoteCnt,
+                completedCount = completed,
+                completionPct = if (combined.isEmpty()) 0 else ((completed * 100f) / combined.size).toInt().coerceIn(0, 100),
+                peakHour = peak,
+                streakDays = streak,
+                topSongs = songMap.values.sortedWith(cmp).take(60),
+                topArtists = artistMap.values.sortedWith(cmp).take(50),
+                topAlbums = albumMap.values.sortedWith(cmp).take(50)
+            )
         }
-        map.values.sortedWith(compareByDescending<AggregatedRow> { it.plays }.thenByDescending { it.listenedMs }).take(60)
     }
 
-    val topArtists = remember(combinedEvents) {
-        val map = LinkedHashMap<String, AggregatedRow>()
-        for (ev in combinedEvents) {
-            val clean = ev.artist.trim()
-            if (clean.isBlank()) continue
-            val k = clean.lowercase()
-            val prev = map[k]
-            val addPlay = if (ev.skipped) 0 else 1
-            map[k] = if (prev == null) {
-                AggregatedRow(
-                    title = clean,
-                    subtitle = "",
-                    plays = addPlay,
-                    listenedMs = ev.listenedMs,
-                    artworkUri = ev.matchedLocalTrack?.artworkUri,
-                    localTrack = ev.matchedLocalTrack
-                )
-            } else {
-                prev.copy(
-                    plays = prev.plays + addPlay,
-                    listenedMs = prev.listenedMs + ev.listenedMs,
-                    artworkUri = prev.artworkUri ?: ev.matchedLocalTrack?.artworkUri
-                )
-            }
-        }
-        map.values.sortedWith(compareByDescending<AggregatedRow> { it.plays }.thenByDescending { it.listenedMs }).take(50)
-    }
-
-    val topAlbums = remember(combinedEvents) {
-        val map = LinkedHashMap<String, AggregatedRow>()
-        for (ev in combinedEvents) {
-            val cleanAlb = ev.album.trim()
-            if (cleanAlb.isBlank()) continue
-            val k = "${cleanAlb.lowercase()}|${ev.artist.trim().lowercase()}"
-            val prev = map[k]
-            val addPlay = if (ev.skipped) 0 else 1
-            map[k] = if (prev == null) {
-                AggregatedRow(
-                    title = cleanAlb,
-                    subtitle = ev.artist,
-                    plays = addPlay,
-                    listenedMs = ev.listenedMs,
-                    artworkUri = ev.matchedLocalTrack?.artworkUri,
-                    localTrack = ev.matchedLocalTrack
-                )
-            } else {
-                prev.copy(
-                    plays = prev.plays + addPlay,
-                    listenedMs = prev.listenedMs + ev.listenedMs,
-                    artworkUri = prev.artworkUri ?: ev.matchedLocalTrack?.artworkUri
-                )
-            }
-        }
-        map.values.sortedWith(compareByDescending<AggregatedRow> { it.plays }.thenByDescending { it.listenedMs }).take(50)
-    }
+    val combinedEvents = stats.combinedEvents
+    val totalListenMs = stats.totalListenMs
+    val localListenMs = stats.localListenMs
+    val remoteListenMs = stats.remoteListenMs
+    val completedCount = stats.completedCount
+    val completionPct = stats.completionPct
+    val peakHour = stats.peakHour
+    val streakDays = stats.streakDays
+    val topSongs = stats.topSongs
+    val topArtists = stats.topArtists
+    val topAlbums = stats.topAlbums
 
     Column(modifier = modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
         Row(
@@ -334,7 +383,7 @@ fun DesktopStatsScreen(
                 icon = Icons.Filled.Devices,
                 label = strings.statsDeviceBreakdown,
                 value = formatHoursMinutes(remoteListenMs),
-                sub = "${strings.statsRemotePlays} (${combinedEvents.count { it.isRemote }})",
+                sub = "${strings.statsRemotePlays} (${stats.remoteCount})",
                 accent = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f)
             )
@@ -356,9 +405,11 @@ fun DesktopStatsScreen(
         Spacer(Modifier.height(14.dp))
 
         if (combinedEvents.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(strings.statsEmptyHint, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            DesktopEmptyStateCard(
+                icon = Icons.Filled.BarChart,
+                title = strings.statsTitle,
+                body = strings.statsEmptyHint
+            )
             return@Column
         }
 
@@ -378,11 +429,19 @@ fun DesktopStatsScreen(
                     StatsRankRow(container, idx + 1, row, Icons.Filled.Album)
                 }
                 DesktopStatsTab.HISTORY -> itemsIndexed(combinedEvents.take(80)) { idx, ev ->
+                    val timeStr = remember(ev.timestamp) {
+                        runCatching {
+                            Instant.ofEpochMilli(ev.timestamp)
+                                .atZone(ZoneId.systemDefault())
+                                .format(HISTORY_TIME_FORMATTER)
+                        }.getOrDefault("")
+                    }
                     val row = AggregatedRow(
                         title = ev.title,
                         subtitle = listOfNotNull(
                             ev.artist.takeIf { it.isNotBlank() },
-                            if (ev.isRemote) strings.statsRemotePlays else strings.statsLocalPlays
+                            if (ev.isRemote) strings.statsRemotePlays else strings.statsLocalPlays,
+                            timeStr.takeIf { it.isNotBlank() }
                         ).joinToString(" • "),
                         plays = if (ev.skipped) 0 else 1,
                         listenedMs = ev.listenedMs,
@@ -435,13 +494,17 @@ private fun StatsRankRow(
     row: AggregatedRow,
     fallbackIcon: ImageVector
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = if (hovered && row.localTrack != null) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f)),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
+            .hoverable(interaction)
             .clickable(enabled = row.localTrack != null) {
                 row.localTrack?.let { container.playbackController.playTrack(it) }
             }
@@ -465,7 +528,8 @@ private fun StatsRankRow(
                     contentDescription = row.title,
                     modifier = Modifier.size(44.dp),
                     shape = MaterialTheme.shapes.extraSmall,
-                    iconSize = 20.dp
+                    iconSize = 20.dp,
+                    maxDimPx = DesktopArtworkLoader.SizeBucket.THUMB.maxDimPx
                 )
             } else {
                 Box(

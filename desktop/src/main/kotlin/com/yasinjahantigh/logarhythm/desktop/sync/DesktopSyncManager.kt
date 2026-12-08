@@ -10,14 +10,16 @@ import com.yasinjahantigh.logarhythm.data.sources.LrclibLyricsSource
 import com.yasinjahantigh.logarhythm.data.sync.SyncApiClient
 import com.yasinjahantigh.logarhythm.data.sync.SyncApiResult
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopDatabase
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopPlatformUtils
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopSettingsStore
 import com.yasinjahantigh.logarhythm.desktop.download.DesktopDownloadManager
 import com.yasinjahantigh.logarhythm.desktop.playback.DesktopPlaybackController
+import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsMatchScorer
+import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsMismatch
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsQuery
 import com.yasinjahantigh.logarhythm.domain.model.DownloadResultKind
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
-import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.sync.JamFallbackDisplay
 import com.yasinjahantigh.logarhythm.domain.sync.SyncCatalogSource
@@ -32,6 +34,8 @@ import com.yasinjahantigh.logarhythm.domain.sync.SyncListeningState
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPairingPayload
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPlatform
 import com.yasinjahantigh.logarhythm.domain.sync.SyncRemoteCommand
+import com.yasinjahantigh.logarhythm.domain.sync.SyncRoomDiff
+import com.yasinjahantigh.logarhythm.domain.sync.SyncRoomDiff.toJamTrack
 import com.yasinjahantigh.logarhythm.domain.sync.SyncRoomSnapshot
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackDiffItem
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
@@ -169,16 +173,49 @@ class DesktopSyncManager(
     @Volatile
     private var pendingAutoPlayJamKey: String? = null
 
+    @Volatile
+    private var lastAppliedJamRev: Long = 0L
+
+    private var cachedMatcherKey: Pair<List<Track>, List<String>>? = null
+    private var cachedMatcherIndex: SyncTrackMatcher.Index? = null
+
+    private fun getOrBuildMatcher(
+        localTracks: List<Track>,
+        downloads: List<com.yasinjahantigh.logarhythm.domain.model.DownloadItem> = database.downloads.value
+    ): SyncTrackMatcher.Index {
+        val activeKeys = downloads.filter { it.isActive }.map { "${it.id}:${it.artist}:${it.title}" }
+        val key = localTracks to activeKeys
+        val existing = cachedMatcherIndex
+        if (existing != null && cachedMatcherKey == key) return existing
+        return SyncTrackMatcher.buildIndex(localTracks, emptyList(), downloads).also {
+            cachedMatcherKey = key
+            cachedMatcherIndex = it
+        }
+    }
+
     init {
         scope.launch {
+            val selfId = settingsStore.current.syncDeviceId
             combine(
                 _state,
                 database.tracks,
                 database.downloads
             ) { st, localTracks, downloads ->
-                Triple(st.room to st.activeJam, localTracks, downloads)
-            }.distinctUntilChanged().collect { (roomAndJam, localTracks, downloads) ->
+                val room = st.room
+                val activeJam = st.activeJam
+                val peerDiffSig = room?.devices
+                    ?.filter { it.deviceId != selfId }
+                    ?.map { p -> listOf(p.deviceId, p.tracks.size, p.playlists.size, p.recentHistory.size, p.recentHistory.firstOrNull()?.playedAtMs) }
+                val activeDlKeys = downloads.filter { it.isActive }.map { "${it.id}:${it.artist}:${it.title}" }
+                val jamSig = activeJam?.let { "${it.rev}:${it.track.artist}:${it.track.title}:${it.queueIndex}:${it.queue.size}" }
+                Triple(room to activeJam, localTracks to downloads, Triple(peerDiffSig, activeDlKeys, jamSig))
+            }.distinctUntilChanged { old, new ->
+                old.second.first == new.second.first &&
+                    old.third == new.third &&
+                    (old.first.first == null) == (new.first.first == null)
+            }.collect { (roomAndJam, localAndDownloads, _) ->
                 val (room, activeJam) = roomAndJam
+                val (localTracks, downloads) = localAndDownloads
                 if (room == null) {
                     _state.update {
                         it.copy(
@@ -190,68 +227,33 @@ class DesktopSyncManager(
                     }
                     return@collect
                 }
-                val selfId = settingsStore.current.syncDeviceId
                 val peers = room.devices.filter { it.deviceId != selfId }
-                val index = SyncTrackMatcher.buildIndex(localTracks, emptyList(), downloads)
-                val seenKeys = HashSet<String>()
-                val diff = ArrayList<SyncTrackDiffItem>()
-                for (peer in peers) {
-                    for (ref in peer.tracks) {
-                        val key = SyncTrackMatcher.trackKey(ref.artist, ref.title)
-                        if (key.isBlank() || !seenKeys.add(key)) continue
-                        val localMatch = index.match(ref.artist, ref.title, ref.durationMs)
-                        diff += SyncTrackDiffItem(
-                            key = key,
-                            track = ref,
-                            fromDeviceName = peer.deviceName,
-                            fromPlatform = peer.platform,
-                            isOwnedLocally = localMatch.isOwned,
-                            matchedLocalTrackId = localMatch.localTrackId,
-                            matchedFolderName = localMatch.folderName,
-                            isDownloading = index.isDownloading(ref.artist, ref.title)
-                        )
-                    }
+                val index = getOrBuildMatcher(localTracks, downloads)
+                val diff = SyncRoomDiff.computeRoomDiff(
+                    peers = peers,
+                    matcher = index,
+                    activeJam = activeJam,
+                    downloadingKeys = _state.value.downloadingKeys
+                )
+                val mergedHistory = diff.peerHistory.map { h ->
+                    DesktopPeerHistoryItem(
+                        key = h.key,
+                        entry = h.entry,
+                        fromDeviceName = h.fromDeviceName,
+                        fromPlatform = h.fromPlatform,
+                        matchedLocalTrackId = h.matchedLocalTrackId,
+                        isDownloading = h.isDownloading
+                    )
                 }
-                val playlists = peers.flatMap { it.playlists }.distinctBy { it.name.lowercase() }
-
-                val historySeen = HashSet<String>()
-                val mergedHistory = peers.flatMap { peer ->
-                    peer.recentHistory.map { h -> Triple(peer, h, "${h.playedAtMs}|${SyncTrackMatcher.trackKey(h.artist, h.title)}") }
-                }.sortedByDescending { it.second.playedAtMs }
-                    .mapNotNull { (peer, h, dedup) ->
-                        val k = SyncTrackMatcher.trackKey(h.artist, h.title)
-                        if (k.isBlank() || !historySeen.add(dedup)) return@mapNotNull null
-                        val m = index.match(h.artist, h.title, h.durationMs)
-                        DesktopPeerHistoryItem(
-                            key = k,
-                            entry = h,
-                            fromDeviceName = peer.deviceName,
-                            fromPlatform = peer.platform,
-                            matchedLocalTrackId = m.localTrackId,
-                            isDownloading = index.isDownloading(h.artist, h.title)
-                        )
-                    }.take(30)
-
-                val missingPeers = if (activeJam != null) {
-                    peers.filter { peer ->
-                        peer.tracks.isNotEmpty() && !peerOwnsTrack(peer.tracks, activeJam.track.artist, activeJam.track.title, activeJam.track.durationMs)
-                    }.map { it.deviceName }
-                } else emptyList()
-                val nextJamTrack = activeJam?.queue?.getOrNull(activeJam.queueIndex + 1)
-                val nextMissingPeers = if (nextJamTrack != null) {
-                    peers.filter { peer ->
-                        peer.tracks.isNotEmpty() && !peerOwnsTrack(peer.tracks, nextJamTrack.artist, nextJamTrack.title, nextJamTrack.durationMs)
-                    }.map { it.deviceName }
-                } else emptyList()
 
                 _state.update {
                     it.copy(
-                        diffTracks = diff,
-                        peerPlaylists = playlists,
+                        diffTracks = diff.diffTracks,
+                        peerPlaylists = diff.peerPlaylists,
                         peerHistory = mergedHistory,
-                        jamMissingOnPeers = missingPeers,
-                        jamNextMissingOnPeers = nextMissingPeers,
-                        jamNextMissingTitle = if (nextMissingPeers.isNotEmpty()) nextJamTrack?.title else null
+                        jamMissingOnPeers = diff.jamMissingSummary.missingOnPeers,
+                        jamNextMissingOnPeers = diff.jamMissingSummary.nextMissingOnPeers,
+                        jamNextMissingTitle = diff.jamMissingSummary.nextMissingTitle
                     )
                 }
 
@@ -270,21 +272,8 @@ class DesktopSyncManager(
         startLoops()
     }
 
-    private fun peerOwnsTrack(peerTracks: List<SyncedTrackRef>, artist: String, title: String, durationMs: Long): Boolean {
-        val asLocal = peerTracks.mapIndexed { idx, ref ->
-            Track(
-                id = "peer_$idx",
-                title = ref.title,
-                artist = ref.artist,
-                album = ref.album,
-                durationMs = ref.durationMs,
-                artworkUri = null,
-                sourceType = SourceType.LOCAL,
-                uri = ""
-            )
-        }
-        return SyncTrackMatcher.buildIndex(asLocal).match(artist, title, durationMs).localTrackId != null
-    }
+    private fun peerOwnsTrack(peerTracks: List<SyncedTrackRef>, artist: String, title: String, durationMs: Long): Boolean =
+        DesktopSyncHelpers.peerOwnsTrack(peerTracks, artist, title, durationMs)
 
     private fun activeBaseUrl(): String =
         apiClient.resolveBaseUrl(settingsStore.current.syncCustomServerBaseUrl)
@@ -295,7 +284,7 @@ class DesktopSyncManager(
         return when (val res = apiClient.createRoom(
             baseUrl = activeBaseUrl(),
             deviceId = cfg.syncDeviceId,
-            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            deviceName = cfg.syncDeviceName.ifBlank { DesktopPlatformUtils.osFallbackDeviceName() },
             appVersion = appVersion
         )) {
             is SyncApiResult.Success -> {
@@ -337,7 +326,7 @@ class DesktopSyncManager(
             baseUrl = targetBase,
             payload = payload,
             deviceId = cfg.syncDeviceId,
-            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            deviceName = cfg.syncDeviceName.ifBlank { DesktopPlatformUtils.osFallbackDeviceName() },
             appVersion = appVersion
         )) {
             is SyncApiResult.Success -> {
@@ -417,34 +406,40 @@ class DesktopSyncManager(
         val recentHistory = if (cfg.syncListeningState) buildRecentHistory(allTracks) else null
         val playEvents = if (includeLibrary) database.buildLocalSyncPlayEvents(cfg.syncDeviceId, 1000) else null
 
-        val trackRefs = if (includeLibrary && cfg.syncLibraryTracks) {
-            allTracks.take(1500).map { t ->
-                SyncedTrackRef(
-                    title = t.title,
-                    artist = t.artist,
-                    album = t.album,
-                    durationMs = t.durationMs,
-                    isFavorite = t.id in favIds,
-                    mood = t.mood,
-                    vibe = t.vibe
-                )
-            }
-        } else null
-
-        val playlistRefs = if (includeLibrary && cfg.syncPlaylists) {
-            val map = database.playlistTracks.value
-            database.playlists.value.take(80).map { pl ->
-                val tracks = map[pl.id].orEmpty().take(300).map { t ->
-                    SyncedTrackRef(t.title, t.artist, t.album, t.durationMs, isFavorite = t.id in favIds)
+        val trackRefs = if (includeLibrary) {
+            if (cfg.syncLibraryTracks) {
+                allTracks.take(1500).map { t ->
+                    SyncedTrackRef(
+                        title = t.title,
+                        artist = t.artist,
+                        album = t.album,
+                        durationMs = t.durationMs,
+                        isFavorite = t.id in favIds,
+                        mood = t.mood,
+                        vibe = t.vibe
+                    )
                 }
-                SyncedPlaylistRef(pl.name, tracks)
-            }
+            } else emptyList()
         } else null
 
-        val favRefs = if (includeLibrary && cfg.syncPlaylists) {
-            allTracks.filter { it.id in favIds }.take(500).map { t ->
-                SyncedTrackRef(t.title, t.artist, t.album, t.durationMs, isFavorite = true)
-            }
+        val playlistRefs = if (includeLibrary) {
+            if (cfg.syncPlaylists) {
+                val map = database.playlistTracks.value
+                database.playlists.value.take(80).map { pl ->
+                    val tracks = map[pl.id].orEmpty().take(300).map { t ->
+                        SyncedTrackRef(t.title, t.artist, t.album, t.durationMs, isFavorite = t.id in favIds)
+                    }
+                    SyncedPlaylistRef(pl.name, tracks)
+                }
+            } else emptyList()
+        } else null
+
+        val favRefs = if (includeLibrary) {
+            if (cfg.syncPlaylists) {
+                allTracks.filter { it.id in favIds }.take(500).map { t ->
+                    SyncedTrackRef(t.title, t.artist, t.album, t.durationMs, isFavorite = true)
+                }
+            } else emptyList()
         } else null
 
         return when (val res = apiClient.push(
@@ -452,7 +447,7 @@ class DesktopSyncManager(
             roomId = roomId,
             roomSecret = secret,
             deviceId = cfg.syncDeviceId,
-            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            deviceName = cfg.syncDeviceName.ifBlank { DesktopPlatformUtils.osFallbackDeviceName() },
             appVersion = appVersion,
             listeningState = listening,
             clearListeningState = !cfg.syncListeningState || listening == null,
@@ -614,7 +609,7 @@ class DesktopSyncManager(
             roomId = roomId,
             roomSecret = secret,
             fromDeviceId = cfg.syncDeviceId,
-            fromDeviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            fromDeviceName = cfg.syncDeviceName.ifBlank { DesktopPlatformUtils.osFallbackDeviceName() },
             targetDeviceId = targetDeviceId,
             command = command,
             positionMs = positionMs,
@@ -642,6 +637,10 @@ class DesktopSyncManager(
 
     suspend fun downloadMissingTrack(track: SyncedTrackRef) {
         val key = SyncTrackMatcher.trackKey(track.artist, track.title)
+        val index = getOrBuildMatcher(database.tracks.value, database.downloads.value)
+        if (index.match(track.artist, track.title, track.durationMs).isOwned || index.isDownloading(track.artist, track.title)) {
+            return
+        }
         _state.update { it.copy(downloadingKeys = it.downloadingKeys + key) }
         try {
             val catalog = settingsStore.current.syncPreferredCatalog
@@ -734,7 +733,7 @@ class DesktopSyncManager(
             roomId = roomId,
             roomSecret = secret,
             deviceId = cfg.syncDeviceId,
-            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            deviceName = cfg.syncDeviceName.ifBlank { DesktopPlatformUtils.osFallbackDeviceName() },
             action = "start",
             track = track,
             queue = jamQueue,
@@ -749,6 +748,7 @@ class DesktopSyncManager(
             is SyncApiResult.Success -> {
                 stopJamJobs()
                 pendingAutoPlayJamKey = null
+                lastAppliedJamRev = res.data.jam?.rev ?: 0L
                 _state.update {
                     it.copy(
                         activeJam = res.data.jam,
@@ -784,6 +784,7 @@ class DesktopSyncManager(
                 }
                 stopJamJobs()
                 pendingAutoPlayJamKey = null
+                lastAppliedJamRev = jam.rev
                 val role = if (jam.hostDeviceId == cfg.syncDeviceId) SyncJamRole.HOST else SyncJamRole.LISTENER
                 _state.update {
                     it.copy(
@@ -813,6 +814,7 @@ class DesktopSyncManager(
     fun leaveLiveJam() {
         stopJamJobs()
         pendingAutoPlayJamKey = null
+        lastAppliedJamRev = 0L
         _state.update { it.copy(jamRole = SyncJamRole.NONE, jamMissingTrack = null, jamPendingAutoPlay = false) }
     }
 
@@ -820,6 +822,7 @@ class DesktopSyncManager(
         val wasListener = _state.value.jamRole == SyncJamRole.LISTENER
         stopJamJobs()
         pendingAutoPlayJamKey = null
+        lastAppliedJamRev = 0L
         localStopLatchUntilMs = System.currentTimeMillis() + 3_500L
         if (wasListener && playbackController.isPlaying.value) {
             playbackController.pause()
@@ -837,7 +840,7 @@ class DesktopSyncManager(
             roomId = roomId,
             roomSecret = secret,
             deviceId = cfg.syncDeviceId,
-            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            deviceName = cfg.syncDeviceName.ifBlank { DesktopPlatformUtils.osFallbackDeviceName() },
             action = "stop",
             appVersion = appVersion
         )
@@ -993,7 +996,7 @@ class DesktopSyncManager(
             roomId = roomId,
             roomSecret = secret,
             deviceId = cfg.syncDeviceId,
-            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            deviceName = cfg.syncDeviceName.ifBlank { DesktopPlatformUtils.osFallbackDeviceName() },
             action = "update",
             track = track,
             queue = jamQueue,
@@ -1009,6 +1012,7 @@ class DesktopSyncManager(
             lastJamHostPosMs = pos
             lastJamHostPlaying = playing
             lastJamHostTrackKey = trackKey
+            lastAppliedJamRev = res.data.jam?.rev ?: lastAppliedJamRev
             _state.update {
                 it.copy(
                     activeJam = res.data.jam,
@@ -1117,6 +1121,8 @@ class DesktopSyncManager(
                         break
                     }
                     if (System.currentTimeMillis() < localPushLatchUntilMs) continue
+                    if (jam.rev > 0L && jam.rev < lastAppliedJamRev) continue
+                    lastAppliedJamRev = jam.rev
 
                     val isSelfHost = jam.hostDeviceId == cfg.syncDeviceId
                     if (isSelfHost) {
@@ -1172,16 +1178,21 @@ class DesktopSyncManager(
                 metadataResolver?.resolve(track.title, track.artist, track.durationMs)?.artworkUrl
             }.getOrNull()
             val resolvedLyrics = runCatching {
-                val res = lrclibLyricsSource?.search(
-                    LyricsQuery(
-                        title = track.title,
-                        artist = track.artist,
-                        album = track.album,
-                        durationMs = track.durationMs
-                    )
+                val query = LyricsQuery(
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    durationMs = track.durationMs
                 )
-                res?.candidates?.firstOrNull { it.isSynced }?.lyrics
-                    ?: res?.candidates?.firstOrNull()?.lyrics
+                val res = lrclibLyricsSource?.search(query) ?: return@runCatching null
+                val scored = res.candidates
+                    .map { cand -> cand to LyricsMatchScorer.match(query, cand) }
+                    .filter { (cand, score) ->
+                        !cand.lyrics.isEmpty && score.confident &&
+                            !(cand.isSynced && LyricsMismatch.isLikely(cand.lyrics.lines, track.durationMs))
+                    }
+                scored.filter { it.first.isSynced }.maxByOrNull { it.second.total }?.first?.lyrics
+                    ?: scored.maxByOrNull { it.second.total }?.first?.lyrics
             }.getOrNull()
             _state.update { st ->
                 if (st.jamMissingTrack == null) st
@@ -1277,21 +1288,9 @@ class DesktopSyncManager(
         }
     }
 
-    private fun Track.toJamTrack(): SyncJamTrack = SyncJamTrack(
-        title = title,
-        artist = artist,
-        album = album,
-        durationMs = durationMs.coerceAtLeast(0L)
-    )
-
     private fun buildCurrentQueueSnapshot(): Triple<List<SyncJamTrack>, Int, Int> {
-        val q = playbackController.queue.value
-        val curIdx = playbackController.currentIndex.value.coerceAtLeast(0)
-        if (q.isEmpty()) return Triple(emptyList(), 0, 0)
-        val start = (curIdx - 5).coerceAtLeast(0)
-        val end = (start + 35).coerceAtMost(q.size)
-        val sliced = q.subList(start, end).map { it.toJamTrack() }
-        return Triple(sliced, (curIdx - start).coerceAtLeast(0), start)
+        val snap = SyncRoomDiff.sliceJamQueueSnapshot(playbackController.queue.value, playbackController.currentIndex.value)
+        return Triple(snap.tracks, snap.relativeIndex, snap.offset)
     }
 
     private fun buildListeningState(): SyncListeningState? {
@@ -1355,7 +1354,7 @@ class DesktopSyncManager(
         return when (val res = apiClient.createAccount(
             baseUrl = activeBaseUrl(),
             deviceId = cfg.syncDeviceId,
-            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" },
+            deviceName = cfg.syncDeviceName.ifBlank { DesktopPlatformUtils.osFallbackDeviceName() },
             optionalEmail = optionalEmail
         )) {
             is SyncApiResult.Success -> {
@@ -1387,7 +1386,7 @@ class DesktopSyncManager(
             baseUrl = activeBaseUrl(),
             recoveryCode = recoveryCode,
             deviceId = cfg.syncDeviceId,
-            deviceName = cfg.syncDeviceName.ifBlank { "Windows PC" }
+            deviceName = cfg.syncDeviceName.ifBlank { DesktopPlatformUtils.osFallbackDeviceName() }
         )) {
             is SyncApiResult.Success -> {
                 val s = res.data
@@ -1468,11 +1467,50 @@ class DesktopSyncManager(
                 if (delta.playEvents.isNotEmpty()) {
                     database.mergeRemotePlayEvents(cfg.syncDeviceId, delta.playEvents)
                 }
-                if (allTracks.isNotEmpty() && delta.favorites.isNotEmpty()) {
-                    val matcher = SyncTrackMatcher.buildIndex(allTracks)
-                    for (fav in delta.favorites) {
-                        matcher.match(fav.artist, fav.title, fav.durationMs).localTrackId?.let { id ->
-                            if (id !in favIds) database.setFavorite(id, true)
+                if (allTracks.isNotEmpty()) {
+                    val matcher = getOrBuildMatcher(allTracks)
+                    if (delta.favorites.isNotEmpty()) {
+                        for (fav in delta.favorites) {
+                            matcher.match(fav.artist, fav.title, fav.durationMs).localTrackId?.let { id ->
+                                if (id !in favIds) database.setFavorite(id, true)
+                            }
+                        }
+                    }
+                    if (delta.playlists.isNotEmpty()) {
+                        val existingByName = database.playlists.value.associateBy { it.name.trim().lowercase() }
+                        val existingTracksMap = database.playlistTracks.value
+                        for (remotePl in delta.playlists) {
+                            val cleanName = remotePl.name.trim()
+                            if (cleanName.isBlank()) continue
+                            val matchedIds = remotePl.tracks.mapNotNull { ref ->
+                                matcher.match(ref.artist, ref.title, ref.durationMs).localTrackId
+                            }.distinct()
+                            if (matchedIds.isEmpty()) continue
+                            val existingPl = existingByName[cleanName.lowercase()]
+                            val targetId = existingPl?.id ?: database.createPlaylist(cleanName)
+                            val existingTrackIds = if (existingPl != null) {
+                                existingTracksMap[targetId].orEmpty().map { it.id }.toSet()
+                            } else emptySet()
+                            for (tid in matchedIds) {
+                                if (tid !in existingTrackIds) {
+                                    database.addTrackToPlaylist(targetId, tid)
+                                }
+                            }
+                        }
+                    }
+                    if (delta.trackTags.isNotEmpty()) {
+                        val byId = allTracks.associateBy { it.id }
+                        for (tag in delta.trackTags) {
+                            val localId = matcher.match(tag.artist, tag.title, tag.durationMs).localTrackId ?: continue
+                            val local = byId[localId] ?: continue
+                            val merged = SyncRoomDiff.resolveTrackTagMerge(
+                                localMood = local.mood,
+                                localVibe = local.vibe,
+                                localDateModified = local.dateModified,
+                                incoming = tag
+                            ) ?: continue
+                            val nextModified = maxOf(local.dateModified, tag.updatedAtMs)
+                            database.updateTrackMoodVibe(local.id, merged.first, merged.second, nextModified)
                         }
                     }
                 }

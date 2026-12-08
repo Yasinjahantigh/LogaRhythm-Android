@@ -13,6 +13,7 @@ import com.yasinjahantigh.logarhythm.domain.model.Track
 class ArtistIndex private constructor(
     private val config: ArtistSplitConfig,
     val artists: List<Artist>,
+    private val artistsByKey: Map<String, Artist>,
     private val tracksByArtist: Map<String, List<Track>>,
     private val albumsByArtist: Map<String, List<Album>>,
     private val appearsOnByArtist: Map<String, List<Track>>
@@ -25,11 +26,11 @@ class ArtistIndex private constructor(
 
     fun appearsOn(name: String): List<Track> = appearsOnByArtist[name.lowercase()].orEmpty()
 
-    fun artistOf(name: String): Artist? = artists.firstOrNull { it.name.equals(name, ignoreCase = true) }
+    fun artistOf(name: String): Artist? = artistsByKey[name.lowercase()]
 
     fun profileOf(name: String): ArtistProfile? {
         val key = name.lowercase()
-        val artist = artists.firstOrNull { it.name.lowercase() == key } ?: return null
+        val artist = artistsByKey[key] ?: return null
         return ArtistProfile(
             artist = artist,
             tracks = tracksByArtist[key].orEmpty(),
@@ -59,9 +60,12 @@ class ArtistIndex private constructor(
             )
 
             val albumAccs = LinkedHashMap<String, AlbumAcc>()
-            for (track in tracks) {
+            val albumKeysByTrackIndex = arrayOfNulls<String>(tracks.size)
+            for (i in tracks.indices) {
+                val track = tracks[i]
                 val albumArtist = track.albumArtist.ifBlank { track.artist }
                 val key = "${track.album.lowercase()}|${albumArtist.lowercase()}"
+                albumKeysByTrackIndex[i] = key
                 val acc = albumAccs.getOrPut(key) {
                     AlbumAcc(track.album, albumArtist, track.artworkUri, track.year)
                 }
@@ -73,16 +77,17 @@ class ArtistIndex private constructor(
             }
 
             val artistAccs = LinkedHashMap<String, ArtistAcc>()
-            for (track in tracks) {
+            for (i in tracks.indices) {
+                val track = tracks[i]
                 // A missing artist tag should still produce an artist page when album artist is known.
                 val names = config.namesOf(track.artist.ifBlank { track.albumArtist })
                 if (names.isEmpty()) continue
-                val albumArtist = track.albumArtist.ifBlank { track.artist }
-                val albumKey = "${track.album.lowercase()}|${albumArtist.lowercase()}"
+                val albumKey = albumKeysByTrackIndex[i]!!
+                val albumAcc = albumAccs[albumKey]
                 names.forEachIndexed { index, name ->
                     val acc = artistAccs.getOrPut(name.lowercase()) { ArtistAcc(name) }
                     acc.trackIds.putIfAbsent(track.id, track)
-                    albumAccs[albumKey]?.let { acc.albums.putIfAbsent(albumKey, it) }
+                    if (albumAcc != null) acc.albums.putIfAbsent(albumKey, albumAcc)
                     if (index > 0) acc.appearsOn.putIfAbsent(track.id, track)
                 }
             }
@@ -97,10 +102,14 @@ class ArtistIndex private constructor(
                         albumCount = it.albums.size
                     )
                 }
+            val artistsByKey = HashMap<String, Artist>(artists.size * 2).apply {
+                for (a in artists) put(a.name.lowercase(), a)
+            }
 
             return ArtistIndex(
                 config = config,
                 artists = artists,
+                artistsByKey = artistsByKey,
                 tracksByArtist = artistAccs.mapValues { (_, acc) ->
                     acc.trackIds.values.sortedWith(compareBy(TEXT) { it.title })
                 },

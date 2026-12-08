@@ -32,7 +32,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -141,6 +145,7 @@ fun LyricsView(
     val offsetMs by viewModel.offsetMs.collectAsStateWithLifecycle()
     val isHidden by viewModel.isHidden.collectAsStateWithLifecycle()
     val isMismatch by viewModel.lyricsMismatch.collectAsStateWithLifecycle()
+    val haptic = LocalHapticFeedback.current
     var showOffsetDialog by remember { mutableStateOf(false) }
     var isTapToSyncMode by remember { mutableStateOf(false) }
     var showLyricCardDialog by remember { mutableStateOf(false) }
@@ -173,13 +178,19 @@ fun LyricsView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         FilledTonalButton(
-                            onClick = { viewModel.nudgeOffset(-100L) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.nudgeOffset(-100L)
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(stringResource(R.string.lyrics_offset_fine_back))
                         }
                         FilledTonalButton(
-                            onClick = { viewModel.nudgeOffset(100L) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.nudgeOffset(100L)
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(stringResource(R.string.lyrics_offset_fine))
@@ -194,13 +205,19 @@ fun LyricsView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         FilledTonalButton(
-                            onClick = { viewModel.nudgeOffset(-500L) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.nudgeOffset(-500L)
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(stringResource(R.string.lyrics_offset_later))
                         }
                         FilledTonalButton(
-                            onClick = { viewModel.nudgeOffset(500L) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.nudgeOffset(500L)
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(stringResource(R.string.lyrics_offset_earlier))
@@ -215,13 +232,19 @@ fun LyricsView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         FilledTonalButton(
-                            onClick = { viewModel.nudgeOffset(-1000L) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.nudgeOffset(-1000L)
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(stringResource(R.string.lyrics_offset_1s_back))
                         }
                         FilledTonalButton(
-                            onClick = { viewModel.nudgeOffset(1000L) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.nudgeOffset(1000L)
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(stringResource(R.string.lyrics_offset_1s))
@@ -340,7 +363,9 @@ fun LyricsView(
         val query = "$title $artist lyrics"
         val encoded = URLEncoder.encode(query, "UTF-8")
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded"))
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }.onFailure {
+            Toast.makeText(context, context.getString(R.string.no_browser_available), Toast.LENGTH_SHORT).show()
+        }
     }
 
     val onPasteFromClipboard: () -> Unit = {
@@ -485,30 +510,26 @@ fun LyricsView(
     Surface(
         modifier = modifier
             .fillMaxSize()
-            .offset { IntOffset(swipeOffsetX.value.roundToInt(), 0) }
-            .pointerInput(isRtl) {
-                detectHorizontalDragGestures(
-                    onDragEnd = {
-                        coroutineScope.launch {
-                            val current = swipeOffsetX.value
-                            if (kotlin.math.abs(current) > 120f) {
-                                val goNext = if (isRtl) current > 0 else current < 0
-                                if (goNext) onNext() else onPrevious()
-                            }
-                            swipeOffsetX.animateTo(0f, spring())
-                        }
-                    },
-                    onDragCancel = {
-                        coroutineScope.launch { swipeOffsetX.animateTo(0f, spring()) }
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        change.consume()
-                        coroutineScope.launch {
-                            swipeOffsetX.snapTo((swipeOffsetX.value + dragAmount).coerceIn(-200f, 200f))
-                        }
+            .graphicsLayer { translationX = swipeOffsetX.value }
+            .draggable(
+                orientation = Orientation.Horizontal,
+                state = rememberDraggableState { dragAmount ->
+                    coroutineScope.launch {
+                        swipeOffsetX.snapTo((swipeOffsetX.value + dragAmount).coerceIn(-200f, 200f))
                     }
-                )
-            }
+                },
+                onDragStopped = {
+                    coroutineScope.launch {
+                        val current = swipeOffsetX.value
+                        if (kotlin.math.abs(current) > 120f) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val goNext = if (isRtl) current > 0 else current < 0
+                            if (goNext) onNext() else onPrevious()
+                        }
+                        swipeOffsetX.animateTo(0f, spring())
+                    }
+                }
+            )
             .testTag("lyrics_view"),
         color = Color.Transparent,
         shape = RoundedCornerShape(24.dp)
@@ -585,7 +606,7 @@ fun LyricsView(
                         Box {
                             IconButton(
                                 onClick = { showTranslateMenu = true },
-                                modifier = Modifier.size(36.dp).testTag("lyrics_translate_button")
+                                modifier = Modifier.size(44.dp).testTag("lyrics_translate_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Translate,
@@ -639,7 +660,7 @@ fun LyricsView(
                         if (onToggleFloatingMode != null) {
                             IconButton(
                                 onClick = onToggleFloatingMode,
-                                modifier = Modifier.size(36.dp).testTag("lyrics_floating_mode_button")
+                                modifier = Modifier.size(44.dp).testTag("lyrics_floating_mode_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.PictureInPictureAlt,
@@ -656,7 +677,7 @@ fun LyricsView(
 
                         IconButton(
                             onClick = { showLyricCardDialog = true },
-                            modifier = Modifier.size(36.dp).testTag("lyrics_top_share_button")
+                            modifier = Modifier.size(44.dp).testTag("lyrics_top_share_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Share,
@@ -668,7 +689,7 @@ fun LyricsView(
 
                         IconButton(
                             onClick = { viewModel.searchCandidatesOnline() },
-                            modifier = Modifier.size(36.dp).testTag("lyrics_candidates_search_button")
+                            modifier = Modifier.size(44.dp).testTag("lyrics_candidates_search_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ManageSearch,
@@ -683,7 +704,7 @@ fun LyricsView(
                                 trackForLyricsDeletion = currentTrack
                                 showDeleteConfirmDialog = trackForLyricsDeletion != null
                             },
-                            modifier = Modifier.size(36.dp).testTag("lyrics_delete_button")
+                            modifier = Modifier.size(44.dp).testTag("lyrics_delete_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Delete,
@@ -696,7 +717,7 @@ fun LyricsView(
                         Box {
                             IconButton(
                                 onClick = { showLyricsMenu = true },
-                                modifier = Modifier.size(36.dp).testTag("lyrics_more_button")
+                                modifier = Modifier.size(44.dp).testTag("lyrics_more_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.MoreVert,
@@ -886,7 +907,10 @@ fun LyricsView(
                     Column(modifier = Modifier.fillMaxSize()) {
                         if (isMismatch) {
                             MismatchBanner(
-                                onHide = { viewModel.deleteLyrics(removeFromFile = false) },
+                                onHide = {
+                                    trackForLyricsDeletion = currentTrack
+                                    showDeleteConfirmDialog = trackForLyricsDeletion != null
+                                },
                                 onFindOthers = { viewModel.searchCandidatesOnline() }
                             )
                         }
@@ -936,6 +960,7 @@ fun LyricsView(
                             isTapToSyncMode = isTapToSyncMode,
                             onLineClick = { line ->
                                 if (isTapToSyncMode) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     val newOffset = viewModel.syncLineToCurrentPosition(line.timestampMs)
                                     if (newOffset != null) {
                                         val offsetSec = String.format(Locale.ROOT, "%+.2f", newOffset / 1000f)
@@ -947,6 +972,7 @@ fun LyricsView(
                                     }
                                     isTapToSyncMode = false
                                 } else {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     viewModel.seekTo((line.timestampMs - offsetMs).coerceAtLeast(0L))
                                 }
                             }
@@ -1026,16 +1052,29 @@ private fun SyncedLyricsContent(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    // Collect live position only to compute whether we are currently inside an instrumental break.
-    val livePosMs by positionFlow.collectAsStateWithLifecycle()
-    val activeGap = remember(lyrics.lines, activeIndex, livePosMs / 250L, offsetMs, trackDurationMs, isTapToSyncMode) {
-        if (isTapToSyncMode) null
-        else com.yasinjahantigh.logarhythm.domain.lyrics.LyricsInstrumentalDetector.findActiveGap(
-            lines = lyrics.lines,
-            activeIndex = activeIndex,
-            effectivePosMs = livePosMs + offsetMs,
-            trackDurationMs = trackDurationMs
-        )
+    // Track only the active instrumental slot index here so playback ticks never recompose the list.
+    var activeGapSlot by remember(lyrics.lines) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(lyrics.lines, activeIndex, offsetMs, trackDurationMs, isTapToSyncMode, positionFlow) {
+        if (isTapToSyncMode) {
+            activeGapSlot = null
+            return@LaunchedEffect
+        }
+        var lastBucket = Long.MIN_VALUE
+        positionFlow.collect { pos ->
+            val bucket = pos / 250L
+            if (bucket != lastBucket) {
+                lastBucket = bucket
+                val newSlot = com.yasinjahantigh.logarhythm.domain.lyrics.LyricsInstrumentalDetector.findActiveGap(
+                    lines = lyrics.lines,
+                    activeIndex = activeIndex,
+                    effectivePosMs = pos + offsetMs,
+                    trackDurationMs = trackDurationMs
+                )?.slotIndex
+                if (activeGapSlot != newSlot) {
+                    activeGapSlot = newSlot
+                }
+            }
+        }
     }
 
     LaunchedEffect(activeIndex) {
@@ -1075,27 +1114,38 @@ private fun SyncedLyricsContent(
             .fadingEdges(top = 24.dp, bottom = 72.dp)
     ) {
         // Intro instrumental slot (strictly visible ONLY while playback is in the intro break; 0dp otherwise)
-        item(key = "instrumental_intro") {
+        item(key = "instrumental_intro", contentType = "instrumental_slot") {
             InstrumentalInterludeSlot(
-                visible = activeGap?.slotIndex == -1,
-                progress = if (activeGap?.slotIndex == -1) activeGap.progress else 0f
+                visible = activeGapSlot == -1,
+                slotIndex = -1,
+                lyrics = lyrics,
+                activeIndex = activeIndex,
+                offsetMs = offsetMs,
+                trackDurationMs = trackDurationMs,
+                positionFlow = positionFlow
             )
         }
 
         itemsIndexed(
             items = lyrics.lines,
-            key = { index, line -> "${line.timestampMs}_$index" }
+            key = { index, line -> "${line.timestampMs}_$index" },
+            contentType = { _, _ -> "lyric_line" }
         ) { index, line ->
             val isExplicitInstrumental = com.yasinjahantigh.logarhythm.domain.lyrics.LyricsInstrumentalDetector.isInstrumentalMarker(line.text)
             if (isExplicitInstrumental) {
                 // Explicit blank/instrumental LRC line leaves ZERO trace before or after its exact moment.
                 InstrumentalInterludeSlot(
-                    visible = activeGap?.slotIndex == index,
-                    progress = if (activeGap?.slotIndex == index) activeGap.progress else 0f
+                    visible = activeGapSlot == index,
+                    slotIndex = index,
+                    lyrics = lyrics,
+                    activeIndex = activeIndex,
+                    offsetMs = offsetMs,
+                    trackDurationMs = trackDurationMs,
+                    positionFlow = positionFlow
                 )
             } else {
                 val isCurrent = index == activeIndex
-                val isDuringBreakAfterThis = activeGap?.slotIndex == index
+                val isDuringBreakAfterThis = activeGapSlot == index
                 val targetAlpha = when {
                     isTapToSyncMode -> 0.9f
                     isCurrent && isDuringBreakAfterThis -> 0.42f
@@ -1106,12 +1156,12 @@ private fun SyncedLyricsContent(
                     index - activeIndex == 2 -> 0.5f
                     else -> 0.4f
                 }
-                val alpha by animateFloatAsState(
+                val alphaState = animateFloatAsState(
                     targetValue = targetAlpha,
                     animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
                     label = "lyric_alpha_$index"
                 )
-                val lineScale by animateFloatAsState(
+                val lineScaleState = animateFloatAsState(
                     targetValue = if (isCurrent && !isDuringBreakAfterThis && !isTapToSyncMode) 1.04f else 1f,
                     animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
                     label = "lyric_scale_$index"
@@ -1121,16 +1171,17 @@ private fun SyncedLyricsContent(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     val lineModifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(MaterialTheme.shapes.medium)
                         .background(
                             if (isTapToSyncMode) primaryColor.copy(alpha = 0.08f)
                             else Color.Transparent
                         )
                         .clickable { onLineClick(line) }
                         .graphicsLayer {
-                            this.alpha = alpha
-                            scaleX = lineScale
-                            scaleY = lineScale
+                            alpha = alphaState.value
+                            val s = lineScaleState.value
+                            scaleX = s
+                            scaleY = s
                         }
                         .padding(horizontal = 14.dp, vertical = verticalItemPadding)
                         .testTag("lyric_line_$index")
@@ -1170,17 +1221,27 @@ private fun SyncedLyricsContent(
                     // expands ONLY during that exact moment and collapses to 0dp before/after!
                     InstrumentalInterludeSlot(
                         visible = isDuringBreakAfterThis,
-                        progress = if (isDuringBreakAfterThis) activeGap?.progress ?: 0f else 0f
+                        slotIndex = index,
+                        lyrics = lyrics,
+                        activeIndex = activeIndex,
+                        offsetMs = offsetMs,
+                        trackDurationMs = trackDurationMs,
+                        positionFlow = positionFlow
                     )
                 }
             }
         }
 
         // Outro instrumental slot after the final vocal line when trackDurationMs is known
-        item(key = "instrumental_outro") {
+        item(key = "instrumental_outro", contentType = "instrumental_slot") {
             InstrumentalInterludeSlot(
-                visible = activeGap?.slotIndex == -2,
-                progress = if (activeGap?.slotIndex == -2) activeGap.progress else 0f
+                visible = activeGapSlot == -2,
+                slotIndex = -2,
+                lyrics = lyrics,
+                activeIndex = activeIndex,
+                offsetMs = offsetMs,
+                trackDurationMs = trackDurationMs,
+                positionFlow = positionFlow
             )
         }
     }
@@ -1189,7 +1250,12 @@ private fun SyncedLyricsContent(
 @Composable
 private fun InstrumentalInterludeSlot(
     visible: Boolean,
-    progress: Float
+    slotIndex: Int,
+    lyrics: Lyrics,
+    activeIndex: Int,
+    offsetMs: Long,
+    trackDurationMs: Long,
+    positionFlow: kotlinx.coroutines.flow.StateFlow<Long>
 ) {
     androidx.compose.animation.AnimatedVisibility(
         visible = visible,
@@ -1202,6 +1268,16 @@ private fun InstrumentalInterludeSlot(
             shrinkTowards = Alignment.CenterVertically
         ) + androidx.compose.animation.fadeOut(animationSpec = tween(240))
     ) {
+        val posMs by positionFlow.collectAsStateWithLifecycle()
+        val progress = remember(posMs / 250L, lyrics.lines, activeIndex, offsetMs, trackDurationMs, slotIndex) {
+            val gap = com.yasinjahantigh.logarhythm.domain.lyrics.LyricsInstrumentalDetector.findActiveGap(
+                lines = lyrics.lines,
+                activeIndex = activeIndex,
+                effectivePosMs = posMs + offsetMs,
+                trackDurationMs = trackDurationMs
+            )
+            if (gap?.slotIndex == slotIndex) gap.progress else 0f
+        }
         InstrumentalInterludeIndicator(progress = progress)
     }
 }

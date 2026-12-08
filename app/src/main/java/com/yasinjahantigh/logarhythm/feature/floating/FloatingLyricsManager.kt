@@ -380,19 +380,26 @@ class FloatingLyricsManager @Inject constructor(
 
         // Track changes -> auto-load lyrics, extract vibrant orb accent, and flash brief whisper if needed.
         scope.launch {
+            var trackLoadJob: Job? = null
+            var trackColorJob: Job? = null
             playerController.currentTrack.collect { track ->
+                trackLoadJob?.cancel()
+                trackColorJob?.cancel()
                 _orbState.update { it.copy(track = track) }
                 if (track != null) {
-                    launch(Dispatchers.IO) {
+                    val expectedId = track.id
+                    trackLoadJob = launch(Dispatchers.IO) {
                         runCatching { lyricsRepository.loadLyrics(track) }
                     }
-                    launch {
+                    trackColorJob = launch {
                         val rawColor = ArtworkColorExtractor.extractDominantColor(
                             context = context,
                             artworkUri = track.artworkUri,
                             fallbackColor = DEFAULT_ORB_ACCENT
                         )
-                        _orbState.update { it.copy(accentColor = ensureLuminousAccent(rawColor)) }
+                        if (playerController.currentTrack.value?.id == expectedId) {
+                            _orbState.update { it.copy(accentColor = ensureLuminousAccent(rawColor)) }
+                        }
                     }
                     triggerTrackWhisper(track)
                 } else {

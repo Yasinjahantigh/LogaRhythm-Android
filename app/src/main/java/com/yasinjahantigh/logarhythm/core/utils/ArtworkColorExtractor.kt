@@ -8,6 +8,7 @@ import androidx.core.graphics.drawable.toBitmap
 import coil.Coil
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import com.yasinjahantigh.logarhythm.core.artwork.ArtworkVersionStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
@@ -29,8 +30,11 @@ object ArtworkColorExtractor {
     ): Color = withContext(Dispatchers.IO) {
         if (artworkUri.isNullOrBlank()) return@withContext fallbackColor
 
+        val version = ArtworkVersionStore.versionOf(artworkUri)
+        val cacheKey = "$artworkUri#v$version"
+
         synchronized(colorCache) {
-            val cached = colorCache.get(artworkUri)
+            val cached = colorCache.get(cacheKey)
             if (cached != null) {
                 return@withContext Color(cached.toULong())
             }
@@ -41,6 +45,8 @@ object ArtworkColorExtractor {
             val imageLoader = Coil.imageLoader(context.applicationContext)
             val request = ImageRequest.Builder(context)
                 .data(artworkUri)
+                .memoryCacheKey(cacheKey)
+                .diskCacheKey(cacheKey)
                 .size(64, 64)
                 .allowHardware(false)
                 .build()
@@ -50,7 +56,7 @@ object ArtworkColorExtractor {
                 val bitmap = result.drawable.toBitmap(64, 64, Bitmap.Config.ARGB_8888)
                 val color = extractVibrantColorFromBitmap(bitmap, fallbackColor)
                 synchronized(colorCache) {
-                    colorCache.put(artworkUri, color.value.toLong())
+                    colorCache.put(cacheKey, color.value.toLong())
                 }
                 color
             } else {

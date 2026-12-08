@@ -85,6 +85,8 @@ import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnLock
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -94,6 +96,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -212,12 +215,57 @@ fun SettingsScreen(
         }
     }
 
+    var pendingRestoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var showResetUiConfirm by remember { mutableStateOf(false) }
+
     val backupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri -> uri?.let(viewModel::backupTo) }
     val restoreLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let(viewModel::restoreFrom) }
+    ) { uri -> if (uri != null) pendingRestoreUri = uri }
+
+    pendingRestoreUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { pendingRestoreUri = null },
+            title = { Text(stringResource(R.string.settings_restore_confirm_title)) },
+            text = { Text(stringResource(R.string.settings_restore_confirm_msg)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRestoreUri = null
+                        viewModel.restoreFrom(uri)
+                    }
+                ) { Text(stringResource(R.string.settings_restore_action)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestoreUri = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (showResetUiConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetUiConfirm = false },
+            title = { Text(stringResource(R.string.settings_ui_reset_confirm_title)) },
+            text = { Text(stringResource(R.string.settings_ui_reset_confirm_msg)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetUiConfirm = false
+                        viewModel.resetUiVisibilityDefaults()
+                    }
+                ) { Text(stringResource(R.string.settings_reset_default)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetUiConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
     val exportPlaylistsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri -> uri?.let(viewModel::exportPlaylists) }
@@ -771,7 +819,7 @@ fun SettingsScreen(
                                 title = stringResource(R.string.settings_ui_reset_all_title),
                                 subtitle = stringResource(R.string.settings_ui_reset_all_desc),
                                 icon = Icons.Filled.Restore,
-                                onClick = viewModel::resetUiVisibilityDefaults,
+                                onClick = { showResetUiConfirm = true },
                                 testTag = "settings_ui_reset_all"
                             )
                         }

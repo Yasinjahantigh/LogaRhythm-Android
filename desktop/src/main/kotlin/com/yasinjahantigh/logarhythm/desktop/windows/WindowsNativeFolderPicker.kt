@@ -15,17 +15,18 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import javax.swing.JFileChooser
 import javax.swing.SwingUtilities
+import javax.swing.UIManager
 
 /**
  * Opens the modern Windows Vista/10/11 IFileOpenDialog folder picker via JNA COM,
- * falling back gracefully to Swing's JFileChooser on non-Windows platforms or COM failure.
+ * uses native Linux portals (`zenity` / `kdialog`) when available on Linux,
+ * and falls back gracefully to Swing's JFileChooser with the system Look & Feel.
  */
 object WindowsNativeFolderPicker {
 
     private val CLSID_FILE_OPEN_DIALOG = CLSID("{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}")
     private val IID_IFILE_OPEN_DIALOG = IID("{D57C7288-D4AD-4768-BE02-9D969532D960}")
     private val IID_ISHELL_ITEM = IID("{43826D1E-E718-42EE-BC55-A1E261C37BFE}")
-    private val BHID_SFUI_OBJECT_UNUSED = 0 // unused
     private const val CLSCTX_INPROC_SERVER = 1
     private const val FOS_OVERWRITEPROMPT = 0x00000002
     private const val FOS_PICKFOLDERS = 0x00000020
@@ -35,7 +36,8 @@ object WindowsNativeFolderPicker {
     private const val HRESULT_CANCELLED = -2147023673 // 0x800704C7
 
     fun pickFolder(title: String, initialDirectory: String? = null, ownerHwnd: Pointer? = null): String? {
-        if (System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
+        val os = System.getProperty("os.name").orEmpty().lowercase()
+        if (os.contains("win")) {
             val resultRef = arrayOfNulls<String>(1)
             val fallbackNeeded = booleanArrayOf(false)
             val latch = CountDownLatch(1)
@@ -61,9 +63,51 @@ object WindowsNativeFolderPicker {
             if (!fallbackNeeded[0]) {
                 return resultRef[0]
             }
+        } else if (!os.contains("mac")) {
+            pickLinuxNativeFolder(title, initialDirectory)?.let { return it }
         }
         return showSwingFallback(title, initialDirectory)
     }
+
+    private fun pickLinuxNativeFolder(title: String, initialDirectory: String?): String? {
+        val initDir = initialDirectory?.takeIf { File(it).isDirectory }?.let {
+            if (it.endsWith("/")) it else "$it/"
+        }
+        // Try zenity (GTK/GNOME) first, then kdialog (KDE Plasma). Return null only if neither tool is installed.
+        val zenityCmd = buildList {
+            add("zenity")
+            add("--file-selection")
+            add("--directory")
+            add("--title=$title")
+            if (initDir != null) add("--filename=$initDir")
+        }
+        val zenityRes = runExternalPicker(zenityCmd)
+        if (zenityRes.executed) return zenityRes.selectedPath
+
+        val kdialogCmd = buildList {
+            add("kdialog")
+            add("--getexistingdirectory")
+            add(initDir ?: System.getProperty("user.home", "."))
+            add("--title")
+            add(title)
+        }
+        val kdialogRes = runExternalPicker(kdialogCmd)
+        if (kdialogRes.executed) return kdialogRes.selectedPath
+        return null
+    }
+
+    private data class ExternalPickerResult(val executed: Boolean, val selectedPath: String?)
+
+    private fun runExternalPicker(command: List<String>): ExternalPickerResult =
+        runCatching {
+            val proc = ProcessBuilder(command).redirectErrorStream(false).start()
+            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
+            val code = proc.waitFor()
+            ExternalPickerResult(
+                executed = true,
+                selectedPath = if (code == 0 && out.isNotBlank()) out else null
+            )
+        }.getOrElse { ExternalPickerResult(executed = false, selectedPath = null) }
 
     private fun showWin32FolderDialog(title: String, initialDirectory: String?, ownerHwnd: Pointer?): String? {
         val dlgRef = PointerByReference()
@@ -151,6 +195,7 @@ object WindowsNativeFolderPicker {
         var chosen: String? = null
         runCatching {
             SwingUtilities.invokeAndWait {
+                runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
                 val chooser = JFileChooser().apply {
                     dialogTitle = title
                     fileSelectionMode = JFileChooser.DIRECTORIES_ONLY

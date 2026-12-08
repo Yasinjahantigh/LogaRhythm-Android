@@ -22,6 +22,7 @@ import javax.sound.sampled.SourceDataLine
 import kotlin.math.roundToInt
 
 interface DesktopAudioBackend {
+    val supportsSpeedControl: Boolean get() = true
     fun play(
         file: File,
         knownDurationMs: Long = 0L,
@@ -65,6 +66,12 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
     @Volatile
     private var currentSpeed: Float = 1.0f
 
+    @Volatile
+    private var activeUsesJavaFx: Boolean = false
+
+    override val supportsSpeedControl: Boolean
+        get() = activeUsesJavaFx
+
     override fun play(
         file: File,
         knownDurationMs: Long,
@@ -87,8 +94,10 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
         val ext = file.extension.lowercase()
         val preferJavaFx = ext in JAVAFX_EXTENSIONS && ensureJavaFxReady()
         if (preferJavaFx) {
+            activeUsesJavaFx = true
             playWithJavaFx(file, knownDurationMs, gen, onProgress, onCompleted, onError)
         } else {
+            activeUsesJavaFx = false
             playWithJavaSound(file, knownDurationMs, gen, onProgress, onCompleted, onError)
         }
     }
@@ -136,8 +145,11 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
                     // Fallback to JavaSound if JavaFX failed to decode MP3/WAV
                     if (file.extension.lowercase() in JAVASOUND_FALLBACK_EXTENSIONS) {
                         synchronized(lock) {
+                            progressTask?.cancel(false)
+                            progressTask = null
                             activeJavaFxPlayer = null
                         }
+                        activeUsesJavaFx = false
                         runCatching { dispose() }
                         playWithJavaSound(file, knownDurationMs, gen, onProgress, onCompleted, onError)
                     } else {
@@ -169,7 +181,12 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
                 }
             }, 120L, 160L, TimeUnit.MILLISECONDS)
         }.onFailure {
+            synchronized(lock) {
+                progressTask?.cancel(false)
+                progressTask = null
+            }
             if (file.extension.lowercase() in JAVASOUND_FALLBACK_EXTENSIONS) {
+                activeUsesJavaFx = false
                 playWithJavaSound(file, knownDurationMs, gen, onProgress, onCompleted, onError)
             } else {
                 onError(it.message ?: "Unable to play ${file.name}")
@@ -262,6 +279,7 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
     }
 
     private fun stopInternal() {
+        activeUsesJavaFx = false
         synchronized(lock) {
             progressTask?.cancel(false)
             progressTask = null
@@ -448,106 +466,120 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
         }
 
         private fun streamFlac(skipMs: Long) {
-            file.inputStream().use { input ->
-                val decoder = FLACDecoder(input)
+            runCatching {
                 var line: SourceDataLine? = null
-                var bytesPerSecond = 44100L * 4L
-                var totalDurationMs = knownDurationMs
-                var decodedBytes = 0L
-                var skipTargetBytes = 0L
-                var lastReportMs = 0L
+                file.inputStream().use { input ->
+                    val decoder = FLACDecoder(input)
+                    var bytesPerSecond = 44100L * 4L
+                    var totalDurationMs = knownDurationMs
+                    var decodedBytes = 0L
+                    var skipTargetBytes = 0L
+                    var lastReportMs = 0L
+                    var decodedBitsPerSample = 16
 
-                val processor = object : PCMProcessor {
-                    override fun processStreamInfo(streamInfo: StreamInfo) {
-                        val sr = streamInfo.sampleRate.toFloat().coerceAtLeast(8000f)
-                        val ch = streamInfo.channels.coerceIn(1, 8)
-                        val bps = streamInfo.bitsPerSample.coerceIn(8, 24)
-                        val targetBps = if (bps == 8) 8 else 16
-                        val format = AudioFormat(
-                            AudioFormat.Encoding.PCM_SIGNED,
-                            sr,
-                            targetBps,
-                            ch,
-                            (targetBps / 8) * ch,
-                            sr,
-                            false
-                        )
-                        bytesPerSecond = (sr * ch * (targetBps / 8)).toLong().coerceAtLeast(1L)
-                        if (streamInfo.totalSamples > 0L && streamInfo.sampleRate > 0) {
-                            totalDurationMs = (streamInfo.totalSamples * 1000L) / streamInfo.sampleRate
+                    val processor = object : PCMProcessor {
+                        override fun processStreamInfo(streamInfo: StreamInfo) {
+                            val sr = streamInfo.sampleRate.toFloat().coerceAtLeast(8000f)
+                            val ch = streamInfo.channels.coerceIn(1, 8)
+                            val bps = streamInfo.bitsPerSample.coerceIn(8, 24)
+                            val targetBps = if (bps == 8) 8 else 16
+                            decodedBitsPerSample = targetBps
+                            val format = AudioFormat(
+                                AudioFormat.Encoding.PCM_SIGNED,
+                                sr,
+                                targetBps,
+                                ch,
+                                (targetBps / 8) * ch,
+                                sr,
+                                false
+                            )
+                            bytesPerSecond = (sr * ch * (targetBps / 8)).toLong().coerceAtLeast(1L)
+                            if (streamInfo.totalSamples > 0L && streamInfo.sampleRate > 0) {
+                                totalDurationMs = (streamInfo.totalSamples * 1000L) / streamInfo.sampleRate
+                            }
+                            skipTargetBytes = if (skipMs > 0L) (skipMs * bytesPerSecond) / 1000L else 0L
+                            val info = DataLine.Info(SourceDataLine::class.java, format)
+                            line = (AudioSystem.getLine(info) as SourceDataLine).apply {
+                                open(format, 16384)
+                                if (!paused.get()) start()
+                            }
+                            currentLine = line
                         }
-                        skipTargetBytes = if (skipMs > 0L) (skipMs * bytesPerSecond) / 1000L else 0L
-                        val info = DataLine.Info(SourceDataLine::class.java, format)
-                        line = (AudioSystem.getLine(info) as SourceDataLine).apply {
-                            open(format, 16384)
-                            if (!paused.get()) start()
-                        }
-                        currentLine = line
-                    }
 
-                    override fun processPCM(pcm: ByteData) {
-                        if (stopped.get() || !isActive() || pendingSeekMs.get() >= 0L) {
-                            throw SeekOrStopSignal()
-                        }
-                        waitWhilePaused()
-                        if (stopped.get() || !isActive() || pendingSeekMs.get() >= 0L) {
-                            throw SeekOrStopSignal()
-                        }
-                        val data = pcm.data
-                        val len = pcm.len
-                        if (len <= 0) return
+                        override fun processPCM(pcm: ByteData) {
+                            if (stopped.get() || !isActive() || pendingSeekMs.get() >= 0L) {
+                                throw SeekOrStopSignal()
+                            }
+                            waitWhilePaused()
+                            if (stopped.get() || !isActive() || pendingSeekMs.get() >= 0L) {
+                                throw SeekOrStopSignal()
+                            }
+                            val data = pcm.data
+                            val len = pcm.len
+                            if (len <= 0) return
 
-                        if (decodedBytes + len <= skipTargetBytes) {
+                            if (decodedBytes + len <= skipTargetBytes) {
+                                decodedBytes += len
+                                return
+                            }
+                            val offset = if (decodedBytes < skipTargetBytes) {
+                                val diff = (skipTargetBytes - decodedBytes).toInt()
+                                val frameBytes = (decodedBitsPerSample / 8).coerceAtLeast(1) * 2
+                                (diff / frameBytes) * frameBytes
+                            } else {
+                                0
+                            }
                             decodedBytes += len
-                            return
-                        }
-                        val offset = if (decodedBytes < skipTargetBytes) {
-                            val diff = (skipTargetBytes - decodedBytes).toInt()
-                            // Align to 4-byte frame boundary
-                            (diff / 4) * 4
-                        } else {
-                            0
-                        }
-                        decodedBytes += len
-                        val activeLen = (len - offset).coerceAtLeast(0)
-                        if (activeLen <= 0) return
+                            val activeLen = (len - offset).coerceAtLeast(0)
+                            if (activeLen <= 0) return
 
-                        val copy = data.copyOfRange(offset, offset + activeLen)
-                        applyPcm16Volume(copy, copy.size, volume)
-                        line?.write(copy, 0, copy.size)
-                        val posMs = (decodedBytes * 1000L) / bytesPerSecond
-                        val now = System.currentTimeMillis()
-                        if (now - lastReportMs >= 200L) {
-                            lastReportMs = now
-                            onProgress(posMs, totalDurationMs)
+                            val copy = data.copyOfRange(offset, offset + activeLen)
+                            applyPcmVolume(copy, copy.size, decodedBitsPerSample, volume)
+                            line?.write(copy, 0, copy.size)
+                            val posMs = (decodedBytes * 1000L) / bytesPerSecond
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportMs >= 200L) {
+                                lastReportMs = now
+                                onProgress(posMs, totalDurationMs)
+                            }
+                        }
+                    }
+
+                    decoder.addPCMProcessor(processor)
+                    try {
+                        decoder.decode()
+                        if (!stopped.get() && isActive() && pendingSeekMs.get() < 0L) {
+                            line?.drain()
+                        }
+                    } catch (_: SeekOrStopSignal) {
+                        // Normal interruption for seek or stop
+                    } finally {
+                        currentLine = null
+                        runCatching {
+                            line?.stop()
+                            line?.flush()
+                            line?.close()
                         }
                     }
                 }
-
-                decoder.addPCMProcessor(processor)
-                try {
-                    decoder.decode()
-                    if (!stopped.get() && isActive() && pendingSeekMs.get() < 0L) {
-                        line?.drain()
-                    }
-                } catch (_: SeekOrStopSignal) {
-                    // Normal interruption for seek or stop
-                } finally {
-                    currentLine = null
-                    runCatching {
-                        line?.stop()
-                        line?.flush()
-                        line?.close()
-                    }
-                }
-            }
+            }.getOrThrow()
         }
 
         private class SeekOrStopSignal : RuntimeException()
 
-        private fun applyPcm16Volume(buf: ByteArray, len: Int, vol: Float) {
+        private fun applyPcm16Volume(buf: ByteArray, len: Int, vol: Float) =
+            applyPcmVolume(buf, len, 16, vol)
+
+        private fun applyPcmVolume(buf: ByteArray, len: Int, bitsPerSample: Int, vol: Float) {
             if (vol >= 0.999f) return
             val factor = vol * vol // perceptual curve
+            if (bitsPerSample == 8) {
+                for (i in 0 until len) {
+                    val sample = buf[i].toInt()
+                    buf[i] = (sample * factor).roundToInt().coerceIn(-128, 127).toByte()
+                }
+                return
+            }
             var i = 0
             while (i + 1 < len) {
                 val lo = buf[i].toInt() and 0xFF

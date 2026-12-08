@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -21,73 +20,61 @@ import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Laptop
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.desktop.DesktopAppContainer
-import com.yasinjahantigh.logarhythm.desktop.data.DesktopSettings
 import com.yasinjahantigh.logarhythm.desktop.i18n.DesktopStrings
-import com.yasinjahantigh.logarhythm.domain.model.SourceType
+import com.yasinjahantigh.logarhythm.desktop.sync.DesktopSyncState
+import com.yasinjahantigh.logarhythm.desktop.theme.DesktopOverlayPalette
+import com.yasinjahantigh.logarhythm.desktop.theme.DesktopRadii
 import com.yasinjahantigh.logarhythm.domain.model.Track
-import com.yasinjahantigh.logarhythm.domain.sync.SyncConnectionState
 import com.yasinjahantigh.logarhythm.domain.sync.SyncDeviceSnapshot
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole
-import com.yasinjahantigh.logarhythm.domain.sync.SyncJamSession
-import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.io.File
-import java.util.Locale
-import kotlin.math.abs
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FullPlayerHeader(
     container: DesktopAppContainer,
     strings: DesktopStrings,
-    scope: () -> CoroutineScope,
     isRemoteConnect: Boolean,
     controlledRemotePeer: SyncDeviceSnapshot?,
     remotePeers: List<SyncDeviceSnapshot>,
     localTrack: Track?,
+    syncState: DesktopSyncState,
+    nextQueueMissingPeers: List<Pair<String, String>>,
+    isPaired: Boolean,
+    isAmbientMode: Boolean,
     onSelectRemotePeer: (String?) -> Unit,
     onHandoffFromPeer: (SyncDeviceSnapshot) -> Unit,
     onOpenSync: () -> Unit,
-    onDismiss: () -> Unit,
-    showTagEditor: Boolean,
-    setShowTagEditor: (Boolean) -> Unit,
-    isAmbientMode: Boolean,
-    setIsAmbientMode: (Boolean) -> Unit,
-    settings: DesktopSettings,
-    jamRole: SyncJamRole,
-    jamMissingOnPeers: List<String>,
-    activeJam: SyncJamSession?,
-    queue: List<Track>,
-    currentIndex: Int,
-    peersList: List<SyncDeviceSnapshot>,
-    nextQueueMissingPeers: List<Pair<String, String>>,
-    isPaired: Boolean,
+    onOpenTagEditor: () -> Unit,
+    onToggleFloatingWindow: () -> Unit,
+    onToggleAmbientMode: () -> Unit,
+    onDismiss: () -> Unit
 ) {
-    val localScope = scope()
+    val scope = rememberCoroutineScope()
+    val jamRole = syncState.jamRole
+    val activeJam = syncState.activeJam
 
-    // Top Header Bar
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -100,22 +87,21 @@ fun FullPlayerHeader(
         ) {
             Text(
                 text = if (isRemoteConnect) strings.controllingRemote(controlledRemotePeer!!.deviceName) else strings.nowPlaying,
-                style = androidx.compose.material3.MaterialTheme.typography.titleLarge,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                color = Color.White,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = DesktopOverlayPalette.textPrimary,
                 modifier = Modifier.align(Alignment.CenterVertically)
             )
 
-            // Device Connect Quick Switcher Pill (This PC vs Remote Peer)
             if (remotePeers.isNotEmpty() || isRemoteConnect) {
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (isRemoteConnect) androidx.compose.material3.MaterialTheme.colorScheme.tertiary.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.1f),
+                    shape = DesktopRadii.pill,
+                    color = if (isRemoteConnect) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.25f) else DesktopOverlayPalette.controlFill,
                     border = BorderStroke(
                         1.dp,
-                        if (isRemoteConnect) androidx.compose.material3.MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.15f)
+                        if (isRemoteConnect) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.15f)
                     ),
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable {
+                    modifier = Modifier.clip(DesktopRadii.pill).clickable {
                         if (isRemoteConnect) onSelectRemotePeer(null)
                         else remotePeers.firstOrNull()?.let { onSelectRemotePeer(it.deviceId) }
                     }
@@ -132,9 +118,9 @@ fun FullPlayerHeader(
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = if (isRemoteConnect) strings.backToThisPc else remotePeers.firstOrNull()?.let { strings.switchControlToDevice + ": " + it.deviceName }.orEmpty(),
-                            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            text = if (isRemoteConnect) strings.backToThisPc else remotePeers.firstOrNull()?.let { "${strings.switchControlToDevice}: ${it.deviceName}" }.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
                             color = Color.White
                         )
                     }
@@ -143,9 +129,9 @@ fun FullPlayerHeader(
 
             if (isRemoteConnect && controlledRemotePeer != null) {
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable {
+                    shape = DesktopRadii.pill,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                    modifier = Modifier.clip(DesktopRadii.pill).clickable {
                         onHandoffFromPeer(controlledRemotePeer)
                     }
                 ) {
@@ -155,7 +141,7 @@ fun FullPlayerHeader(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(Icons.Filled.SwapHoriz, null, tint = Color.White, modifier = Modifier.size(15.dp))
-                        Text(strings.continueHere, style = androidx.compose.material3.MaterialTheme.typography.labelMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = Color.White)
+                        Text(strings.continueHere, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
             }
@@ -170,8 +156,8 @@ fun FullPlayerHeader(
                     ) {
                         Text(
                             text = extBadge,
-                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
                             color = Color.White.copy(alpha = 0.9f),
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                         )
@@ -181,52 +167,35 @@ fun FullPlayerHeader(
 
             if (!isPaired) {
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.12f),
-                    border = BorderStroke(
-                        1.dp,
-                        androidx.compose.material3.MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    ),
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable {
-                        localScope.launch {
-                            onOpenSync()
-                        }
-                    }
+                    shape = DesktopRadii.pill,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.clip(DesktopRadii.pill).clickable(onClick = onOpenSync)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            Icons.Filled.Radio,
-                            contentDescription = null,
-                            tint = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp)
-                        )
+                        Icon(Icons.Filled.Radio, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
                         Text(
                             text = strings.startLiveJam,
-                            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                         )
                     }
                 }
             } else if (!isRemoteConnect) {
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (jamRole != SyncJamRole.NONE) {
-                        androidx.compose.material3.MaterialTheme.colorScheme.tertiary.copy(alpha = 0.24f)
-                    } else {
-                        Color.White.copy(alpha = 0.08f)
-                    },
+                    shape = DesktopRadii.pill,
+                    color = if (jamRole != SyncJamRole.NONE) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f),
                     border = BorderStroke(
                         1.dp,
-                        if (jamRole != SyncJamRole.NONE) androidx.compose.material3.MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
-                        else Color.White.copy(alpha = 0.14f)
+                        if (jamRole != SyncJamRole.NONE) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.14f)
                     ),
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable {
-                        localScope.launch {
+                    modifier = Modifier.clip(DesktopRadii.pill).clickable {
+                        scope.launch {
                             when (jamRole) {
                                 SyncJamRole.HOST -> container.syncManager.stopLiveJam()
                                 SyncJamRole.LISTENER -> container.syncManager.takeOverJamHost()
@@ -243,7 +212,7 @@ fun FullPlayerHeader(
                         Icon(
                             Icons.Filled.Radio,
                             contentDescription = null,
-                            tint = if (jamRole != SyncJamRole.NONE) androidx.compose.material3.MaterialTheme.colorScheme.tertiary else androidx.compose.material3.MaterialTheme.colorScheme.primary,
+                            tint = if (jamRole != SyncJamRole.NONE) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
@@ -252,19 +221,19 @@ fun FullPlayerHeader(
                                 SyncJamRole.LISTENER -> strings.takeDjControl
                                 SyncJamRole.NONE -> strings.startLiveJam
                             },
-                            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
                             color = Color.White
                         )
                     }
                 }
                 if (jamRole == SyncJamRole.LISTENER || (activeJam != null && jamRole == SyncJamRole.NONE)) {
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = androidx.compose.material3.MaterialTheme.colorScheme.error.copy(alpha = 0.22f),
-                        border = BorderStroke(1.dp, androidx.compose.material3.MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                        modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable {
-                            localScope.launch { container.syncManager.stopLiveJam() }
+                        shape = DesktopRadii.pill,
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.22f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                        modifier = Modifier.clip(DesktopRadii.pill).clickable {
+                            scope.launch { container.syncManager.stopLiveJam() }
                         }
                     ) {
                         Row(
@@ -272,35 +241,67 @@ fun FullPlayerHeader(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Filled.Stop, null, tint = androidx.compose.material3.MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
-                            Text(strings.stopLiveJam, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = Color.White)
+                            Icon(Icons.Filled.Stop, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
+                            Text(strings.stopLiveJam, style = MaterialTheme.typography.labelSmall, color = Color.White)
                         }
                     }
                 }
-                if (jamRole != SyncJamRole.NONE && jamMissingOnPeers.isNotEmpty()) {
+
+                if (jamRole == SyncJamRole.HOST && syncState.jamMissingOnPeers.isNotEmpty()) {
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = androidx.compose.material3.MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
-                        modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable {
-                            localScope.launch { container.syncManager.skipJamToSharedTrack() }
+                        shape = DesktopRadii.pill,
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                        modifier = Modifier.clip(DesktopRadii.pill).clickable {
+                            scope.launch { container.syncManager.skipJamToSharedTrack() }
                         }
                     ) {
                         Text(
-                            text = "${strings.missingOnPeersWarning(jamMissingOnPeers.joinToString())} • ${strings.skipToSharedTrack}",
-                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                            color = androidx.compose.material3.MaterialTheme.colorScheme.onErrorContainer,
+                            text = "${strings.missingOnPeersWarning(syncState.jamMissingOnPeers.joinToString())} • ${strings.skipToSharedTrack}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
+                } else if (jamRole == SyncJamRole.HOST && syncState.jamNextMissingOnPeers.isNotEmpty()) {
+                    Surface(
+                        shape = DesktopRadii.pill,
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                        modifier = Modifier.clip(DesktopRadii.pill).clickable {
+                            scope.launch { container.syncManager.skipJamToSharedTrack() }
+                        }
+                    ) {
+                        Text(
+                            text = "${strings.missingOnPeersWarning(syncState.jamNextMissingOnPeers.joinToString())} (${syncState.jamNextMissingTitle.orEmpty()}) • ${strings.skipToSharedTrack}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                         )
                     }
                 } else if (nextQueueMissingPeers.isNotEmpty()) {
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = androidx.compose.material3.MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+                        shape = DesktopRadii.pill,
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
                     ) {
                         Text(
                             text = nextQueueMissingPeers.joinToString { "${it.second}: ${strings.notOnPeerBadge(it.first)}" },
-                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall,
                             color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
+                } else if (jamRole == SyncJamRole.LISTENER && syncState.jamMissingQueueTracks.isNotEmpty()) {
+                    val nextMissing = syncState.jamMissingQueueTracks.first()
+                    Surface(
+                        shape = DesktopRadii.pill,
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f),
+                        modifier = Modifier.clip(DesktopRadii.pill).clickable {
+                            scope.launch { container.syncManager.downloadUpcomingJamTrack(nextMissing) }
+                        }
+                    ) {
+                        Text(
+                            text = strings.jamNextMissingPrompt(nextMissing.title),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                         )
                     }
@@ -313,35 +314,54 @@ fun FullPlayerHeader(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (!isRemoteConnect && localTrack != null) {
-                IconButton(
-                    onClick = { setShowTagEditor(true) },
-                    modifier = Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.09f))
-                ) {
-                    Icon(Icons.Filled.Edit, contentDescription = strings.editTagsTitle, tint = Color.White, modifier = Modifier.size(18.dp))
+                DesktopTooltip(text = strings.editTagsTitle) {
+                    IconButton(
+                        onClick = onOpenTagEditor,
+                        modifier = Modifier.size(40.dp).clip(CircleShape).background(DesktopOverlayPalette.controlFill)
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = strings.editTagsTitle, tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
-            IconButton(
-                onClick = { setIsAmbientMode(!isAmbientMode) },
-                modifier = Modifier.size(40.dp).clip(CircleShape).background(
-                    if (isAmbientMode) androidx.compose.material3.MaterialTheme.colorScheme.primary.copy(alpha = 0.3f) else Color.White.copy(alpha = 0.09f)
-                )
-            ) {
-                Icon(
-                    imageVector = if (isAmbientMode) Icons.Filled.CloseFullscreen else Icons.Filled.AutoAwesome,
-                    contentDescription = if (isAmbientMode) strings.exitAmbientMode else strings.ambientModeLabel,
-                    tint = Color.White,
-                    modifier = Modifier.size(19.dp)
-                )
+            DesktopTooltip(text = strings.floatingMiniPlayer) {
+                IconButton(
+                    onClick = onToggleFloatingWindow,
+                    modifier = Modifier.size(40.dp).clip(CircleShape).background(DesktopOverlayPalette.controlFill)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PictureInPictureAlt,
+                        contentDescription = strings.floatingMiniPlayer,
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
             }
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.1f))
-                    .testTag("close_full_player_btn")
-            ) {
-                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = strings.close, tint = Color.White)
+            DesktopTooltip(text = if (isAmbientMode) strings.exitAmbientMode else strings.ambientModeLabel) {
+                IconButton(
+                    onClick = onToggleAmbientMode,
+                    modifier = Modifier.size(40.dp).clip(CircleShape).background(
+                        if (isAmbientMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f) else DesktopOverlayPalette.controlFill
+                    )
+                ) {
+                    Icon(
+                        imageVector = if (isAmbientMode) Icons.Filled.CloseFullscreen else Icons.Filled.AutoAwesome,
+                        contentDescription = if (isAmbientMode) strings.exitAmbientMode else strings.ambientModeLabel,
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+            DesktopTooltip(text = "${strings.close} (Esc)") {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(DesktopOverlayPalette.controlFill)
+                        .testTag("close_full_player_btn")
+                ) {
+                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = strings.close, tint = Color.White)
+                }
             }
         }
     }

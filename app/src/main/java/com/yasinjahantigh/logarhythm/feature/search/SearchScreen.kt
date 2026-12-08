@@ -1,6 +1,5 @@
 package com.yasinjahantigh.logarhythm.feature.search
 
-import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,12 +18,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +54,9 @@ import com.yasinjahantigh.logarhythm.core.utils.rememberMediaStoreConsent
 import com.yasinjahantigh.logarhythm.feature.playlist.AddToPlaylistDialog
 import com.yasinjahantigh.logarhythm.feature.playlist.PlaylistViewModel
 import com.yasinjahantigh.logarhythm.feature.playlist.SongMenuBottomSheet
+import com.yasinjahantigh.logarhythm.ui.components.cleanMetaOrNull
+import com.yasinjahantigh.logarhythm.ui.designsystem.LocalPlaybackBottomPadding
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,42 +77,62 @@ fun SearchScreen(
     val focusManager = LocalFocusManager.current
     val context = LocalContext.current
     val mediaStoreConsent = rememberMediaStoreConsent()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     var selectedTrackForMenu by remember { mutableStateOf<Track?>(null) }
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
 
     if (selectedTrackForMenu != null) {
         val menuTrack = selectedTrackForMenu!!
+        val validAlbum = menuTrack.album.cleanMetaOrNull()
+        val validArtist = menuTrack.albumArtist.cleanMetaOrNull() ?: menuTrack.artist.cleanMetaOrNull()
+        val validTrackArtist = menuTrack.artist.cleanMetaOrNull()
         SongMenuBottomSheet(
             track = menuTrack,
             onDismissRequest = { selectedTrackForMenu = null },
-            onPlayNext = { viewModel.playNext(menuTrack) },
-            onAddToQueue = { viewModel.addToQueue(menuTrack) },
+            onPlayNext = {
+                viewModel.playNext(menuTrack)
+                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.playing_next)) }
+            },
+            onAddToQueue = {
+                viewModel.addToQueue(menuTrack)
+                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.added_to_queue)) }
+            },
             onAddToPlaylist = { showAddToPlaylistDialog = true },
             onDeleteTrack = {
                 mediaStoreConsent.delete(menuTrack, onApproved = { approvedTrack ->
                     viewModel.deleteTrack(approvedTrack) { deleted ->
-                        Toast.makeText(
-                            context,
-                            context.getString(if (deleted) R.string.song_deleted else R.string.track_delete_failed),
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                context.getString(if (deleted) R.string.song_deleted else R.string.track_delete_failed)
+                            )
+                        }
                     }
                 }, onCancelled = {
-                    Toast.makeText(context, context.getString(R.string.track_delete_failed), Toast.LENGTH_SHORT).show()
+                    scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.track_delete_failed)) }
                 })
                 selectedTrackForMenu = null
             },
             onEditTrack = { onNavigateToTagEditor(menuTrack.id) },
-            onGoToAlbum = if (menuTrack.album.isNotBlank() && menuTrack.album != "Unknown Album") {
-                { onNavigateToAlbum(menuTrack.album, menuTrack.albumArtist.ifBlank { menuTrack.artist }) }
+            onGoToAlbum = if (validAlbum != null && validArtist != null) {
+                { onNavigateToAlbum(validAlbum, validArtist) }
             } else null,
-            onGoToArtist = if (menuTrack.artist.isNotBlank() && menuTrack.artist != "Unknown Artist") {
+            onGoToArtist = if (validTrackArtist != null) {
                 { artistName -> onNavigateToArtist(artistName) }
             } else null,
             onHideTrack = {
                 viewModel.hideTrack(menuTrack)
-                Toast.makeText(context, context.getString(R.string.track_hidden_toast, menuTrack.title), Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    val result = snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.track_hidden_toast, menuTrack.title),
+                        actionLabel = context.getString(R.string.action_undo),
+                        duration = SnackbarDuration.Short
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        viewModel.unhideTrack(menuTrack.id)
+                    }
+                }
             }
         )
     }
@@ -118,7 +145,9 @@ fun SearchScreen(
             onSelectPlaylist = { playlist ->
                 playlistViewModel.addTrackToPlaylist(playlist.id, targetTrack.id)
                 showAddToPlaylistDialog = false
-                Toast.makeText(context, context.getString(R.string.added_to_playlist, playlist.name), Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(R.string.added_to_playlist, playlist.name))
+                }
             },
             onCreatePlaylist = { name ->
                 playlistViewModel.createPlaylist(name)
@@ -131,6 +160,12 @@ fun SearchScreen(
 
     Scaffold(
         modifier = modifier.fillMaxSize().testTag("search_screen"),
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = LocalPlaybackBottomPadding.current)
+            )
+        },
         contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp)
     ) { innerPadding ->
         Box(
@@ -222,7 +257,20 @@ fun SearchScreen(
                             focusManager.clearFocus()
                         },
                         onRemoveRecent = viewModel::onRemoveRecentSearch,
-                        onClearAll = viewModel::onClearRecentSearches
+                        onClearAll = {
+                            val previous = recentSearches.toList()
+                            viewModel.onClearRecentSearches()
+                            scope.launch {
+                                val res = snackbarHostState.showSnackbar(
+                                    message = context.getString(R.string.search_recent_cleared),
+                                    actionLabel = context.getString(R.string.action_undo),
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    viewModel.restoreRecentSearches(previous)
+                                }
+                            }
+                        }
                     )
                 } else {
                     Box(

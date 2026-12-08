@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -124,6 +125,27 @@ fun ExcludedFoldersDialog(
                     )
                 }
                 if (!whitelistMode) {
+                    var showClearExcludedConfirm by remember { mutableStateOf(false) }
+                    if (showClearExcludedConfirm) {
+                        AlertDialog(
+                            onDismissRequest = { showClearExcludedConfirm = false },
+                            title = { Text(stringResource(R.string.settings_clear_excluded_confirm_title)) },
+                            text = { Text(stringResource(R.string.settings_clear_excluded_confirm_msg)) },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        showClearExcludedConfirm = false
+                                        onClearAll()
+                                    }
+                                ) { Text(stringResource(R.string.settings_clear_all_exclusions)) }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showClearExcludedConfirm = false }) {
+                                    Text(stringResource(R.string.cancel))
+                                }
+                            }
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -131,7 +153,7 @@ fun ExcludedFoldersDialog(
                         TextButton(onClick = onResetDefaults) {
                             Text(stringResource(R.string.settings_reset_excluded_folders), style = MaterialTheme.typography.labelMedium)
                         }
-                        TextButton(onClick = onClearAll) {
+                        TextButton(onClick = { showClearExcludedConfirm = true }) {
                             Text(stringResource(R.string.settings_clear_all_exclusions), style = MaterialTheme.typography.labelMedium)
                         }
                     }

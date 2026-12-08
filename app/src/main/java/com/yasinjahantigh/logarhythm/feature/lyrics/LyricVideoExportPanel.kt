@@ -366,7 +366,11 @@ internal fun LyricVideoExportPanel(
                     .heightIn(max = 165.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                itemsIndexed(syncedLines) { idx, line ->
+                itemsIndexed(
+                    items = syncedLines,
+                    key = { idx, line -> "${line.timestampMs}_$idx" },
+                    contentType = { _, _ -> "video_lyric_line" }
+                ) { idx, line ->
                     val isStart = idx == selectedLineRange.first
                     val isEnd = idx == selectedLineRange.last
                     val inRange = idx in selectedLineRange

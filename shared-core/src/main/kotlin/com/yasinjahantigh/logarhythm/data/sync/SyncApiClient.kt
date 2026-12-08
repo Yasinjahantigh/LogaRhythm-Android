@@ -19,10 +19,13 @@ import com.yasinjahantigh.logarhythm.domain.sync.SyncedPlaylistRef
 import com.yasinjahantigh.logarhythm.domain.sync.SyncedTrackRef
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -256,31 +259,39 @@ class SyncApiClient @Inject constructor(
         playlists: List<SyncedPlaylistRef>? = null,
         favorites: List<SyncedTrackRef>? = null
     ): SyncApiResult<SyncSnapshotResponse> = withContext(Dispatchers.IO) {
-        val body = JSONObject().apply {
-            put("roomId", roomId)
-            put("deviceId", deviceId)
-            put("deviceName", deviceName.take(48))
-            put("platform", platform.raw)
-            put("appVersion", appVersion.take(24))
-            if (clearListeningState) {
-                put("clearListeningState", true)
-            } else if (listeningState != null) {
-                put("listeningState", serializeListeningState(listeningState))
-            }
-            if (recentHistory != null) {
-                put("recentHistory", serializeHistoryEntries(recentHistory))
-            }
-            if (playEvents != null) {
-                put("playEvents", serializePlayEvents(playEvents))
-            }
-            if (tracks != null) {
-                put("tracks", serializeTrackRefs(tracks))
-            }
-            if (playlists != null) {
-                put("playlists", serializePlaylists(playlists))
-            }
-            if (favorites != null) {
-                put("favorites", serializeTrackRefs(favorites))
+        val requestBody = streamingJsonBody {
+            obj {
+                field("roomId", roomId)
+                field("deviceId", deviceId)
+                field("deviceName", deviceName.take(48))
+                field("platform", platform.raw)
+                field("appVersion", appVersion.take(24))
+                if (clearListeningState) {
+                    fieldBool("clearListeningState", true)
+                } else if (listeningState != null) {
+                    key("listeningState")
+                    writeListeningState(listeningState)
+                }
+                if (recentHistory != null) {
+                    key("recentHistory")
+                    writeHistoryEntries(recentHistory)
+                }
+                if (playEvents != null) {
+                    key("playEvents")
+                    writePlayEvents(playEvents)
+                }
+                if (tracks != null) {
+                    key("tracks")
+                    writeTrackRefs(tracks)
+                }
+                if (playlists != null) {
+                    key("playlists")
+                    writePlaylists(playlists)
+                }
+                if (favorites != null) {
+                    key("favorites")
+                    writeTrackRefs(favorites)
+                }
             }
         }
         executeJsonRequest(
@@ -288,7 +299,7 @@ class SyncApiClient @Inject constructor(
                 .url("${baseUrl.trimEnd('/')}/sync/push")
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer $roomSecret")
-                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .post(requestBody)
                 .build(),
             isPairEndpoint = false
         ) { json ->
@@ -386,33 +397,38 @@ class SyncApiClient @Inject constructor(
         playbackSpeed: Float = 1.0f,
         appVersion: String = defaultAppVersion
     ): SyncApiResult<SyncJamResponse> = withContext(Dispatchers.IO) {
-        val body = JSONObject().apply {
-            put("roomId", roomId)
-            put("deviceId", deviceId)
-            put("deviceName", deviceName.take(48))
-            put("platform", platform.raw)
-            put("appVersion", appVersion.take(24))
-            put("action", action)
-            if (track != null) {
-                put("track", JSONObject().apply {
-                    put("title", track.title.take(120))
-                    put("artist", track.artist.take(120))
-                    put("album", track.album.take(120))
-                    put("durationMs", track.durationMs.coerceAtLeast(0L))
-                    if (track.artworkUrl.startsWith("https://")) {
-                        put("artworkUrl", track.artworkUrl.take(400))
+        val requestBody = streamingJsonBody {
+            obj {
+                field("roomId", roomId)
+                field("deviceId", deviceId)
+                field("deviceName", deviceName.take(48))
+                field("platform", platform.raw)
+                field("appVersion", appVersion.take(24))
+                field("action", action)
+                if (track != null) {
+                    key("track")
+                    obj {
+                        field("title", track.title.take(120))
+                        field("artist", track.artist.take(120))
+                        field("album", track.album.take(120))
+                        fieldLong("durationMs", track.durationMs.coerceAtLeast(0L))
+                        if (track.artworkUrl.startsWith("https://")) {
+                            field("artworkUrl", track.artworkUrl.take(400))
+                        }
                     }
-                })
-                put("isPlaying", isPlaying)
-                put("positionMs", positionMs.coerceAtLeast(0L))
-                put("playbackSpeed", playbackSpeed.coerceIn(0.5f, 2.0f).toDouble())
-            }
-            if (queue != null) {
-                put("queue", serializeJamTracks(queue.take(40)))
-            }
-            if (queueIndex != null) {
-                put("queueIndex", queueIndex.coerceAtLeast(0))
-                put("queueOffset", queueOffset.coerceAtLeast(0))
+                    fieldBool("isPlaying", isPlaying)
+                    fieldLong("positionMs", positionMs.coerceAtLeast(0L))
+                    key("playbackSpeed")
+                    writeRawNumber(playbackSpeed.coerceIn(0.5f, 2.0f).toDouble().toString())
+                }
+                if (queue != null) {
+                    key("queue")
+                    writeJamTracks(queue.take(40))
+                }
+                if (queueIndex != null) {
+                    fieldInt("queueIndex", queueIndex.coerceAtLeast(0))
+                    fieldInt("queueOffset", queueOffset.coerceAtLeast(0))
+                }
             }
         }
         val t0 = System.currentTimeMillis()
@@ -421,7 +437,7 @@ class SyncApiClient @Inject constructor(
                 .url("${baseUrl.trimEnd('/')}/sync/jam")
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer $roomSecret")
-                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .post(requestBody)
                 .build(),
             isPairEndpoint = false
         ) { json ->
@@ -509,96 +525,206 @@ class SyncApiClient @Inject constructor(
         }
     }
 
-    private fun serializeListeningState(state: SyncListeningState): JSONObject = JSONObject().apply {
-        put("title", state.title.take(120))
-        put("artist", state.artist.take(120))
-        put("album", state.album.take(120))
-        put("durationMs", state.durationMs.coerceAtLeast(0L))
-        put("positionMs", state.positionMs.coerceAtLeast(0L))
-        put("isPlaying", state.isPlaying)
-        put("updatedAtMs", state.updatedAtMs)
+    private fun streamingJsonBody(block: StreamingJsonWriter.() -> Unit): RequestBody =
+        object : RequestBody() {
+            override fun contentType(): MediaType = JSON_MEDIA_TYPE
+            override fun writeTo(sink: BufferedSink) {
+                val writer = StreamingJsonWriter(sink)
+                writer.block()
+            }
+        }
+
+    private class StreamingJsonWriter(private val sink: BufferedSink) {
+        private var needComma = false
+
+        fun obj(block: () -> Unit) {
+            sink.writeByte('{'.code)
+            val prev = needComma
+            needComma = false
+            block()
+            sink.writeByte('}'.code)
+            needComma = prev
+        }
+
+        fun arr(block: () -> Unit) {
+            sink.writeByte('['.code)
+            val prev = needComma
+            needComma = false
+            block()
+            sink.writeByte(']'.code)
+            needComma = prev
+        }
+
+        fun nextElement() {
+            if (needComma) sink.writeByte(','.code)
+            needComma = true
+        }
+
+        fun key(name: String) {
+            nextElement()
+            writeQuoted(name)
+            sink.writeByte(':'.code)
+            needComma = false
+        }
+
+        fun field(name: String, value: String) {
+            key(name)
+            writeQuoted(value)
+            needComma = true
+        }
+
+        fun fieldLong(name: String, value: Long) {
+            key(name)
+            sink.writeUtf8(value.toString())
+            needComma = true
+        }
+
+        fun fieldInt(name: String, value: Int) {
+            key(name)
+            sink.writeUtf8(value.toString())
+            needComma = true
+        }
+
+        fun fieldBool(name: String, value: Boolean) {
+            key(name)
+            sink.writeUtf8(if (value) "true" else "false")
+            needComma = true
+        }
+
+        fun writeRawNumber(raw: String) {
+            sink.writeUtf8(raw)
+            needComma = true
+        }
+
+        private fun writeQuoted(s: String) {
+            sink.writeByte('"'.code)
+            var start = 0
+            for (i in 0 until s.length) {
+                val ch = s[i]
+                val esc = when (ch) {
+                    '"' -> "\\\""
+                    '\\' -> "\\\\"
+                    '\b' -> "\\b"
+                    '\u000C' -> "\\f"
+                    '\n' -> "\\n"
+                    '\r' -> "\\r"
+                    '\t' -> "\\t"
+                    else -> if (ch.code < 0x20) String.format("\\u%04x", ch.code) else null
+                }
+                if (esc != null) {
+                    if (i > start) sink.writeUtf8(s, start, i)
+                    sink.writeUtf8(esc)
+                    start = i + 1
+                }
+            }
+            if (start < s.length) sink.writeUtf8(s, start, s.length)
+            sink.writeByte('"'.code)
+        }
+    }
+
+    private fun StreamingJsonWriter.writeListeningState(state: SyncListeningState) = obj {
+        field("title", state.title.take(120))
+        field("artist", state.artist.take(120))
+        field("album", state.album.take(120))
+        fieldLong("durationMs", state.durationMs.coerceAtLeast(0L))
+        fieldLong("positionMs", state.positionMs.coerceAtLeast(0L))
+        fieldBool("isPlaying", state.isPlaying)
+        fieldLong("updatedAtMs", state.updatedAtMs)
         if (state.artworkUrl.startsWith("https://")) {
-            put("artworkUrl", state.artworkUrl.take(400))
+            field("artworkUrl", state.artworkUrl.take(400))
         }
         if (state.queue.isNotEmpty()) {
-            put("queue", serializeJamTracks(state.queue.take(40)))
-            put("queueIndex", state.queueIndex.coerceAtLeast(0))
+            key("queue")
+            writeJamTracks(state.queue.take(40))
+            fieldInt("queueIndex", state.queueIndex.coerceAtLeast(0))
             if (state.queueOffset > 0) {
-                put("queueOffset", state.queueOffset)
+                fieldInt("queueOffset", state.queueOffset)
             }
         }
     }
 
-    private fun serializeJamTracks(tracks: List<SyncJamTrack>): JSONArray = JSONArray().apply {
+    private fun StreamingJsonWriter.writeJamTracks(tracks: List<SyncJamTrack>) = arr {
         for (t in tracks) {
-            put(JSONObject().apply {
-                put("title", t.title.take(120))
-                put("artist", t.artist.take(120))
-                put("album", t.album.take(120))
-                put("durationMs", t.durationMs.coerceAtLeast(0L))
+            nextElement()
+            obj {
+                field("title", t.title.take(120))
+                field("artist", t.artist.take(120))
+                field("album", t.album.take(120))
+                fieldLong("durationMs", t.durationMs.coerceAtLeast(0L))
                 if (t.artworkUrl.startsWith("https://")) {
-                    put("artworkUrl", t.artworkUrl.take(400))
+                    field("artworkUrl", t.artworkUrl.take(400))
                 }
-            })
+            }
         }
     }
 
-    private fun serializePlayEvents(events: List<SyncPlayEventDto>): JSONArray = JSONArray().apply {
-        for (e in events.take(1000)) {
-            put(JSONObject().apply {
-                put("sourceDeviceId", e.sourceDeviceId.take(80))
-                put("title", e.title.take(120))
-                put("artist", e.artist.take(120))
-                put("album", e.album.take(120))
-                put("durationMs", e.durationMs.coerceAtLeast(0L))
-                put("timestamp", e.timestamp)
-                put("listenedMs", e.listenedMs.coerceAtLeast(0L))
-                if (e.skipped) put("skipped", true)
-            })
+    private fun StreamingJsonWriter.writePlayEvents(events: List<SyncPlayEventDto>) = arr {
+        val limit = minOf(events.size, 1000)
+        for (i in 0 until limit) {
+            val e = events[i]
+            nextElement()
+            obj {
+                field("sourceDeviceId", e.sourceDeviceId.take(80))
+                field("title", e.title.take(120))
+                field("artist", e.artist.take(120))
+                field("album", e.album.take(120))
+                fieldLong("durationMs", e.durationMs.coerceAtLeast(0L))
+                fieldLong("timestamp", e.timestamp)
+                fieldLong("listenedMs", e.listenedMs.coerceAtLeast(0L))
+                if (e.skipped) fieldBool("skipped", true)
+            }
         }
     }
 
-    private fun serializeTrackRefs(tracks: List<SyncedTrackRef>): JSONArray = JSONArray().apply {
+    private fun StreamingJsonWriter.writeTrackRefs(tracks: List<SyncedTrackRef>) = arr {
         for (t in tracks) {
-            put(JSONObject().apply {
-                put("title", t.title.take(120))
-                put("artist", t.artist.take(120))
-                if (t.album.isNotBlank()) put("album", t.album.take(120))
-                if (t.durationMs > 0L) put("durationMs", t.durationMs)
-                if (t.isFavorite) put("isFavorite", true)
-                if (t.mood.isNotBlank()) put("mood", t.mood.take(40))
-                if (t.vibe.isNotBlank()) put("vibe", t.vibe.take(40))
-            })
+            nextElement()
+            obj {
+                field("title", t.title.take(120))
+                field("artist", t.artist.take(120))
+                if (t.album.isNotBlank()) field("album", t.album.take(120))
+                if (t.durationMs > 0L) fieldLong("durationMs", t.durationMs)
+                if (t.isFavorite) fieldBool("isFavorite", true)
+                if (t.mood.isNotBlank()) field("mood", t.mood.take(40))
+                if (t.vibe.isNotBlank()) field("vibe", t.vibe.take(40))
+            }
         }
     }
 
-    private fun serializeHistoryEntries(entries: List<SyncListeningHistoryEntry>): JSONArray = JSONArray().apply {
-        for (h in entries.take(30)) {
-            put(JSONObject().apply {
-                put("title", h.title.take(120))
-                put("artist", h.artist.take(120))
-                put("album", h.album.take(120))
-                put("durationMs", h.durationMs.coerceAtLeast(0L))
-                put("positionMs", h.positionMs.coerceAtLeast(0L))
-                put("playedAtMs", h.playedAtMs)
-                if (h.artworkUrl.startsWith("https://")) put("artworkUrl", h.artworkUrl.take(400))
-            })
+    private fun StreamingJsonWriter.writeHistoryEntries(entries: List<SyncListeningHistoryEntry>) = arr {
+        val limit = minOf(entries.size, 30)
+        for (i in 0 until limit) {
+            val h = entries[i]
+            nextElement()
+            obj {
+                field("title", h.title.take(120))
+                field("artist", h.artist.take(120))
+                field("album", h.album.take(120))
+                fieldLong("durationMs", h.durationMs.coerceAtLeast(0L))
+                fieldLong("positionMs", h.positionMs.coerceAtLeast(0L))
+                fieldLong("playedAtMs", h.playedAtMs)
+                if (h.artworkUrl.startsWith("https://")) field("artworkUrl", h.artworkUrl.take(400))
+            }
         }
     }
 
-    private fun serializePlaylists(playlists: List<SyncedPlaylistRef>): JSONArray = JSONArray().apply {
+    private fun StreamingJsonWriter.writePlaylists(playlists: List<SyncedPlaylistRef>) = arr {
         for (pl in playlists) {
-            put(JSONObject().apply {
-                put("name", pl.name.take(80))
-                put("tracks", serializeTrackRefs(pl.tracks))
-            })
+            nextElement()
+            obj {
+                field("name", pl.name.take(80))
+                key("tracks")
+                writeTrackRefs(pl.tracks)
+            }
         }
     }
 
     private fun parseRoom(obj: JSONObject): SyncRoomSnapshot {
-        val devicesArr = obj.optJSONArray("devices") ?: JSONArray()
-        val devices = (0 until devicesArr.length()).mapNotNull { i ->
-            devicesArr.optJSONObject(i)?.let(::parseDevice)
+        val devicesArr = obj.optJSONArray("devices")
+        val devices = if (devicesArr == null) emptyList() else ArrayList<SyncDeviceSnapshot>(devicesArr.length()).apply {
+            for (i in 0 until devicesArr.length()) {
+                devicesArr.optJSONObject(i)?.let(::parseDevice)?.let(::add)
+            }
         }
         return SyncRoomSnapshot(
             roomId = obj.optString("roomId"),
@@ -629,12 +755,13 @@ class SyncApiClient @Inject constructor(
     }
 
     private fun parseHistoryEntries(arr: JSONArray?): List<SyncListeningHistoryEntry> {
-        if (arr == null) return emptyList()
-        return (0 until arr.length()).mapNotNull { i ->
-            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<SyncListeningHistoryEntry>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
             val title = obj.optString("title").trim()
-            if (title.isBlank()) return@mapNotNull null
-            SyncListeningHistoryEntry(
+            if (title.isBlank()) continue
+            out += SyncListeningHistoryEntry(
                 title = title,
                 artist = obj.optString("artist").trim(),
                 album = obj.optString("album").trim(),
@@ -644,18 +771,20 @@ class SyncApiClient @Inject constructor(
                 artworkUrl = obj.optString("artworkUrl").trim().takeIf { it.startsWith("https://") }.orEmpty()
             )
         }
+        return out
     }
 
     private fun parseCommands(arr: JSONArray?): List<SyncRemoteCommand> {
-        if (arr == null) return emptyList()
-        return (0 until arr.length()).mapNotNull { i ->
-            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<SyncRemoteCommand>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
             val id = obj.optString("id").trim()
             val cmd = obj.optString("command").trim()
-            if (id.isBlank() || cmd.isBlank()) return@mapNotNull null
+            if (id.isBlank() || cmd.isBlank()) continue
             val trackObj = obj.optJSONObject("track")
             val trackTitle = trackObj?.optString("title")?.trim().orEmpty()
-            SyncRemoteCommand(
+            out += SyncRemoteCommand(
                 id = id,
                 fromDeviceId = obj.optString("fromDeviceId").trim(),
                 fromDeviceName = obj.optString("fromDeviceName").ifBlank { "LogaRhythm Device" },
@@ -674,17 +803,19 @@ class SyncApiClient @Inject constructor(
                 createdAtMs = obj.optLong("createdAtMs", 0L)
             )
         }
+        return out
     }
 
     private fun parsePlayEvents(arr: JSONArray?, fallbackDeviceId: String): List<SyncPlayEventDto> {
-        if (arr == null) return emptyList()
-        return (0 until arr.length()).mapNotNull { i ->
-            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<SyncPlayEventDto>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
             val title = obj.optString("title").trim()
             val ts = obj.optLong("timestamp", 0L)
             val listened = obj.optLong("listenedMs", 0L)
-            if (title.isBlank() || ts <= 0L || listened <= 0L) return@mapNotNull null
-            SyncPlayEventDto(
+            if (title.isBlank() || ts <= 0L || listened <= 0L) continue
+            out += SyncPlayEventDto(
                 sourceDeviceId = obj.optString("sourceDeviceId").trim().ifBlank { fallbackDeviceId },
                 title = title,
                 artist = obj.optString("artist").trim(),
@@ -695,15 +826,17 @@ class SyncApiClient @Inject constructor(
                 skipped = obj.optBoolean("skipped", false)
             )
         }
+        return out
     }
 
     private fun parseJamTracks(arr: JSONArray?): List<SyncJamTrack> {
-        if (arr == null) return emptyList()
-        return (0 until arr.length()).mapNotNull { i ->
-            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<SyncJamTrack>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
             val title = obj.optString("title").trim()
-            if (title.isBlank()) return@mapNotNull null
-            SyncJamTrack(
+            if (title.isBlank()) continue
+            out += SyncJamTrack(
                 title = title,
                 artist = obj.optString("artist").trim(),
                 album = obj.optString("album").trim(),
@@ -711,6 +844,7 @@ class SyncApiClient @Inject constructor(
                 artworkUrl = obj.optString("artworkUrl").trim().takeIf { it.startsWith("https://") }.orEmpty()
             )
         }
+        return out
     }
 
     private fun parseListeningState(obj: JSONObject): SyncListeningState? {
@@ -732,12 +866,13 @@ class SyncApiClient @Inject constructor(
     }
 
     private fun parseTrackRefs(arr: JSONArray?): List<SyncedTrackRef> {
-        if (arr == null) return emptyList()
-        return (0 until arr.length()).mapNotNull { i ->
-            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<SyncedTrackRef>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
             val title = obj.optString("title").trim()
-            if (title.isBlank()) return@mapNotNull null
-            SyncedTrackRef(
+            if (title.isBlank()) continue
+            out += SyncedTrackRef(
                 title = title,
                 artist = obj.optString("artist").trim(),
                 album = obj.optString("album").trim(),
@@ -747,19 +882,22 @@ class SyncApiClient @Inject constructor(
                 vibe = obj.optString("vibe").trim()
             )
         }
+        return out
     }
 
     private fun parsePlaylists(arr: JSONArray?): List<SyncedPlaylistRef> {
-        if (arr == null) return emptyList()
-        return (0 until arr.length()).mapNotNull { i ->
-            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<SyncedPlaylistRef>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
             val name = obj.optString("name").trim()
-            if (name.isBlank()) return@mapNotNull null
-            SyncedPlaylistRef(
+            if (name.isBlank()) continue
+            out += SyncedPlaylistRef(
                 name = name,
                 tracks = parseTrackRefs(obj.optJSONArray("tracks"))
             )
         }
+        return out
     }
 
     private fun parseJam(obj: JSONObject): SyncJamSession? {
@@ -871,26 +1009,41 @@ class SyncApiClient @Inject constructor(
         playEvents: List<SyncPlayEventDto>? = null,
         trackTags: List<SyncTrackTagRef>? = null
     ): SyncApiResult<SyncAccountDelta> = withContext(Dispatchers.IO) {
-        val body = JSONObject().apply {
-            put("deviceId", deviceId.take(80))
-            put("sinceMs", sinceMs.coerceAtLeast(0L))
-            if (playlists != null) put("playlists", serializePlaylists(playlists))
-            if (favorites != null) put("favorites", serializeTrackRefs(favorites))
-            if (playEvents != null) put("playEvents", serializePlayEvents(playEvents))
-            if (trackTags != null) {
-                put("trackTags", JSONArray().apply {
-                    for (tag in trackTags.take(500)) {
-                        put(JSONObject().apply {
-                            put("title", tag.title.take(120))
-                            put("artist", tag.artist.take(120))
-                            put("album", tag.album.take(120))
-                            put("durationMs", tag.durationMs.coerceAtLeast(0L))
-                            put("mood", tag.mood.take(40))
-                            put("vibe", tag.vibe.take(40))
-                            put("updatedAtMs", tag.updatedAtMs)
-                        })
+        val requestBody = streamingJsonBody {
+            obj {
+                field("deviceId", deviceId.take(80))
+                fieldLong("sinceMs", sinceMs.coerceAtLeast(0L))
+                if (playlists != null) {
+                    key("playlists")
+                    writePlaylists(playlists)
+                }
+                if (favorites != null) {
+                    key("favorites")
+                    writeTrackRefs(favorites)
+                }
+                if (playEvents != null) {
+                    key("playEvents")
+                    writePlayEvents(playEvents)
+                }
+                if (trackTags != null) {
+                    key("trackTags")
+                    arr {
+                        val limit = minOf(trackTags.size, 500)
+                        for (i in 0 until limit) {
+                            val tag = trackTags[i]
+                            nextElement()
+                            obj {
+                                field("title", tag.title.take(120))
+                                field("artist", tag.artist.take(120))
+                                field("album", tag.album.take(120))
+                                fieldLong("durationMs", tag.durationMs.coerceAtLeast(0L))
+                                field("mood", tag.mood.take(40))
+                                field("vibe", tag.vibe.take(40))
+                                fieldLong("updatedAtMs", tag.updatedAtMs)
+                            }
+                        }
                     }
-                })
+                }
             }
         }
         executeJsonRequest(
@@ -898,25 +1051,29 @@ class SyncApiClient @Inject constructor(
                 .url("${baseUrl.trimEnd('/')}/account/sync")
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer $authToken")
-                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .post(requestBody)
                 .build(),
             isPairEndpoint = false
         ) { json ->
             val tagsArr = json.optJSONArray("trackTags")
-            val parsedTags = if (tagsArr == null) emptyList() else {
-                (0 until tagsArr.length()).mapNotNull { i ->
-                    val o = tagsArr.optJSONObject(i) ?: return@mapNotNull null
-                    val t = o.optString("title").trim()
-                    if (t.isBlank()) return@mapNotNull null
-                    SyncTrackTagRef(
-                        title = t,
-                        artist = o.optString("artist").trim(),
-                        album = o.optString("album").trim(),
-                        durationMs = o.optLong("durationMs", 0L).coerceAtLeast(0L),
-                        mood = o.optString("mood").trim(),
-                        vibe = o.optString("vibe").trim(),
-                        updatedAtMs = o.optLong("updatedAtMs", 0L)
-                    )
+            val parsedTags = if (tagsArr == null || tagsArr.length() == 0) emptyList() else {
+                ArrayList<SyncTrackTagRef>(tagsArr.length()).apply {
+                    for (i in 0 until tagsArr.length()) {
+                        val o = tagsArr.optJSONObject(i) ?: continue
+                        val t = o.optString("title").trim()
+                        if (t.isBlank()) continue
+                        add(
+                            SyncTrackTagRef(
+                                title = t,
+                                artist = o.optString("artist").trim(),
+                                album = o.optString("album").trim(),
+                                durationMs = o.optLong("durationMs", 0L).coerceAtLeast(0L),
+                                mood = o.optString("mood").trim(),
+                                vibe = o.optString("vibe").trim(),
+                                updatedAtMs = o.optLong("updatedAtMs", 0L)
+                            )
+                        )
+                    }
                 }
             }
             SyncAccountDelta(

@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -131,7 +132,7 @@ private fun DockItem(
     val haptics = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
 
-    val container by animateColorAsState(
+    val containerState = animateColorAsState(
         targetValue = if (isSelected) scheme.primaryContainer else Color.Transparent,
         animationSpec = tween(durationMillis = 240),
         label = "dock_item_container"
@@ -165,7 +166,10 @@ private fun DockItem(
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .bounceOnPress(interactionSource, pressedScale = 0.92f)
             .clip(CircleShape)
-            .background(container)
+            .drawBehind {
+                val c = containerState.value
+                if (c.alpha > 0f) drawRect(c)
+            }
             .selectable(
                 selected = isSelected,
                 onClick = {
@@ -243,6 +247,7 @@ fun MusicNavRail(
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
     NavigationRail(
         modifier = modifier
             .fillMaxHeight()
@@ -253,7 +258,7 @@ fun MusicNavRail(
         Spacer(Modifier.weight(0.15f))
         NavDestination.bottomNavDestinations.forEach { destination ->
             val isSelected = currentDestination == destination.route
-            val iconScale by animateFloatAsState(
+            val iconScaleState = animateFloatAsState(
                 targetValue = if (isSelected) 1.12f else 1f,
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -263,14 +268,20 @@ fun MusicNavRail(
             )
             NavigationRailItem(
                 selected = isSelected,
-                onClick = { onNavigateToDestination(destination) },
+                onClick = {
+                    if (!isSelected) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    onNavigateToDestination(destination)
+                },
                 icon = {
                     Icon(
                         imageVector = if (isSelected) destination.selectedIcon else destination.unselectedIcon,
                         contentDescription = stringResource(id = destination.contentDescriptionRes),
                         modifier = Modifier.graphicsLayer {
-                            scaleX = iconScale
-                            scaleY = iconScale
+                            val s = iconScaleState.value
+                            scaleX = s
+                            scaleY = s
                         }
                     )
                 },

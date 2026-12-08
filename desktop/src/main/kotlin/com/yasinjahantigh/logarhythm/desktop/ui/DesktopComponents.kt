@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,26 +40,27 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
@@ -66,9 +68,11 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
@@ -88,6 +92,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -105,16 +110,23 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
 import com.yasinjahantigh.logarhythm.desktop.DesktopAppContainer
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopArtworkLoader
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopPlatformUtils
 import com.yasinjahantigh.logarhythm.desktop.i18n.LocalDesktopStrings
 import com.yasinjahantigh.logarhythm.desktop.playback.DesktopRepeatMode
 import com.yasinjahantigh.logarhythm.domain.model.Playlist
@@ -124,8 +136,8 @@ import com.yasinjahantigh.logarhythm.domain.sync.SyncJamTrack
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.abs
-import kotlin.random.Random
+import java.io.File
+import kotlin.math.roundToInt
 
 fun formatDurationMs(ms: Long): String {
     val totalSec = (ms.coerceAtLeast(0L) / 1000L)
@@ -218,13 +230,16 @@ fun DesktopArtwork(
     shape: Shape = MaterialTheme.shapes.small,
     iconSize: Dp = 24.dp,
     borderAlpha: Float = 0.08f,
-    isLoading: Boolean = false
+    isLoading: Boolean = false,
+    maxDimPx: Int = DesktopArtworkLoader.SizeBucket.CARD.maxDimPx
 ) {
+    val bucketPx = DesktopArtworkLoader.normalizeBucket(maxDimPx)
     val loadedPair: Pair<String?, ImageBitmap?> by produceState<Pair<String?, ImageBitmap?>>(
         initialValue = Pair(null, null),
-        key1 = uriOrPath
+        key1 = uriOrPath,
+        key2 = bucketPx
     ) {
-        value = Pair(uriOrPath, container.loadArtworkBitmap(uriOrPath))
+        value = Pair(uriOrPath, container.loadArtworkBitmap(uriOrPath, bucketPx))
     }
     val bmp = if (loadedPair.first == uriOrPath) loadedPair.second else null
     val pendingBitmapLoad = uriOrPath != null && loadedPair.first != uriOrPath
@@ -292,22 +307,24 @@ fun DesktopMixCollage(
             contentDescription = null,
             modifier = modifier,
             shape = shape,
-            iconSize = 34.dp
+            iconSize = 34.dp,
+            maxDimPx = DesktopArtworkLoader.SizeBucket.CARD.maxDimPx
         )
         return
     }
+    val thumbPx = DesktopArtworkLoader.SizeBucket.THUMB.maxDimPx
     Column(
         modifier = modifier
             .clip(shape)
             .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), shape)
     ) {
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            DesktopArtwork(container, artworkUris[0], null, Modifier.weight(1f).fillMaxSize(), RoundedCornerShape(0.dp), 18.dp, 0f)
-            DesktopArtwork(container, artworkUris[1], null, Modifier.weight(1f).fillMaxSize(), RoundedCornerShape(0.dp), 18.dp, 0f)
+            DesktopArtwork(container, artworkUris[0], null, Modifier.weight(1f).fillMaxSize(), RoundedCornerShape(0.dp), 18.dp, 0f, maxDimPx = thumbPx)
+            DesktopArtwork(container, artworkUris[1], null, Modifier.weight(1f).fillMaxSize(), RoundedCornerShape(0.dp), 18.dp, 0f, maxDimPx = thumbPx)
         }
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            DesktopArtwork(container, artworkUris[2], null, Modifier.weight(1f).fillMaxSize(), RoundedCornerShape(0.dp), 18.dp, 0f)
-            DesktopArtwork(container, artworkUris[3], null, Modifier.weight(1f).fillMaxSize(), RoundedCornerShape(0.dp), 18.dp, 0f)
+            DesktopArtwork(container, artworkUris[2], null, Modifier.weight(1f).fillMaxSize(), RoundedCornerShape(0.dp), 18.dp, 0f, maxDimPx = thumbPx)
+            DesktopArtwork(container, artworkUris[3], null, Modifier.weight(1f).fillMaxSize(), RoundedCornerShape(0.dp), 18.dp, 0f, maxDimPx = thumbPx)
         }
     }
 }
@@ -372,12 +389,15 @@ fun DesktopSlimSlider(
     enabled: Boolean = true,
     activeColor: Color = MaterialTheme.colorScheme.primary,
     inactiveColor: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f),
+    hoverPreviewLabel: ((Float) -> String)? = null,
     modifier: Modifier = Modifier
 ) {
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         val interaction = remember { MutableInteractionSource() }
         val isHovered by interaction.collectIsHoveredAsState()
         var isDragging by remember { mutableStateOf(false) }
+        var hoverFrac by remember { mutableFloatStateOf(-1f) }
+        var sliderWidthPx by remember { mutableFloatStateOf(1f) }
         val thumbRadiusDp by animateFloatAsState(
             targetValue = when {
                 !enabled -> 0f
@@ -393,10 +413,27 @@ fun DesktopSlimSlider(
         Box(
             modifier = modifier
                 .height(22.dp)
+                .onSizeChanged { sliderWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .hoverable(interaction)
                 .then(
                     if (enabled) {
                         Modifier
+                            .pointerInput(hoverPreviewLabel != null) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        when (ev.type) {
+                                            PointerEventType.Move, PointerEventType.Enter -> {
+                                                val x = ev.changes.firstOrNull()?.position?.x
+                                                if (x != null && size.width > 0) {
+                                                    hoverFrac = (x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                }
+                                            }
+                                            PointerEventType.Exit -> hoverFrac = -1f
+                                        }
+                                    }
+                                }
+                            }
                             .pointerInput(Unit) {
                                 detectTapGestures { offset ->
                                     val f = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -409,6 +446,7 @@ fun DesktopSlimSlider(
                                     onDragStart = { offset ->
                                         isDragging = true
                                         val f = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        hoverFrac = f
                                         latestOnChange(f)
                                     },
                                     onDragEnd = {
@@ -422,6 +460,7 @@ fun DesktopSlimSlider(
                                     onHorizontalDrag = { change, _ ->
                                         change.consume()
                                         val f = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        hoverFrac = f
                                         latestOnChange(f)
                                     }
                                 )
@@ -430,6 +469,30 @@ fun DesktopSlimSlider(
                 ),
             contentAlignment = Alignment.Center
         ) {
+            val previewText = if (enabled && hoverPreviewLabel != null && (isDragging || (isHovered && hoverFrac >= 0f))) {
+                hoverPreviewLabel(if (isDragging) value.coerceIn(0f, 1f) else hoverFrac.coerceIn(0f, 1f))
+            } else null
+            if (previewText != null) {
+                val previewFrac = if (isDragging) value.coerceIn(0f, 1f) else hoverFrac.coerceIn(0f, 1f)
+                val xPx = (previewFrac * sliderWidthPx).roundToInt()
+                Popup(
+                    alignment = Alignment.TopStart,
+                    offset = IntOffset((xPx - 24).coerceAtLeast(0), -30)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.inverseSurface,
+                        shadowElevation = 4.dp
+                    ) {
+                        Text(
+                            text = previewText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val frac = value.coerceIn(0f, 1f)
                 val trackH = if (isHovered || isDragging) 4.5.dp.toPx() else 3.5.dp.toPx()
@@ -475,7 +538,8 @@ fun DesktopTrackRow(
     onAddToPlaylist: () -> Unit,
     indexLabel: String? = null,
     extraActionLabel: String? = null,
-    onExtraAction: (() -> Unit)? = null
+    onExtraAction: (() -> Unit)? = null,
+    onEditTags: (() -> Unit)? = null
 ) {
     val strings = LocalDesktopStrings.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -496,6 +560,16 @@ fun DesktopTrackRow(
             .clip(MaterialTheme.shapes.small)
             .background(rowBg)
             .hoverable(interactionSource)
+            .pointerInput(track.id) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                            menuExpanded = true
+                        }
+                    }
+                }
+            }
             .clickable(onClick = onPlay)
             .padding(horizontal = 12.dp, vertical = 7.dp)
             .testTag("track_row_${track.id}"),
@@ -534,7 +608,8 @@ fun DesktopTrackRow(
                 contentDescription = track.title,
                 modifier = Modifier.fillMaxSize(),
                 shape = MaterialTheme.shapes.extraSmall,
-                iconSize = 20.dp
+                iconSize = 20.dp,
+                maxDimPx = DesktopArtworkLoader.SizeBucket.THUMB.maxDimPx
             )
             if (isHovered) {
                 Box(
@@ -588,16 +663,18 @@ fun DesktopTrackRow(
             modifier = Modifier.width(52.dp)
         )
 
-        IconButton(
-            onClick = onToggleFavorite,
-            modifier = Modifier.size(36.dp).testTag("favorite_btn_${track.id}")
-        ) {
-            Icon(
-                imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                contentDescription = if (isFavorite) strings.unfavorite else strings.favorite,
-                tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
+        DesktopTooltip(text = if (isFavorite) strings.unfavorite else strings.favorite) {
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.size(36.dp).testTag("favorite_btn_${track.id}")
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    contentDescription = if (isFavorite) strings.unfavorite else strings.favorite,
+                    tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
 
         Box {
@@ -612,74 +689,109 @@ fun DesktopTrackRow(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            val rowScope = rememberCoroutineScope()
-            val syncSnap by container.syncManager.state.collectAsState()
-            val settingsSnap by container.settingsStore.settings.collectAsState()
-            val remoteTarget = remember(syncSnap.room, settingsSnap.syncDeviceId) {
-                syncSnap.room?.devices.orEmpty().firstOrNull { it.deviceId != settingsSnap.syncDeviceId }
-            }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
-            ) {
-                DropdownMenuItem(
-                    text = { Text(strings.addToQueue) },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
-                    onClick = {
-                        menuExpanded = false
-                        onAddToQueue()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(strings.addToPlaylist) },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
-                    onClick = {
-                        menuExpanded = false
-                        onAddToPlaylist()
-                    }
-                )
-                if (remoteTarget != null) {
-                    val jamT = SyncJamTrack(track.title, track.artist, track.album, track.durationMs)
+            if (menuExpanded) {
+                val rowScope = rememberCoroutineScope()
+                val syncSnap by container.syncManager.state.collectAsState()
+                val settingsSnap by container.settingsStore.settings.collectAsState()
+                val remoteTarget = remember(syncSnap.room, settingsSnap.syncDeviceId) {
+                    syncSnap.room?.devices.orEmpty().firstOrNull { it.deviceId != settingsSnap.syncDeviceId }
+                }
+                DropdownMenu(
+                    expanded = true,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
                     DropdownMenuItem(
-                        text = { Text(strings.playOnDevice(remoteTarget.deviceName)) },
-                        leadingIcon = {
-                            Icon(if (remoteTarget.platform.isDesktop) Icons.Filled.Laptop else Icons.Filled.Smartphone, null)
-                        },
+                        text = { Text(strings.playNextInQueue) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null) },
                         onClick = {
                             menuExpanded = false
-                            rowScope.launch {
-                                container.syncManager.sendDeviceCommand(remoteTarget.deviceId, "play_track", 0L, jamT)
-                            }
+                            container.playbackController.playNextInQueue(track)
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text(strings.addToRemoteQueue(remoteTarget.deviceName)) },
+                        text = { Text(strings.addToQueue) },
                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
                         onClick = {
                             menuExpanded = false
-                            rowScope.launch {
-                                container.syncManager.sendDeviceCommand(remoteTarget.deviceId, "add_to_queue", 0L, jamT)
-                            }
+                            onAddToQueue()
                         }
                     )
-                }
-                if (extraActionLabel != null && onExtraAction != null) {
                     DropdownMenuItem(
-                        text = { Text(extraActionLabel) },
+                        text = { Text(strings.addToPlaylist) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
                         onClick = {
                             menuExpanded = false
-                            onExtraAction()
+                            onAddToPlaylist()
+                        }
+                    )
+                    if (onEditTags != null) {
+                        DropdownMenuItem(
+                            text = { Text(strings.editTagsAction) },
+                            leadingIcon = { Icon(Icons.Filled.Edit, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onEditTags()
+                            }
+                        )
+                    }
+                    if (track.filePath.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text(strings.openContainingFolder) },
+                            leadingIcon = { Icon(Icons.Filled.FolderOpen, null) },
+                            onClick = {
+                                menuExpanded = false
+                                DesktopPlatformUtils.revealFileInFileManager(File(track.filePath))
+                            }
+                        )
+                    }
+                    if (remoteTarget != null) {
+                        val jamT = SyncJamTrack(track.title, track.artist, track.album, track.durationMs)
+                        DropdownMenuItem(
+                            text = { Text(strings.playOnDevice(remoteTarget.deviceName)) },
+                            leadingIcon = {
+                                Icon(if (remoteTarget.platform.isDesktop) Icons.Filled.Laptop else Icons.Filled.Smartphone, null)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                rowScope.launch {
+                                    container.syncManager.sendDeviceCommand(remoteTarget.deviceId, "play_track", 0L, jamT)
+                                }
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(strings.addToRemoteQueue(remoteTarget.deviceName)) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
+                            onClick = {
+                                menuExpanded = false
+                                rowScope.launch {
+                                    container.syncManager.sendDeviceCommand(remoteTarget.deviceId, "add_to_queue", 0L, jamT)
+                                }
+                            }
+                        )
+                    }
+                    if (extraActionLabel != null && onExtraAction != null) {
+                        DropdownMenuItem(
+                            text = { Text(extraActionLabel) },
+                            onClick = {
+                                menuExpanded = false
+                                onExtraAction()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(strings.hideTrack) },
+                        leadingIcon = { Icon(Icons.Filled.VisibilityOff, null) },
+                        onClick = {
+                            menuExpanded = false
+                            container.hideTrack(track.id)
+                            container.showSnack(
+                                message = strings.trackHiddenMessage(track.title),
+                                actionLabel = strings.undoAction,
+                                onAction = { container.unhideTrack(track.id) }
+                            )
                         }
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text(strings.hideTrack) },
-                    leadingIcon = { Icon(Icons.Filled.VisibilityOff, null) },
-                    onClick = {
-                        menuExpanded = false
-                        container.hideTrack(track.id)
-                    }
-                )
             }
         }
     }
@@ -719,11 +831,12 @@ fun DesktopMiniPlayer(
 ) {
     val strings = LocalDesktopStrings.current
     var connectMenuExpanded by remember { mutableStateOf(false) }
+    val syncState by container.syncManager.state.collectAsState()
 
     // Live 250ms clock while a peer device is playing so Connect scrubber/timestamp ticks smoothly.
     var remoteClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val anyPeerPlaying = remotePeers.any { it.listeningState?.isPlaying == true }
-    LaunchedEffect(anyPeerPlaying, remotePeers) {
+    val anyPeerPlaying = remotePeers.any { it.listeningState?.isPlaying == true } || syncState.activeJam?.isPlaying == true
+    LaunchedEffect(anyPeerPlaying, remotePeers, syncState.activeJam?.rev) {
         if (anyPeerPlaying) {
             while (true) {
                 remoteClockMs = System.currentTimeMillis()
@@ -755,9 +868,9 @@ fun DesktopMiniPlayer(
     ) {
         val key = "${isControllingRemote}|${remoteLs?.artist}|${remoteLs?.title}|${matchedLocalForRemote?.artworkUri}"
         val resolved = when {
-            !isControllingRemote || remoteLs == null -> null
+            !isControllingRemote -> null
             !matchedLocalForRemote?.artworkUri.isNullOrBlank() -> matchedLocalForRemote?.artworkUri
-            remoteLs.artworkUrl.startsWith("https://") -> remoteLs.artworkUrl
+            remoteLs!!.artworkUrl.startsWith("https://") -> remoteLs.artworkUrl
             else -> container.fetchOnlineArtworkUrl(remoteLs.artist, remoteLs.title, remoteLs.album)
         }
         value = key to resolved
@@ -769,18 +882,40 @@ fun DesktopMiniPlayer(
         remoteLs?.artworkUrl?.startsWith("https://") != true &&
         remoteOnlineArtworkState.first != expectedCoverKey
 
-    val activeTitle = if (isControllingRemote) remoteLs!!.title else track?.title
-    val activeArtist = if (isControllingRemote) remoteLs!!.artist else track?.artist
-    val activeArtwork = if (isControllingRemote) {
-        matchedLocalForRemote?.artworkUri ?: remoteOnlineArtwork
-    } else track?.artworkUri
-    val activeIsPlaying = if (isControllingRemote) remoteLs!!.isPlaying else isPlaying
-    val effectiveDur = if (isControllingRemote) {
-        remoteLs!!.durationMs.coerceAtLeast(1L)
-    } else {
-        (durationMs.takeIf { it > 0L } ?: track?.durationMs ?: 0L).coerceAtLeast(1L)
+    val activeJam = syncState.activeJam
+    val isJamView = !isControllingRemote && activeJam != null &&
+        (track == null || syncState.jamMissingTrack != null || syncState.jamFallbackDisplay != null)
+
+    val activeTitle = when {
+        isControllingRemote -> remoteLs!!.title
+        isJamView -> activeJam!!.track.title
+        else -> track?.title
     }
-    val rawPos = if (isControllingRemote) remoteLs!!.estimatedPositionMs(remoteClockMs) else positionMs
+    val activeArtist = when {
+        isControllingRemote -> remoteLs!!.artist
+        isJamView -> activeJam!!.track.artist
+        else -> track?.artist
+    }
+    val activeArtwork = when {
+        isControllingRemote -> matchedLocalForRemote?.artworkUri ?: remoteOnlineArtwork
+        isJamView -> syncState.jamFallbackDisplay?.artworkUrl ?: activeJam!!.track.artworkUrl.ifBlank { null }
+        else -> track?.artworkUri
+    }
+    val activeIsPlaying = when {
+        isControllingRemote -> remoteLs!!.isPlaying
+        isJamView -> activeJam!!.isPlaying
+        else -> isPlaying
+    }
+    val effectiveDur = when {
+        isControllingRemote -> remoteLs!!.durationMs.coerceAtLeast(1L)
+        isJamView -> activeJam!!.track.durationMs.coerceAtLeast(1L)
+        else -> (durationMs.takeIf { it > 0L } ?: track?.durationMs ?: 0L).coerceAtLeast(1L)
+    }
+    val rawPos = when {
+        isControllingRemote -> remoteLs!!.estimatedPositionMs(remoteClockMs)
+        isJamView -> activeJam!!.expectedPositionMs(remoteClockMs + syncState.jamClockOffsetMs)
+        else -> positionMs
+    }
 
     var isScrubbing by remember(activeTitle, isControllingRemote) { mutableStateOf(false) }
     var scrubMs by remember(activeTitle, isControllingRemote) { mutableStateOf(rawPos) }
@@ -950,7 +1085,8 @@ fun DesktopMiniPlayer(
                         modifier = Modifier.size(54.dp),
                         shape = MaterialTheme.shapes.small,
                         iconSize = 24.dp,
-                        isLoading = isRemoteArtworkLoading
+                        isLoading = isRemoteArtworkLoading,
+                        maxDimPx = DesktopArtworkLoader.SizeBucket.THUMB.maxDimPx
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -979,115 +1115,129 @@ fun DesktopMiniPlayer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        IconButton(
-                            onClick = onToggleShuffle,
-                            enabled = !isControllingRemote,
-                            modifier = Modifier.size(36.dp).testTag("mini_shuffle_btn")
-                        ) {
-                            Icon(
-                                Icons.Filled.Shuffle,
-                                contentDescription = strings.shuffle,
-                                tint = if (!isControllingRemote && shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                if (isControllingRemote) onSendRemoteCommand(controlledRemotePeer!!.deviceId, "previous", 0L)
-                                else onPrevious()
-                            },
-                            enabled = hasActiveMedia,
-                            modifier = Modifier.size(38.dp).testTag("mini_prev_btn")
-                        ) {
-                            Icon(Icons.Filled.SkipPrevious, contentDescription = strings.previous)
-                        }
-                        if (showSeekButtons) {
+                        DesktopTooltip(text = strings.shuffle) {
                             IconButton(
-                                onClick = {
-                                    if (isControllingRemote) {
-                                        val target = (displayPos - 10_000L).coerceAtLeast(0L)
-                                        onSendRemoteCommand(controlledRemotePeer!!.deviceId, "seek", target)
-                                    } else {
-                                        onSeekRelative(-10_000L)
-                                    }
-                                },
-                                enabled = hasActiveMedia,
-                                modifier = Modifier.size(34.dp)
+                                onClick = onToggleShuffle,
+                                enabled = !isControllingRemote,
+                                modifier = Modifier.size(36.dp).testTag("mini_shuffle_btn")
                             ) {
                                 Icon(
-                                    Icons.Filled.Replay10,
-                                    contentDescription = strings.rewind10,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    Icons.Filled.Shuffle,
+                                    contentDescription = strings.shuffle,
+                                    tint = if (!isControllingRemote && shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
-                        FilledIconButton(
-                            onClick = {
-                                if (isControllingRemote) {
-                                    onSendRemoteCommand(
-                                        controlledRemotePeer!!.deviceId,
-                                        if (activeIsPlaying) "pause" else "play",
-                                        0L
+                        DesktopTooltip(text = strings.previous) {
+                            IconButton(
+                                onClick = {
+                                    if (isControllingRemote) onSendRemoteCommand(controlledRemotePeer!!.deviceId, "previous", 0L)
+                                    else onPrevious()
+                                },
+                                enabled = hasActiveMedia,
+                                modifier = Modifier.size(38.dp).testTag("mini_prev_btn")
+                            ) {
+                                Icon(Icons.Filled.SkipPrevious, contentDescription = strings.previous)
+                            }
+                        }
+                        if (showSeekButtons) {
+                            DesktopTooltip(text = strings.rewind10) {
+                                IconButton(
+                                    onClick = {
+                                        if (isControllingRemote) {
+                                            val target = (displayPos - 10_000L).coerceAtLeast(0L)
+                                            onSendRemoteCommand(controlledRemotePeer!!.deviceId, "seek", target)
+                                        } else {
+                                            onSeekRelative(-10_000L)
+                                        }
+                                    },
+                                    enabled = hasActiveMedia,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Replay10,
+                                        contentDescription = strings.rewind10,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(19.dp)
                                     )
-                                } else {
-                                    onTogglePlayPause()
                                 }
-                            },
-                            enabled = hasActiveMedia,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = if (isControllingRemote) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                                contentColor = if (isControllingRemote) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier.size(44.dp).testTag("mini_play_pause_btn")
-                        ) {
-                            Icon(
-                                imageVector = if (activeIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (activeIsPlaying) strings.pause else strings.play
-                            )
+                            }
                         }
-                        if (showSeekButtons) {
-                            IconButton(
+                        DesktopTooltip(text = if (activeIsPlaying) "${strings.pause} (Space)" else "${strings.play} (Space)") {
+                            FilledIconButton(
                                 onClick = {
                                     if (isControllingRemote) {
-                                        val target = (displayPos + 10_000L).coerceAtMost(effectiveDur)
-                                        onSendRemoteCommand(controlledRemotePeer!!.deviceId, "seek", target)
+                                        onSendRemoteCommand(
+                                            controlledRemotePeer!!.deviceId,
+                                            if (activeIsPlaying) "pause" else "play",
+                                            0L
+                                        )
                                     } else {
-                                        onSeekRelative(10_000L)
+                                        onTogglePlayPause()
                                     }
                                 },
                                 enabled = hasActiveMedia,
-                                modifier = Modifier.size(34.dp)
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = if (isControllingRemote) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                                    contentColor = if (isControllingRemote) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier.size(44.dp).testTag("mini_play_pause_btn")
                             ) {
                                 Icon(
-                                    Icons.Filled.Forward10,
-                                    contentDescription = strings.forward10,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(19.dp)
+                                    imageVector = if (activeIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (activeIsPlaying) strings.pause else strings.play
                                 )
                             }
                         }
-                        IconButton(
-                            onClick = {
-                                if (isControllingRemote) onSendRemoteCommand(controlledRemotePeer!!.deviceId, "next", 0L)
-                                else onNext()
-                            },
-                            enabled = hasActiveMedia,
-                            modifier = Modifier.size(38.dp).testTag("mini_next_btn")
-                        ) {
-                            Icon(Icons.Filled.SkipNext, contentDescription = strings.next)
+                        if (showSeekButtons) {
+                            DesktopTooltip(text = strings.forward10) {
+                                IconButton(
+                                    onClick = {
+                                        if (isControllingRemote) {
+                                            val target = (displayPos + 10_000L).coerceAtMost(effectiveDur)
+                                            onSendRemoteCommand(controlledRemotePeer!!.deviceId, "seek", target)
+                                        } else {
+                                            onSeekRelative(10_000L)
+                                        }
+                                    },
+                                    enabled = hasActiveMedia,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Forward10,
+                                        contentDescription = strings.forward10,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
                         }
-                        IconButton(
-                            onClick = onCycleRepeat,
-                            enabled = !isControllingRemote,
-                            modifier = Modifier.size(36.dp).testTag("mini_repeat_btn")
-                        ) {
-                            Icon(
-                                imageVector = if (repeatMode == DesktopRepeatMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                                contentDescription = strings.repeat,
-                                tint = if (!isControllingRemote && repeatMode != DesktopRepeatMode.OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(19.dp)
-                            )
+                        DesktopTooltip(text = strings.next) {
+                            IconButton(
+                                onClick = {
+                                    if (isControllingRemote) onSendRemoteCommand(controlledRemotePeer!!.deviceId, "next", 0L)
+                                    else onNext()
+                                },
+                                enabled = hasActiveMedia,
+                                modifier = Modifier.size(38.dp).testTag("mini_next_btn")
+                            ) {
+                                Icon(Icons.Filled.SkipNext, contentDescription = strings.next)
+                            }
+                        }
+                        DesktopTooltip(text = strings.repeat) {
+                            IconButton(
+                                onClick = onCycleRepeat,
+                                enabled = !isControllingRemote,
+                                modifier = Modifier.size(36.dp).testTag("mini_repeat_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (repeatMode == DesktopRepeatMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                                    contentDescription = strings.repeat,
+                                    tint = if (!isControllingRemote && repeatMode != DesktopRepeatMode.OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
                     }
 
@@ -1119,6 +1269,7 @@ fun DesktopMiniPlayer(
                                 },
                                 enabled = hasActiveMedia,
                                 activeColor = if (isControllingRemote) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                                hoverPreviewLabel = { frac -> formatDurationMs((frac * effectiveDur.toFloat()).toLong()) },
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
@@ -1207,70 +1358,100 @@ fun DesktopMiniPlayer(
                         }
                     }
                     if (isJamActive) {
-                        IconButton(onClick = onOpenSync, modifier = Modifier.size(36.dp)) {
+                        DesktopTooltip(text = strings.liveJamTitle) {
+                            IconButton(onClick = onOpenSync, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.Filled.Radio,
+                                    contentDescription = strings.liveJamTitle,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                    DesktopTooltip(text = strings.lyricsTab) {
+                        IconButton(
+                            onClick = onOpenLyrics,
+                            enabled = hasActiveMedia,
+                            modifier = Modifier.size(36.dp)
+                        ) {
                             Icon(
-                                Icons.Filled.Radio,
-                                contentDescription = strings.liveJamTitle,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(20.dp)
+                                Icons.Filled.Lyrics,
+                                contentDescription = strings.lyricsTab,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
-                    IconButton(
-                        onClick = onOpenLyrics,
-                        enabled = hasActiveMedia,
-                        modifier = Modifier.size(36.dp)
+                    val latestVol by rememberUpdatedState(volume)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    if (ev.type == PointerEventType.Scroll) {
+                                        val deltaY = ev.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                        if (deltaY != 0f) {
+                                            val step = if (deltaY < 0f) 0.05f else -0.05f
+                                            onVolumeChange((latestVol + step).coerceIn(0f, 1f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     ) {
-                        Icon(
-                            Icons.Filled.Lyrics,
-                            contentDescription = strings.lyricsTab,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
+                        DesktopTooltip(text = "${strings.volume}: ${(volume * 100f).roundToInt()}% (Ctrl+M)") {
+                            IconButton(
+                                onClick = { onVolumeChange(if (volume > 0.01f) 0f else 0.85f) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (volume <= 0.01f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = strings.volume,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                        DesktopSlimSlider(
+                            value = volume,
+                            onValueChange = onVolumeChange,
+                            hoverPreviewLabel = { frac -> "${(frac * 100f).roundToInt()}%" },
+                            modifier = Modifier.width(96.dp)
                         )
                     }
-                    IconButton(
-                        onClick = { onVolumeChange(if (volume > 0.01f) 0f else 0.85f) },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (volume <= 0.01f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = strings.volume,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    DesktopSlimSlider(
-                        value = volume,
-                        onValueChange = onVolumeChange,
-                        modifier = Modifier.width(96.dp)
-                    )
                     Spacer(Modifier.width(4.dp))
-                    IconButton(
-                        onClick = onToggleFloatingWindow,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            Icons.Filled.PictureInPictureAlt,
-                            contentDescription = strings.floatingWindowLabel,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
-                        )
+                    DesktopTooltip(text = strings.floatingWindowLabel) {
+                        IconButton(
+                            onClick = onToggleFloatingWindow,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.PictureInPictureAlt,
+                                contentDescription = strings.floatingWindowLabel,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
-                    IconButton(
-                        onClick = onOpenFullPlayer,
-                        enabled = hasActiveMedia,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (hasActiveMedia) 0.14f else 0f))
-                            .testTag("open_full_player_btn")
-                    ) {
-                        Icon(
-                            Icons.Filled.OpenInFull,
-                            contentDescription = strings.openPlayer,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
-                        )
+                    DesktopTooltip(text = "${strings.openPlayer} (Ctrl+L)") {
+                        IconButton(
+                            onClick = onOpenFullPlayer,
+                            enabled = hasActiveMedia,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = if (hasActiveMedia) 0.14f else 0f))
+                                .testTag("open_full_player_btn")
+                        ) {
+                            Icon(
+                                Icons.Filled.OpenInFull,
+                                contentDescription = strings.openPlayer,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                 }
             }

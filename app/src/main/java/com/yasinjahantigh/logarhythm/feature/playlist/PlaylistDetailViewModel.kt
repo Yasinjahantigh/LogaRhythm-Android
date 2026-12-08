@@ -9,6 +9,7 @@ import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.repository.PlaylistRepository
 import com.yasinjahantigh.logarhythm.playback.PlayerController
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -167,6 +168,8 @@ class PlaylistDetailViewModel @Inject constructor(
             }
             val ok = try {
                 trackRepository.deleteTrack(track)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 false
             }
@@ -182,6 +185,8 @@ class PlaylistDetailViewModel @Inject constructor(
             }
             val count = try {
                 trackRepository.deleteTracks(tracks)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 0
             }
@@ -217,6 +222,19 @@ class PlaylistDetailViewModel @Inject constructor(
                 playerController.next()
             }
             trackRepository.hideTrack(track.id)
+        }
+    }
+
+    fun unhideTrack(trackId: String) {
+        viewModelScope.launch {
+            trackRepository.unhideTrack(trackId)
+        }
+    }
+
+    fun unhideTracks(trackIds: List<String>) {
+        if (trackIds.isEmpty()) return
+        viewModelScope.launch {
+            trackIds.forEach { trackRepository.unhideTrack(it) }
         }
     }
 }

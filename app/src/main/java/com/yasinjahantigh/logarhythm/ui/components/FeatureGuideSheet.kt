@@ -18,14 +18,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -55,6 +58,12 @@ private data class FeatureGuideItem(
 )
 
 private val GUIDE_ITEMS = listOf(
+    FeatureGuideItem(
+        icon = Icons.Filled.Radio,
+        titleRes = R.string.fg_jam_title,
+        descRes = R.string.fg_jam_desc,
+        whereRes = R.string.fg_jam_where
+    ),
     FeatureGuideItem(
         icon = Icons.Filled.QueueMusic,
         titleRes = R.string.fg_endless_title,
@@ -86,6 +95,12 @@ private val GUIDE_ITEMS = listOf(
         whereRes = R.string.fg_lyrics_where
     ),
     FeatureGuideItem(
+        icon = Icons.Filled.Bookmark,
+        titleRes = R.string.fg_moments_title,
+        descRes = R.string.fg_moments_desc,
+        whereRes = R.string.fg_moments_where
+    ),
+    FeatureGuideItem(
         icon = Icons.Filled.BarChart,
         titleRes = R.string.fg_reports_title,
         descRes = R.string.fg_reports_desc,
@@ -102,6 +117,12 @@ private val GUIDE_ITEMS = listOf(
         titleRes = R.string.fg_carmode_title,
         descRes = R.string.fg_carmode_desc,
         whereRes = R.string.fg_carmode_where
+    ),
+    FeatureGuideItem(
+        icon = Icons.Filled.Laptop,
+        titleRes = R.string.fg_desktop_title,
+        descRes = R.string.fg_desktop_desc,
+        whereRes = R.string.fg_desktop_where
     )
 )
 

@@ -50,9 +50,19 @@ class EqualizerManager @Inject constructor(
 
     private val _equalizerState = MutableStateFlow(EqualizerState())
     val equalizerState: StateFlow<EqualizerState> = _equalizerState.asStateFlow()
+    private var deviceCallbackRegistered = false
+
+    private fun ensureDeviceCallbackRegistered() {
+        if (deviceCallbackRegistered) return
+        val registered = runCatching {
+            audioManager?.registerAudioDeviceCallback(deviceCallback, null)
+            audioManager != null
+        }.getOrDefault(false)
+        deviceCallbackRegistered = registered
+    }
 
     init {
-        runCatching { audioManager?.registerAudioDeviceCallback(deviceCallback, null) }
+        ensureDeviceCallbackRegistered()
         val (initKey, initLabel) = detectOutputDevice()
         currentDeviceKey = initKey
 
@@ -86,6 +96,7 @@ class EqualizerManager @Inject constructor(
 
     fun attachAudioSession(audioSessionId: Int) {
         if (audioSessionId == 0) return
+        ensureDeviceCallbackRegistered()
         if (currentAudioSessionId == audioSessionId && equalizer != null) return
 
         currentAudioSessionId = audioSessionId
@@ -444,7 +455,10 @@ class EqualizerManager @Inject constructor(
     }
 
     fun release() {
-        runCatching { audioManager?.unregisterAudioDeviceCallback(deviceCallback) }
+        if (deviceCallbackRegistered) {
+            runCatching { audioManager?.unregisterAudioDeviceCallback(deviceCallback) }
+            deviceCallbackRegistered = false
+        }
         releaseEffects()
         currentAudioSessionId = 0
     }

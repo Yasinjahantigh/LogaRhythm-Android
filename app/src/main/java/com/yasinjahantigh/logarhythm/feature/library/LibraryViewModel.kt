@@ -536,6 +536,19 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun unhideTrack(trackId: String) {
+        viewModelScope.launch {
+            trackRepository.unhideTrack(trackId)
+        }
+    }
+
+    fun unhideTracks(trackIds: List<String>) {
+        if (trackIds.isEmpty()) return
+        viewModelScope.launch {
+            trackIds.forEach { trackRepository.unhideTrack(it) }
+        }
+    }
+
     companion object {
         /** "Recently added" means the last 30 days, in MediaStore's seconds-since-epoch stamps. */
         private const val RECENTLY_ADDED_WINDOW_SECONDS = 30L * 24 * 60 * 60

@@ -137,7 +137,9 @@ class DownloadRepositoryImpl @Inject constructor(
 
     override suspend fun remove(id: String) {
         dao.delete(id)
-        workspace.cleanup(id)
+        withContext(Dispatchers.IO) {
+            workspace.cleanup(id)
+        }
     }
 
     override suspend fun clearFinished() {

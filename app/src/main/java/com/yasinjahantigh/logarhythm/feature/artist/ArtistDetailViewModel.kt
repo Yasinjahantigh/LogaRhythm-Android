@@ -414,6 +414,12 @@ class ArtistDetailViewModel @Inject constructor(
         }
     }
 
+    fun unhideTrack(trackId: String) {
+        viewModelScope.launch {
+            trackRepository.unhideTrack(trackId)
+        }
+    }
+
     fun deleteTrack(track: Track, onDone: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
             if (currentTrack.value?.id == track.id) {
@@ -421,6 +427,8 @@ class ArtistDetailViewModel @Inject constructor(
             }
             val deleted = try {
                 trackRepository.deleteTrack(track)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 false
             }
@@ -436,6 +444,8 @@ class ArtistDetailViewModel @Inject constructor(
             }
             val count = try {
                 trackRepository.deleteTracks(tracks)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 0
             }

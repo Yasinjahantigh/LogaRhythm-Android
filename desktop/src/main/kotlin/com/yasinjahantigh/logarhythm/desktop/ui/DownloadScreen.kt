@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
@@ -54,11 +55,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.desktop.DesktopAppContainer
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopArtworkLoader
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopPlatformUtils
 import com.yasinjahantigh.logarhythm.desktop.download.YtDlpStatus
 import com.yasinjahantigh.logarhythm.desktop.i18n.LocalDesktopStrings
 import com.yasinjahantigh.logarhythm.domain.model.DownloadItem
@@ -68,7 +76,6 @@ import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
 import com.yasinjahantigh.logarhythm.domain.model.DownloadStatus
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import java.awt.Desktop
 import java.io.File
 
 private enum class DownloadTab { SEARCH, SPOTIFY, HISTORY }
@@ -165,10 +172,8 @@ fun DownloadScreen(
                 )
                 OutlinedButton(
                     onClick = {
-                        val dir = File(settings.downloadDirectory).apply { mkdirs() }
-                        runCatching {
-                            if (Desktop.isDesktopSupported()) Desktop.getDesktop().open(dir)
-                        }
+                        val dir = File(settings.downloadDirectory)
+                        DesktopPlatformUtils.openDirectoryInFileManager(dir)
                     }
                 ) {
                     Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(18.dp))
@@ -206,9 +211,24 @@ fun DownloadScreen(
                         onValueChange = { searchQuery = it },
                         placeholder = { Text(strings.downloadSearchHint) },
                         leadingIcon = { Icon(Icons.Filled.Search, null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Clear, null)
+                                }
+                            }
+                        },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f).testTag("download_search_input")
+                        modifier = Modifier
+                            .weight(1f)
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Enter || ev.key == Key.NumPadEnter)) {
+                                    runSearch()
+                                    true
+                                } else false
+                            }
+                            .testTag("download_search_input")
                     )
                     FilterChip(
                         selected = showSourceFilters || selectedSource != null,
@@ -267,12 +287,11 @@ fun DownloadScreen(
                 Spacer(Modifier.height(12.dp))
 
                 if (searchResults.isEmpty() && !isSearching) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Filled.CloudDownload, null, modifier = Modifier.size(52.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
-                            Text(strings.emptyDownloadSearch, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+                    DesktopEmptyStateCard(
+                        icon = Icons.Filled.CloudDownload,
+                        title = strings.searchOnline,
+                        body = strings.emptyDownloadSearch
+                    )
                 } else {
                     LazyColumn(
                         contentPadding = PaddingValues(bottom = 24.dp),
@@ -305,7 +324,15 @@ fun DownloadScreen(
                         placeholder = { Text(strings.spotifyUrlHint) },
                         leadingIcon = { Icon(Icons.Filled.Link, null) },
                         singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("spotify_url_input")
+                        modifier = Modifier
+                            .weight(1f)
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Enter || ev.key == Key.NumPadEnter) && spotifyUrl.isNotBlank() && !spotifyBusy) {
+                                    scope.launch { container.downloadManager.importSpotifyPlaylist(spotifyUrl) }
+                                    true
+                                } else false
+                            }
+                            .testTag("spotify_url_input")
                     )
                     Button(
                         onClick = {
@@ -578,7 +605,8 @@ private fun SearchResultCard(
                 uriOrPath = result.thumbnailUrl,
                 contentDescription = result.title,
                 modifier = Modifier.size(50.dp),
-                shape = MaterialTheme.shapes.extraSmall
+                shape = MaterialTheme.shapes.extraSmall,
+                maxDimPx = DesktopArtworkLoader.SizeBucket.THUMB.maxDimPx
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(result.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -636,7 +664,8 @@ private fun DownloadHistoryRow(
                     uriOrPath = item.artworkUrl,
                     contentDescription = item.title,
                     modifier = Modifier.size(46.dp),
-                    shape = MaterialTheme.shapes.extraSmall
+                    shape = MaterialTheme.shapes.extraSmall,
+                    maxDimPx = DesktopArtworkLoader.SizeBucket.THUMB.maxDimPx
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

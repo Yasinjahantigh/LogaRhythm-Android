@@ -1,6 +1,10 @@
 package com.yasinjahantigh.logarhythm.desktop.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +45,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,7 +81,17 @@ fun SmartMixesScreen(
     var selectedMix by remember { mutableStateOf<SelectedMixView?>(null) }
     var playlistTargetTrack by remember { mutableStateOf<Track?>(null) }
 
-    Column(modifier = modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 18.dp)) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape && selectedMix != null) {
+                    selectedMix = null
+                    true
+                } else false
+            }
+            .padding(horizontal = 28.dp, vertical = 20.dp)
+    ) {
         val activeMix = selectedMix
         if (activeMix != null) {
             Row(
@@ -109,13 +128,11 @@ fun SmartMixesScreen(
                 onOpenAddToPlaylist = { playlistTargetTrack = it }
             )
         } else if (dailyMixes.isEmpty() && smartMixes.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(Icons.Filled.AutoAwesome, null, modifier = Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text(strings.smartMixesTitle, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(strings.emptyMixesHint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+            DesktopEmptyStateCard(
+                icon = Icons.Filled.AutoAwesome,
+                title = strings.smartMixesTitle,
+                body = strings.emptyMixesHint
+            )
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 215.dp),
@@ -194,10 +211,19 @@ private fun MixGridCard(
     onClick: () -> Unit,
     onPlay: () -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+        colors = CardDefaults.cardColors(
+            containerColor = if (hovered) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (hovered) 0.45f else 0.25f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .hoverable(interaction)
+            .clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Box(modifier = Modifier.fillMaxWidth().aspectRatio(1f)) {
@@ -207,11 +233,13 @@ private fun MixGridCard(
                     modifier = Modifier.fillMaxSize(),
                     shape = MaterialTheme.shapes.small
                 )
-                FilledIconButton(
-                    onClick = onPlay,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(40.dp)
-                ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                if (hovered) {
+                    FilledIconButton(
+                        onClick = onPlay,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(40.dp)
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))

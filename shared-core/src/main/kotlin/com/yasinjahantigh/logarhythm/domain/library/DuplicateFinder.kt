@@ -71,14 +71,28 @@ object DuplicateFinder {
         return normalize(text)
     }
 
+    private val VERSION_HINT_WORDS = listOf(
+        "remix", "live", "acoustic", "instrumental", "slowed", "reverb",
+        "sped", "nightcore", "cover", "demo", "unplugged", "karaoke", "orchestral", "piano"
+    )
+
     /** Extracts distinct edition qualifiers (remix, live, acoustic, etc.) so variants aren't merged as duplicates. */
     private fun versionTag(title: String): String {
-        val matches = VERSION_QUALIFIER.findAll(title.lowercase())
+        val lower = title.lowercase()
+        var hasHint = false
+        for (i in VERSION_HINT_WORDS.indices) {
+            if (lower.contains(VERSION_HINT_WORDS[i])) {
+                hasHint = true
+                break
+            }
+        }
+        if (!hasHint) return ""
+        val matches = VERSION_QUALIFIER.findAll(lower)
             .map { normalize(it.value) }
             .distinct()
             .sorted()
             .toList()
-        return matches.joinToString("+")
+        return if (matches.isEmpty()) "" else matches.joinToString("+")
     }
 
     private fun isPlaceholder(value: String): Boolean =

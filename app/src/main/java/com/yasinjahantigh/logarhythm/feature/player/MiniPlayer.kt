@@ -9,8 +9,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,19 +36,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -56,7 +59,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.R
@@ -66,7 +68,7 @@ import com.yasinjahantigh.logarhythm.ui.components.ArtworkImage
 import com.yasinjahantigh.logarhythm.ui.components.cleanMetaOrNull
 import com.yasinjahantigh.logarhythm.ui.theme.LogaRhythmTheme
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
+import kotlin.math.abs
 
 /**
  * The mini player's row: cover, title/artist, a play button wrapped in a progress ring, and next.
@@ -90,55 +92,67 @@ fun MiniPlayerContent(
     tint: Color? = null
 ) {
     val scope = rememberCoroutineScope()
-    val dragOffsetX = remember { Animatable(0f) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
     val haptic = LocalHapticFeedback.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val scheme = MaterialTheme.colorScheme
     val accent = tint ?: scheme.primary
 
-    val title = track.title.cleanMetaOrNull() ?: stringResource(R.string.unknown_title)
-    val artist = track.artist.cleanMetaOrNull() ?: stringResource(R.string.unknown_artist)
     val artSize = if (isCompact) 38.dp else 46.dp
     val ringSize = if (isCompact) 42.dp else 48.dp
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
-            .pointerInput(isRtl) {
-                detectHorizontalDragGestures(
-                    onDragEnd = {
-                        scope.launch {
-                            val current = dragOffsetX.value
-                            if (kotlin.math.abs(current) > 100f) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val goNext = if (isRtl) current > 0 else current < 0
-                                if (goNext) onNext() else onPrevious()
-                            }
-                            dragOffsetX.animateTo(0f, spring())
-                        }
-                    },
-                    onDragCancel = { scope.launch { dragOffsetX.animateTo(0f, spring()) } },
-                    onHorizontalDrag = { change, amount ->
-                        change.consume()
-                        scope.launch { dragOffsetX.snapTo((dragOffsetX.value + amount).coerceIn(-180f, 180f)) }
-                    }
-                )
-            }
-            .pointerInput(onDismiss) {
-                if (onDismiss != null) {
-                    var total = 0f
-                    detectVerticalDragGestures(
-                        onDragStart = { total = 0f },
-                        onDragEnd = {
-                            if (total > 70f) onDismiss()
-                            total = 0f
-                        },
-                        onDragCancel = { total = 0f },
-                        onVerticalDrag = { _, amount -> total += amount }
-                    )
+            .graphicsLayer {
+                translationX = dragOffsetX
+                translationY = dragOffsetY
+                if (dragOffsetY > 0f) {
+                    alpha = (1f - dragOffsetY / 140f).coerceIn(0.45f, 1f)
                 }
             }
+            .draggable(
+                orientation = Orientation.Horizontal,
+                state = rememberDraggableState { delta ->
+                    dragOffsetX = (dragOffsetX + delta).coerceIn(-180f, 180f)
+                },
+                onDragStopped = {
+                    val current = dragOffsetX
+                    if (abs(current) > 100f) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val goNext = if (isRtl) current > 0 else current < 0
+                        if (goNext) onNext() else onPrevious()
+                    }
+                    scope.launch {
+                        androidx.compose.animation.core.animate(
+                            initialValue = dragOffsetX,
+                            targetValue = 0f,
+                            animationSpec = spring()
+                        ) { value, _ -> dragOffsetX = value }
+                    }
+                }
+            )
+            .draggable(
+                orientation = Orientation.Vertical,
+                enabled = onDismiss != null,
+                state = rememberDraggableState { delta ->
+                    dragOffsetY = (dragOffsetY + delta).coerceIn(0f, 120f)
+                },
+                onDragStopped = {
+                    if (dragOffsetY > 70f) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onDismiss?.invoke()
+                    }
+                    scope.launch {
+                        androidx.compose.animation.core.animate(
+                            initialValue = dragOffsetY,
+                            targetValue = 0f,
+                            animationSpec = spring()
+                        ) { value, _ -> dragOffsetY = value }
+                    }
+                }
+            )
             .clickable(onClick = onExpand)
             .padding(start = 12.dp, end = 6.dp, top = if (isCompact) 6.dp else 8.dp, bottom = if (isCompact) 6.dp else 8.dp)
             .testTag("mini_player"),
@@ -227,7 +241,10 @@ fun MiniPlayerContent(
                         )
                     }
                     FilledIconButton(
-                        onClick = onTogglePlayPause,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onTogglePlayPause()
+                        },
                         modifier = Modifier
                             .size(ringSize - 9.dp)
                             .testTag("mini_player_play_pause"),
@@ -257,7 +274,10 @@ fun MiniPlayerContent(
                     }
                 }
                 IconButton(
-                    onClick = onNext,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onNext()
+                    },
                     modifier = Modifier.size(48.dp).testTag("mini_player_next")
                 ) {
                     Icon(
@@ -289,7 +309,7 @@ fun MiniPlayer(
     tint: Color? = null
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(28.dp)
+    val shape = MaterialTheme.shapes.large
     val accent = tint ?: scheme.primary
     val cardColor = if (tint != null) {
         // Blend the artwork color into the surface so text stays readable on any cover.

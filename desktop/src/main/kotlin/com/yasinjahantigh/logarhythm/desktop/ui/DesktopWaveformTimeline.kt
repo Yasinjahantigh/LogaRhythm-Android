@@ -17,11 +17,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -31,19 +34,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import androidx.compose.ui.window.Popup
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /** Desktop waveform timeline extracted from DesktopComponents.kt. */
@@ -60,6 +61,8 @@ fun DesktopWaveformTimeline(
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         val safeDur = durationMs.coerceAtLeast(1L)
         var dragFraction by remember(trackKey) { mutableStateOf<Float?>(null) }
+        var hoverFraction by remember(trackKey) { mutableFloatStateOf(-1f) }
+        var widthPx by remember { mutableFloatStateOf(1f) }
         val interactionSource = remember { MutableInteractionSource() }
         val isHovered by interactionSource.collectIsHoveredAsState()
         val swell by animateFloatAsState(
@@ -71,9 +74,9 @@ fun DesktopWaveformTimeline(
             animationSpec = spring()
         )
         val amplitudes = remember(trackKey) { desktopWaveformFingerprint(trackKey.hashCode()) }
-        val activeColor = androidx.compose.material3.MaterialTheme.colorScheme.primary
-        val idleColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
-        val playheadColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurface
+        val activeColor = MaterialTheme.colorScheme.primary
+        val idleColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+        val playheadColor = MaterialTheme.colorScheme.onSurface
         val latestOnSeek by rememberUpdatedState(onSeek)
 
         val shownMs = dragFraction?.let { (it * safeDur).toLong() } ?: positionMs.coerceIn(0L, safeDur)
@@ -83,10 +86,27 @@ fun DesktopWaveformTimeline(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(barHeight)
+                    .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
                     .hoverable(interactionSource)
                     .then(
                         if (enabled) {
                             Modifier
+                                .pointerInput(safeDur) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val ev = awaitPointerEvent()
+                                            when (ev.type) {
+                                                PointerEventType.Move, PointerEventType.Enter -> {
+                                                    val x = ev.changes.firstOrNull()?.position?.x
+                                                    if (x != null && size.width > 0) {
+                                                        hoverFraction = (x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                    }
+                                                }
+                                                PointerEventType.Exit -> hoverFraction = -1f
+                                            }
+                                        }
+                                    }
+                                }
                                 .pointerInput(safeDur) {
                                     detectTapGestures { offset ->
                                         val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -112,6 +132,27 @@ fun DesktopWaveformTimeline(
                         } else Modifier
                     )
             ) {
+                val previewFrac = dragFraction ?: if (isHovered && hoverFraction >= 0f) hoverFraction else null
+                if (enabled && previewFrac != null) {
+                    val xPx = (previewFrac.coerceIn(0f, 1f) * widthPx).roundToInt()
+                    Popup(
+                        alignment = Alignment.TopStart,
+                        offset = IntOffset((xPx - 24).coerceAtLeast(0), -28)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.inverseSurface,
+                            shadowElevation = 4.dp
+                        ) {
+                            Text(
+                                text = formatDurationMs((previewFrac * safeDur).toLong()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.inverseOnSurface,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val fraction = dragFraction ?: (positionMs.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
                     val barW = 3.dp.toPx()

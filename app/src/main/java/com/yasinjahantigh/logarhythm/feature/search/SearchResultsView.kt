@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Person
@@ -29,19 +28,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.yasinjahantigh.logarhythm.R
 import com.yasinjahantigh.logarhythm.domain.model.Album
 import com.yasinjahantigh.logarhythm.domain.model.Artist
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.feature.library.TrackListItem
+import com.yasinjahantigh.logarhythm.ui.components.ArtworkImage
+import com.yasinjahantigh.logarhythm.ui.components.cleanMetaOrNull
 
 @Composable
 fun SearchResultsView(
@@ -86,7 +84,7 @@ fun SearchResultsView(
                 if (onSearchOnline != null && query.isNotBlank()) {
                     Button(
                         onClick = { onSearchOnline(query.trim()) },
-                        shape = RoundedCornerShape(16.dp),
+                        shape = MaterialTheme.shapes.small,
                         modifier = Modifier.testTag("search_online_download_button")
                     ) {
                         Icon(
@@ -100,7 +98,7 @@ fun SearchResultsView(
                 }
                 OutlinedButton(
                     onClick = onClearQuery,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.testTag("search_clear_from_empty_button")
                 ) {
                     Text(stringResource(R.string.search_clear_query_action))
@@ -114,13 +112,17 @@ fun SearchResultsView(
             modifier = modifier.fillMaxSize().testTag("search_results_list")
         ) {
             if (results.songs.isNotEmpty()) {
-                item(key = "header_songs") {
+                item(key = "header_songs", contentType = "section_header") {
                     SectionHeader(
                         title = stringResource(R.string.search_section_songs),
                         count = results.songs.size
                     )
                 }
-                items(items = results.songs, key = { "song_${it.id}" }) { track ->
+                items(
+                    items = results.songs,
+                    key = { "song_${it.id}" },
+                    contentType = { "track_row" }
+                ) { track ->
                     TrackListItem(
                         track = track,
                         onClick = { onTrackClick(track) },
@@ -131,25 +133,33 @@ fun SearchResultsView(
             }
 
             if (results.albums.isNotEmpty()) {
-                item(key = "header_albums") {
+                item(key = "header_albums", contentType = "section_header") {
                     SectionHeader(
                         title = stringResource(R.string.search_section_albums),
                         count = results.albums.size
                     )
                 }
-                items(items = results.albums, key = { "album_${it.id}" }) { album ->
+                items(
+                    items = results.albums,
+                    key = { "album_${it.id}" },
+                    contentType = { "album_row" }
+                ) { album ->
                     AlbumSearchItem(album = album, onClick = { onAlbumClick(album.name, album.artist) })
                 }
             }
 
             if (results.artists.isNotEmpty()) {
-                item(key = "header_artists") {
+                item(key = "header_artists", contentType = "section_header") {
                     SectionHeader(
                         title = stringResource(R.string.search_section_artists),
                         count = results.artists.size
                     )
                 }
-                items(items = results.artists, key = { "artist_${it.id}" }) { artist ->
+                items(
+                    items = results.artists,
+                    key = { "artist_${it.id}" },
+                    contentType = { "artist_row" }
+                ) { artist ->
                     ArtistSearchItem(artist = artist, onClick = { onArtistClick(artist.name) })
                 }
             }
@@ -182,21 +192,8 @@ private fun SectionHeader(title: String, count: Int) {
 
 @Composable
 private fun AlbumSearchItem(album: Album, onClick: () -> Unit) {
-    val displayAlbum = if (album.name.isBlank() ||
-        album.name.equals("<unknown>", ignoreCase = true) ||
-        album.name.equals("unknown", ignoreCase = true) ||
-        album.name.equals("null", ignoreCase = true)
-    ) {
-        stringResource(R.string.unknown_album)
-    } else album.name
-
-    val displayArtist = if (album.artist.isBlank() ||
-        album.artist.equals("<unknown>", ignoreCase = true) ||
-        album.artist.equals("unknown", ignoreCase = true) ||
-        album.artist.equals("null", ignoreCase = true)
-    ) {
-        stringResource(R.string.unknown_artist)
-    } else album.artist
+    val displayAlbum = album.name.cleanMetaOrNull() ?: stringResource(R.string.unknown_album)
+    val displayArtist = album.artist.cleanMetaOrNull() ?: stringResource(R.string.unknown_artist)
 
     Row(
         modifier = Modifier
@@ -205,16 +202,12 @@ private fun AlbumSearchItem(album: Album, onClick: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AsyncImage(
-            model = album.artworkUri,
-            contentDescription = null,
-            modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentScale = ContentScale.Crop,
-            placeholder = painterResource(id = R.drawable.ic_music_placeholder),
-            error = painterResource(id = R.drawable.ic_music_placeholder)
+        ArtworkImage(
+            uri = album.artworkUri,
+            fallbackKey = displayAlbum,
+            modifier = Modifier.size(48.dp),
+            shape = MaterialTheme.shapes.extraSmall,
+            contentDescription = stringResource(R.string.cd_artwork, displayAlbum)
         )
         Spacer(modifier = Modifier.width(16.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -238,13 +231,7 @@ private fun AlbumSearchItem(album: Album, onClick: () -> Unit) {
 
 @Composable
 private fun ArtistSearchItem(artist: Artist, onClick: () -> Unit) {
-    val displayArtist = if (artist.name.isBlank() ||
-        artist.name.equals("<unknown>", ignoreCase = true) ||
-        artist.name.equals("unknown", ignoreCase = true) ||
-        artist.name.equals("null", ignoreCase = true)
-    ) {
-        stringResource(R.string.unknown_artist)
-    } else artist.name
+    val displayArtist = artist.name.cleanMetaOrNull() ?: stringResource(R.string.unknown_artist)
 
     Row(
         modifier = Modifier

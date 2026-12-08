@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Headphones
@@ -74,6 +75,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.desktop.DesktopAppContainer
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopArtworkLoader
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopPlatformUtils
 import com.yasinjahantigh.logarhythm.desktop.i18n.LocalDesktopStrings
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole
 import com.yasinjahantigh.logarhythm.domain.sync.SyncListeningState
@@ -107,6 +110,7 @@ fun SyncJamScreen(
     var category by remember { mutableStateOf(DesktopSyncCategory.DEVICES) }
     var deviceNameDraft by remember(settings.syncDeviceName) { mutableStateOf(settings.syncDeviceName) }
     var customSyncUrlDraft by remember(settings.syncCustomServerBaseUrl) { mutableStateOf(settings.syncCustomServerBaseUrl.orEmpty()) }
+    var showLeaveRoomConfirm by remember { mutableStateOf(false) }
 
     val isPaired = !settings.syncRoomId.isNullOrBlank() && !settings.syncRoomSecret.isNullOrBlank()
     val tracksById = remember(tracks) { tracks.associateBy { it.id } }
@@ -182,7 +186,7 @@ fun SyncJamScreen(
                         Text(strings.syncNow)
                     }
                     OutlinedButton(
-                        onClick = { scope.launch { container.syncManager.leaveRoom() } },
+                        onClick = { showLeaveRoomConfirm = true },
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
                     ) {
                         Text(strings.leaveRoom)
@@ -455,12 +459,26 @@ fun SyncJamScreen(
                                         }
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(strings.scanQrFromPhone, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                            Text(
-                                                text = pairCode,
-                                                style = MaterialTheme.typography.headlineSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text(
+                                                    text = pairCode,
+                                                    style = MaterialTheme.typography.headlineSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                DesktopTooltip(text = strings.copyInviteCode) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            if (DesktopPlatformUtils.copyToClipboard(pairCode)) {
+                                                                container.showSnack(strings.copiedToClipboard)
+                                                            }
+                                                        },
+                                                        modifier = Modifier.size(32.dp)
+                                                    ) {
+                                                        Icon(Icons.Filled.ContentCopy, contentDescription = strings.copyInviteCode, modifier = Modifier.size(17.dp))
+                                                    }
+                                                }
+                                            }
                                             Text(strings.pairCodeExpiresNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     } else {
@@ -1003,20 +1021,15 @@ fun SyncJamScreen(
             }
         }
     }
-}
 
-@Composable
-private fun SyncSettingToggleRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    if (showLeaveRoomConfirm) {
+        DesktopConfirmDialog(
+            title = strings.confirmLeaveRoomTitle,
+            message = strings.confirmLeaveRoomBody,
+            confirmLabel = strings.leaveRoom,
+            cancelLabel = strings.cancel,
+            onConfirm = { scope.launch { container.syncManager.leaveRoom() } },
+            onDismiss = { showLeaveRoomConfirm = false }
+        )
     }
 }

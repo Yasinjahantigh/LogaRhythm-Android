@@ -103,6 +103,9 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var enhancer: PlaybackEnhancer? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var coldRestoreJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var pendingColdStartAction: String? = null
 
     private val sessionCallback = object : MediaSession.Callback {
         @OptIn(UnstableApi::class)
@@ -321,7 +324,12 @@ class PlaybackService : MediaSessionService() {
         if (player != null && player.mediaItemCount == 0 &&
             (action == ACTION_PLAY_PAUSE || action == ACTION_NEXT || action == ACTION_PREVIOUS)
         ) {
-            scope.launch(Dispatchers.Main) {
+            if (coldRestoreJob?.isActive == true) {
+                pendingColdStartAction = action
+                return super.onStartCommand(intent, flags, startId)
+            }
+            pendingColdStartAction = null
+            coldRestoreJob = scope.launch(Dispatchers.Main) {
                 val restored = queuePersistenceManager.restoreQueue()
                 if (restored != null && player.mediaItemCount == 0) {
                     player.setMediaItems(
@@ -331,7 +339,9 @@ class PlaybackService : MediaSessionService() {
                     )
                     player.prepare()
                 }
-                executePlayerAction(player, action)
+                val actionToRun = pendingColdStartAction ?: action
+                pendingColdStartAction = null
+                executePlayerAction(player, actionToRun)
                 mediaSession?.let { session -> runCatching { onUpdateNotification(session, true) } }
                 com.yasinjahantigh.logarhythm.widget.MusicWidgetUpdater.requestUpdate(this@PlaybackService)
             }

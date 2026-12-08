@@ -364,6 +364,22 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
         }
     }
 
+    fun updateTrackMoodVibe(trackId: String, mood: String, vibe: String, dateModified: Long) {
+        synchronized(lock) {
+            connection.prepareStatement(
+                "UPDATE tracks SET mood = ?, vibe = ?, date_modified = ? WHERE id = ?"
+            ).use { ps ->
+                ps.setString(1, mood)
+                ps.setString(2, vibe)
+                ps.setLong(3, dateModified)
+                ps.setString(4, trackId)
+                ps.executeUpdate()
+            }
+            refreshTracksLocked()
+            refreshPlaylistsLocked()
+        }
+    }
+
     fun toggleFavorite(trackId: String): Boolean {
         synchronized(lock) {
             val exists = connection.prepareStatement("SELECT 1 FROM favorites WHERE track_id = ?").use { ps ->
@@ -503,10 +519,25 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
         }
     }
 
-    fun getLyrics(trackId: String): Lyrics? {
+    data class CachedLyricsRecord(
+        val lyrics: Lyrics?,
+        val source: String?,
+        val updatedAtMs: Long
+    ) {
+        val isDeleted: Boolean get() = source == "deleted"
+        val isManual: Boolean
+            get() = source != null && (
+                source.startsWith("manual") ||
+                    source == "user_manual" ||
+                    source == "user_clipboard" ||
+                    source == "imported_file"
+                )
+    }
+
+    fun getLyricsRecord(trackId: String): CachedLyricsRecord? {
         synchronized(lock) {
             return connection.prepareStatement(
-                "SELECT lrc_text, plain_text, source, offset_ms FROM lyrics_cache WHERE track_id = ?"
+                "SELECT lrc_text, plain_text, source, offset_ms, updated_at FROM lyrics_cache WHERE track_id = ?"
             ).use { ps ->
                 ps.setString(1, trackId)
                 ps.executeQuery().use { rs ->
@@ -515,19 +546,26 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
                     val plain = rs.getString("plain_text")
                     val source = rs.getString("source")
                     val offset = rs.getLong("offset_ms")
+                    val updatedAt = rs.getLong("updated_at")
+                    if (source == "deleted") {
+                        return@use CachedLyricsRecord(lyrics = null, source = source, updatedAtMs = updatedAt)
+                    }
                     val parsed = if (!lrc.isNullOrBlank()) {
                         LrcParser.parse(lrc)
                     } else {
                         Lyrics(plainText = plain, isSynced = false)
                     }
-                    parsed.copy(
+                    val resolved = parsed.copy(
                         offsetMs = offset,
                         source = source
                     ).takeUnless { it.isEmpty }
+                    CachedLyricsRecord(lyrics = resolved, source = source, updatedAtMs = updatedAt)
                 }
             }
         }
     }
+
+    fun getLyrics(trackId: String): Lyrics? = getLyricsRecord(trackId)?.lyrics
 
     fun saveLyrics(trackId: String, lrcText: String?, plainText: String?, source: String?, offsetMs: Long = 0L) {
         synchronized(lock) {

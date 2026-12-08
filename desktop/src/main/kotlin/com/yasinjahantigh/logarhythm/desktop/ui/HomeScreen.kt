@@ -9,6 +9,8 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.desktop.DesktopAppContainer
 import com.yasinjahantigh.logarhythm.desktop.DesktopNavDestination
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopArtworkLoader
 import com.yasinjahantigh.logarhythm.desktop.i18n.LocalDesktopStrings
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole
@@ -75,6 +78,7 @@ import java.time.LocalTime
 
 private enum class HomeShelfTab { RECENT, NEW, REPEAT }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     container: DesktopAppContainer,
@@ -162,64 +166,26 @@ fun HomeScreen(
     }
 
     if (tracks.isEmpty()) {
-        Box(
-            modifier = modifier.fillMaxSize().padding(32.dp).testTag("home_screen"),
-            contentAlignment = Alignment.Center
-        ) {
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth(0.7f)
-            ) {
-                Column(
-                    modifier = Modifier.padding(36.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Filled.LibraryMusic,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(36.dp)
-                        )
-                    }
-                    Text(greeting, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = strings.emptyLibraryBody,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    val picked = container.pickDirectoryDialog(strings.addMusicFolder)
-                                    if (picked != null) container.addMusicFolder(picked)
-                                }
-                            }
-                        ) {
-                            Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(strings.addMusicFolder)
-                        }
-                        FilledTonalButton(onClick = { onNavigate(DesktopNavDestination.DOWNLOADS) }) {
-                            Icon(Icons.Filled.CloudDownload, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(strings.navDownloads)
-                        }
+        DesktopEmptyStateCard(
+            icon = Icons.Filled.LibraryMusic,
+            title = if (isScanning) strings.scanningFolders else greeting,
+            body = strings.emptyLibraryBody,
+            isLoading = isScanning,
+            primaryActionLabel = if (isScanning) null else strings.addMusicFolder,
+            primaryActionIcon = Icons.Filled.FolderOpen,
+            onPrimaryAction = {
+                scope.launch {
+                    val picked = container.pickDirectoryDialog(strings.addMusicFolder)
+                    if (picked != null) {
+                        container.addMusicFolder(picked) { count -> strings.scanCompleteMessage(count) }
                     }
                 }
-            }
-        }
+            },
+            secondaryActionLabel = if (isScanning) null else strings.navDownloads,
+            secondaryActionIcon = Icons.Filled.CloudDownload,
+            onSecondaryAction = { onNavigate(DesktopNavDestination.DOWNLOADS) },
+            modifier = modifier.testTag("home_screen")
+        )
         return
     }
 
@@ -250,12 +216,11 @@ fun HomeScreen(
                         )
                         .padding(horizontal = 24.dp, vertical = 22.dp)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = greeting,
                                 style = MaterialTheme.typography.headlineMedium,
@@ -267,7 +232,10 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Button(onClick = { container.playbackController.play(tracks.shuffled(), 0) }) {
                                 Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -289,7 +257,9 @@ fun HomeScreen(
                                 Text(strings.navDownloads)
                             }
                             OutlinedButton(
-                                onClick = { container.rescanMusicFolders() },
+                                onClick = {
+                                    container.rescanMusicFolders { count -> strings.scanCompleteMessage(count) }
+                                },
                                 enabled = !isScanning
                             ) {
                                 Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(18.dp))
@@ -675,7 +645,8 @@ private fun QuickPickTile(
                 modifier = Modifier.size(64.dp),
                 shape = MaterialTheme.shapes.extraSmall,
                 iconSize = 24.dp,
-                borderAlpha = 0f
+                borderAlpha = 0f,
+                maxDimPx = DesktopArtworkLoader.SizeBucket.THUMB.maxDimPx
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(

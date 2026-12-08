@@ -8,6 +8,11 @@ import android.os.Build
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.yasinjahantigh.logarhythm.BuildConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -38,6 +43,9 @@ class AppLogBuffer @Inject constructor() {
     private val entries = ArrayDeque<String>(MAX_MEMORY_LINES)
     private val lock = Any()
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val diskScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
     @Volatile
     private var appContext: Context? = null
 
@@ -47,13 +55,25 @@ class AppLogBuffer @Inject constructor() {
     fun initPersistence(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
-        val dir = File(ctx.filesDir, LOG_DIR_NAME).apply { mkdirs() }
+        val dir = File(ctx.filesDir, LOG_DIR_NAME)
         synchronized(lock) {
             logDir = dir
             AppLog.attach(this)
-            if (entries.isEmpty()) {
-                val tail = readPersistedLines(limit = MAX_MEMORY_LINES)
-                entries.addAll(tail)
+        }
+        diskScope.launch {
+            runCatching { dir.mkdirs() }
+            val tail = readPersistedLines(limit = MAX_MEMORY_LINES)
+            if (tail.isNotEmpty()) {
+                synchronized(lock) {
+                    if (entries.isEmpty()) {
+                        entries.addAll(tail)
+                    } else {
+                        val existing = entries.toList()
+                        entries.clear()
+                        for (line in tail) appendMemoryLocked(line)
+                        for (line in existing) appendMemoryLocked(line)
+                    }
+                }
             }
         }
     }
@@ -71,9 +91,11 @@ class AppLogBuffer @Inject constructor() {
         } else ""
         val line = "$stamp ${level.code}/$cleanTag [$threadName]: $cleanMsg$errSuffix"
 
+        val linesToPersist = ArrayList<String>(4)
+        linesToPersist.add(line)
+
         synchronized(lock) {
             appendMemoryLocked(line)
-            appendDiskLocked(line)
             if (throwable != null && (level == Level.ERROR || level == Level.WARN)) {
                 val sw = StringWriter()
                 throwable.printStackTrace(PrintWriter(sw))
@@ -84,7 +106,16 @@ class AppLogBuffer @Inject constructor() {
                     .toList()
                 for (stackLine in stackLines) {
                     appendMemoryLocked(stackLine)
-                    appendDiskLocked(stackLine)
+                    linesToPersist.add(stackLine)
+                }
+            }
+        }
+        if (logDir != null) {
+            diskScope.launch {
+                synchronized(lock) {
+                    for (entry in linesToPersist) {
+                        appendDiskLocked(entry)
+                    }
                 }
             }
         }

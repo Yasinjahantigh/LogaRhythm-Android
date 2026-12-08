@@ -41,8 +41,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.R
 
-private val SwipeShape = RoundedCornerShape(22.dp)
-
 /**
  * Spotify-style gesture: dragging a row to the right past the threshold queues it as the next
  * track. The accent background and label only exist while the finger is moving, so rows at rest
@@ -60,6 +58,7 @@ fun SwipeToPlayNext(
         return
     }
 
+    val swipeShape = MaterialTheme.shapes.large
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val threshold = remember(density) { with(density) { 80.dp.toPx() } }
@@ -74,7 +73,7 @@ fun SwipeToPlayNext(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (isSwiping) Modifier.clip(SwipeShape) else Modifier)
+            .then(if (isSwiping) Modifier.clip(swipeShape) else Modifier)
             .drawBehind {
                 if (offset > 0f) drawRect(accent)
             }

@@ -1,7 +1,10 @@
 package com.yasinjahantigh.logarhythm.desktop
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -30,6 +33,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuOpen
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -37,6 +41,7 @@ import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Settings
@@ -46,8 +51,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -57,10 +64,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,15 +90,21 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.yasinjahantigh.logarhythm.desktop.i18n.AppLanguage
 import com.yasinjahantigh.logarhythm.desktop.i18n.LocalDesktopStrings
 import com.yasinjahantigh.logarhythm.desktop.i18n.stringsFor
+import com.yasinjahantigh.logarhythm.desktop.playback.DesktopActivePlaybackTarget
+import com.yasinjahantigh.logarhythm.desktop.theme.DesktopRadii
+import com.yasinjahantigh.logarhythm.desktop.theme.DesktopSpacing
 import com.yasinjahantigh.logarhythm.desktop.theme.LogaRhythmDesktopTheme
 import com.yasinjahantigh.logarhythm.desktop.ui.DesktopMiniPlayer
 import com.yasinjahantigh.logarhythm.desktop.ui.DesktopStatsScreen
+import com.yasinjahantigh.logarhythm.desktop.ui.DesktopTooltip
 import com.yasinjahantigh.logarhythm.desktop.ui.DownloadScreen
 import com.yasinjahantigh.logarhythm.desktop.ui.FloatingPlayerWindow
 import com.yasinjahantigh.logarhythm.desktop.ui.FullPlayerOverlay
@@ -100,8 +115,11 @@ import com.yasinjahantigh.logarhythm.desktop.ui.SettingsScreen
 import com.yasinjahantigh.logarhythm.desktop.ui.SmartMixesScreen
 import com.yasinjahantigh.logarhythm.desktop.ui.SyncJamScreen
 import com.yasinjahantigh.logarhythm.desktop.windows.WindowsTaskbarMediaBridge
+import com.yasinjahantigh.logarhythm.domain.sync.SyncDeviceSnapshot
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import java.awt.Dimension
 import javax.imageio.ImageIO
@@ -112,6 +130,7 @@ private fun loadDesktopWindowIcon(): BitmapPainter? = runCatching {
     }
 }.getOrNull()
 
+@OptIn(FlowPreview::class)
 fun main() = application {
     val container = remember { DesktopAppContainer() }
     DisposableEffect(Unit) {
@@ -126,71 +145,91 @@ fun main() = application {
     var isWindowVisible by remember { mutableStateOf(true) }
     var showFloatingWindow by remember { mutableStateOf(false) }
     var controlledRemoteDeviceId by remember { mutableStateOf<String?>(null) }
+    var destination by remember { mutableStateOf(DesktopNavDestination.HOME) }
+    var librarySearchFocusTick by remember { mutableIntStateOf(0) }
 
     val appScope = rememberCoroutineScope()
-    val tbTrack by container.playbackController.currentTrack.collectAsState()
-    val tbPlaying by container.playbackController.isPlaying.collectAsState()
-    val tbPos by container.playbackController.positionMs.collectAsState()
-    val tbDur by container.playbackController.durationMs.collectAsState()
-    val tbLocalTracks by container.visibleTracks.collectAsState()
-    val tbSyncState by container.syncManager.state.collectAsState()
-    val tbPeers = remember(tbSyncState.room, settings.syncDeviceId) {
-        tbSyncState.room?.devices.orEmpty()
-            .filter { it.deviceId != settings.syncDeviceId && it.listeningState != null }
-            .sortedWith(
-                compareByDescending<com.yasinjahantigh.logarhythm.domain.sync.SyncDeviceSnapshot> { it.listeningState?.isPlaying == true }
-                    .thenByDescending { it.listeningState?.updatedAtMs ?: 0L }
+    val currentTrack by container.playbackController.currentTrack.collectAsState()
+    val syncState by container.syncManager.state.collectAsState()
+
+    val dispatchCommand: (String) -> Unit = remember(container, appScope) {
+        { cmd ->
+            val st = container.settingsStore.current
+            val room = container.syncManager.state.value.room
+            val peers = DesktopActivePlaybackTarget.filterAndSortRemotePeers(room?.devices, st.syncDeviceId)
+            val controlledPeer = controlledRemoteDeviceId?.let { id -> peers.firstOrNull { it.deviceId == id } }
+            val target = DesktopActivePlaybackTarget.select(
+                localTrack = container.playbackController.currentTrack.value,
+                localIsPlaying = container.playbackController.isPlaying.value,
+                localPositionMs = container.playbackController.positionMs.value,
+                localDurationMs = container.playbackController.durationMs.value,
+                localTracks = container.visibleTracks.value,
+                remotePeers = peers,
+                controlledRemotePeer = controlledPeer,
+                activeJam = container.syncManager.state.value.activeJam,
+                jamRole = container.syncManager.state.value.jamRole,
+                jamClockOffsetMs = container.syncManager.state.value.jamClockOffsetMs
             )
-    }
-    val tbControlledPeer = remember(tbPeers, controlledRemoteDeviceId) {
-        controlledRemoteDeviceId?.let { id -> tbPeers.firstOrNull { it.deviceId == id } }
-    }
-    val activeTarget = remember(
-        tbTrack,
-        tbPlaying,
-        tbPos,
-        tbDur,
-        tbLocalTracks,
-        tbPeers,
-        tbControlledPeer,
-        tbSyncState.activeJam,
-        tbSyncState.jamRole,
-        tbSyncState.jamClockOffsetMs
-    ) {
-        com.yasinjahantigh.logarhythm.desktop.playback.DesktopActivePlaybackTarget.select(
-            localTrack = tbTrack,
-            localIsPlaying = tbPlaying,
-            localPositionMs = tbPos,
-            localDurationMs = tbDur,
-            localTracks = tbLocalTracks,
-            remotePeers = tbPeers,
-            controlledRemotePeer = tbControlledPeer,
-            activeJam = tbSyncState.activeJam,
-            jamRole = tbSyncState.jamRole,
-            jamClockOffsetMs = tbSyncState.jamClockOffsetMs
-        )
-    }
-    val dispatchTargetCommand: (String) -> Unit = { cmd ->
-        val remoteId = activeTarget.deviceId
-        if (activeTarget.isRemote && remoteId != null) {
-            val resolvedCmd = when (cmd) {
-                "toggle" -> if (activeTarget.isPlaying) "pause" else "play"
-                else -> cmd
-            }
-            appScope.launch { container.syncManager.sendDeviceCommand(remoteId, resolvedCmd) }
-        } else {
-            when (cmd) {
-                "toggle" -> container.playbackController.togglePlayPause()
-                "next" -> container.playbackController.playNext(false)
-                "previous" -> container.playbackController.playPrevious()
+            val remoteId = target.deviceId
+            if (target.isRemote && remoteId != null) {
+                val resolvedCmd = when (cmd) {
+                    "toggle" -> if (target.isPlaying) "pause" else "play"
+                    else -> cmd
+                }
+                appScope.launch { container.syncManager.sendDeviceCommand(remoteId, resolvedCmd) }
+            } else {
+                when (cmd) {
+                    "toggle" -> container.playbackController.togglePlayPause()
+                    "next" -> container.playbackController.playNext(false)
+                    "previous" -> container.playbackController.playPrevious()
+                }
             }
         }
     }
 
+    val initialSettings = remember { container.settingsStore.current }
+    val initialPos = remember(initialSettings) {
+        if (initialSettings.windowX >= 0f && initialSettings.windowY >= 0f) {
+            WindowPosition(initialSettings.windowX.dp, initialSettings.windowY.dp)
+        } else {
+            WindowPosition(Alignment.Center)
+        }
+    }
     val windowState = rememberWindowState(
-        size = DpSize(1280.dp, 840.dp),
-        position = WindowPosition(Alignment.Center)
+        placement = if (initialSettings.windowMaximized) WindowPlacement.Maximized else WindowPlacement.Floating,
+        size = DpSize(
+            initialSettings.windowWidth.coerceAtLeast(1000f).dp,
+            initialSettings.windowHeight.coerceAtLeast(660f).dp
+        ),
+        position = initialPos
     )
+
+    // Persist window size/position cleanly without spamming disk on every drag pixel.
+    LaunchedEffect(windowState) {
+        snapshotFlow {
+            Triple(
+                windowState.placement == WindowPlacement.Maximized,
+                windowState.size,
+                windowState.position
+            )
+        }
+            .debounce(600L)
+            .collect { (maximized, size, pos) ->
+                container.updateSettings { st ->
+                    if (maximized) {
+                        st.copy(windowMaximized = true)
+                    } else {
+                        st.copy(
+                            windowMaximized = false,
+                            windowWidth = size.width.value.coerceIn(1000f, 3840f),
+                            windowHeight = size.height.value.coerceIn(660f, 2160f),
+                            windowX = if (pos is WindowPosition.Absolute) pos.x.value else st.windowX,
+                            windowY = if (pos is WindowPosition.Absolute) pos.y.value else st.windowY
+                        )
+                    }
+                }
+            }
+    }
 
     val windowIcon = remember { loadDesktopWindowIcon() }
     val traySupported = remember {
@@ -198,16 +237,17 @@ fun main() = application {
     }
 
     if (traySupported && windowIcon != null) {
+        val trayTooltip = currentTrack?.let { "${strings.appName} — ${it.title}" } ?: strings.appName
         Tray(
             icon = windowIcon,
-            tooltip = strings.appName,
+            tooltip = trayTooltip,
             onAction = { isWindowVisible = true },
             menu = {
                 Item(strings.appName) { isWindowVisible = true }
                 Separator()
-                Item("${strings.play} / ${strings.pause}") { dispatchTargetCommand("toggle") }
-                Item(strings.next) { dispatchTargetCommand("next") }
-                Item(strings.previous) { dispatchTargetCommand("previous") }
+                Item("${strings.play} / ${strings.pause}") { dispatchCommand("toggle") }
+                Item(strings.next) { dispatchCommand("next") }
+                Item(strings.previous) { dispatchCommand("previous") }
                 Separator()
                 Item(strings.close) {
                     container.close()
@@ -228,7 +268,7 @@ fun main() = application {
             }
         },
         state = windowState,
-        title = strings.appName,
+        title = currentTrack?.let { "${it.title} — ${strings.appName}" } ?: strings.appName,
         icon = windowIcon,
         onPreviewKeyEvent = { ev ->
             if (ev.type != KeyEventType.KeyDown) return@Window false
@@ -238,45 +278,74 @@ fun main() = application {
                     true
                 }
                 ev.isCtrlPressed && ev.key == Key.P -> {
-                    container.playbackController.togglePlayPause()
+                    dispatchCommand("toggle")
                     true
                 }
                 ev.isCtrlPressed && ev.key == Key.DirectionRight -> {
-                    container.playbackController.playNext(false)
+                    dispatchCommand("next")
                     true
                 }
                 ev.isCtrlPressed && ev.key == Key.DirectionLeft -> {
-                    container.playbackController.playPrevious()
+                    dispatchCommand("previous")
                     true
                 }
+                ev.isCtrlPressed && ev.key == Key.DirectionUp -> {
+                    container.playbackController.setVolume((container.playbackController.volume.value + 0.05f).coerceIn(0f, 1f))
+                    true
+                }
+                ev.isCtrlPressed && ev.key == Key.DirectionDown -> {
+                    container.playbackController.setVolume((container.playbackController.volume.value - 0.05f).coerceIn(0f, 1f))
+                    true
+                }
+                ev.isCtrlPressed && ev.key == Key.M -> {
+                    val v = container.playbackController.volume.value
+                    container.playbackController.setVolume(if (v > 0.01f) 0f else 0.85f)
+                    true
+                }
+                ev.isCtrlPressed && ev.key == Key.B -> {
+                    container.updateSettings { it.copy(sidebarCollapsed = !it.sidebarCollapsed) }
+                    true
+                }
+                ev.isCtrlPressed && ev.key == Key.L -> {
+                    if (currentTrack != null || controlledRemoteDeviceId != null || syncState.activeJam != null) {
+                        showFullPlayer = !showFullPlayer
+                    }
+                    true
+                }
+                ev.isCtrlPressed && ev.key == Key.F -> {
+                    showFullPlayer = false
+                    destination = DesktopNavDestination.LIBRARY
+                    librarySearchFocusTick++
+                    true
+                }
+                ev.isCtrlPressed && ev.key == Key.One -> { showFullPlayer = false; destination = DesktopNavDestination.HOME; true }
+                ev.isCtrlPressed && ev.key == Key.Two -> { showFullPlayer = false; destination = DesktopNavDestination.LIBRARY; true }
+                ev.isCtrlPressed && ev.key == Key.Three -> { showFullPlayer = false; destination = DesktopNavDestination.SMART_MIXES; true }
+                ev.isCtrlPressed && ev.key == Key.Four -> { showFullPlayer = false; destination = DesktopNavDestination.STATS; true }
+                ev.isCtrlPressed && ev.key == Key.Five -> { showFullPlayer = false; destination = DesktopNavDestination.DOWNLOADS; true }
+                ev.isCtrlPressed && ev.key == Key.Six -> { showFullPlayer = false; destination = DesktopNavDestination.SYNC; true }
+                ev.isCtrlPressed && ev.key == Key.Seven -> { showFullPlayer = false; destination = DesktopNavDestination.SETTINGS; true }
                 else -> false
+            }
+        },
+        onKeyEvent = { ev ->
+            // Handled in bubbling phase so focused text fields consume Space before global play/pause fires.
+            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Spacebar && !ev.isCtrlPressed) {
+                dispatchCommand("toggle")
+                true
+            } else {
+                false
             }
         }
     ) {
         window.minimumSize = Dimension(1000, 660)
 
-        val taskbarBridge = remember(window) {
-            WindowsTaskbarMediaBridge(
-                awtWindow = window,
-                onPrevious = { dispatchTargetCommand("previous") },
-                onTogglePlayPause = { dispatchTargetCommand("toggle") },
-                onNext = { dispatchTargetCommand("next") }
-            )
-        }
-        DisposableEffect(taskbarBridge) {
-            taskbarBridge.attach()
-            onDispose { taskbarBridge.dispose() }
-        }
-        LaunchedEffect(activeTarget.title, activeTarget.isPlaying, activeTarget.positionMs, activeTarget.durationMs) {
-            val frac = if (activeTarget.durationMs > 0L) {
-                (activeTarget.positionMs.toFloat() / activeTarget.durationMs.toFloat()).coerceIn(0f, 1f)
-            } else 0f
-            taskbarBridge.updatePlaybackState(
-                isPlaying = activeTarget.isPlaying,
-                progressFraction = frac,
-                hasTrack = activeTarget.hasMedia
-            )
-        }
+        TaskbarMediaObserver(
+            awtWindow = window,
+            container = container,
+            controlledRemoteDeviceId = controlledRemoteDeviceId,
+            onDispatchCommand = dispatchCommand
+        )
 
         CompositionLocalProvider(LocalDesktopStrings provides strings) {
             LogaRhythmDesktopTheme(
@@ -291,6 +360,9 @@ fun main() = application {
             ) {
                 DesktopAppShell(
                     container = container,
+                    destination = destination,
+                    onDestinationChange = { destination = it },
+                    librarySearchFocusTick = librarySearchFocusTick,
                     showFullPlayer = showFullPlayer,
                     controlledRemoteDeviceId = controlledRemoteDeviceId,
                     onControlledRemoteDeviceIdChange = { controlledRemoteDeviceId = it },
@@ -315,9 +387,87 @@ fun main() = application {
     }
 }
 
+/**
+ * Isolated observer for Windows taskbar buttons/progress so 160ms position ticks
+ * never trigger recomposition in the main window tree.
+ */
+@Composable
+private fun TaskbarMediaObserver(
+    awtWindow: java.awt.Window,
+    container: DesktopAppContainer,
+    controlledRemoteDeviceId: String?,
+    onDispatchCommand: (String) -> Unit
+) {
+    val tbTrack by container.playbackController.currentTrack.collectAsState()
+    val tbPlaying by container.playbackController.isPlaying.collectAsState()
+    val tbPos by container.playbackController.positionMs.collectAsState()
+    val tbDur by container.playbackController.durationMs.collectAsState()
+    val tbLocalTracks by container.visibleTracks.collectAsState()
+    val tbSyncState by container.syncManager.state.collectAsState()
+    val settings by container.settingsStore.settings.collectAsState()
+
+    val tbPeers = remember(tbSyncState.room, settings.syncDeviceId) {
+        DesktopActivePlaybackTarget.filterAndSortRemotePeers(tbSyncState.room?.devices, settings.syncDeviceId)
+    }
+    val tbControlledPeer = remember(tbPeers, controlledRemoteDeviceId) {
+        controlledRemoteDeviceId?.let { id -> tbPeers.firstOrNull { it.deviceId == id } }
+    }
+    val activeTarget = remember(
+        tbTrack,
+        tbPlaying,
+        tbPos,
+        tbDur,
+        tbLocalTracks,
+        tbPeers,
+        tbControlledPeer,
+        tbSyncState.activeJam,
+        tbSyncState.jamRole,
+        tbSyncState.jamClockOffsetMs
+    ) {
+        DesktopActivePlaybackTarget.select(
+            localTrack = tbTrack,
+            localIsPlaying = tbPlaying,
+            localPositionMs = tbPos,
+            localDurationMs = tbDur,
+            localTracks = tbLocalTracks,
+            remotePeers = tbPeers,
+            controlledRemotePeer = tbControlledPeer,
+            activeJam = tbSyncState.activeJam,
+            jamRole = tbSyncState.jamRole,
+            jamClockOffsetMs = tbSyncState.jamClockOffsetMs
+        )
+    }
+
+    val taskbarBridge = remember(awtWindow) {
+        WindowsTaskbarMediaBridge(
+            awtWindow = awtWindow,
+            onPrevious = { onDispatchCommand("previous") },
+            onTogglePlayPause = { onDispatchCommand("toggle") },
+            onNext = { onDispatchCommand("next") }
+        )
+    }
+    DisposableEffect(taskbarBridge) {
+        taskbarBridge.attach()
+        onDispose { taskbarBridge.dispose() }
+    }
+    LaunchedEffect(activeTarget.title, activeTarget.isPlaying, activeTarget.positionMs, activeTarget.durationMs) {
+        val frac = if (activeTarget.durationMs > 0L) {
+            (activeTarget.positionMs.toFloat() / activeTarget.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+        taskbarBridge.updatePlaybackState(
+            isPlaying = activeTarget.isPlaying,
+            progressFraction = frac,
+            hasTrack = activeTarget.hasMedia
+        )
+    }
+}
+
 @Composable
 private fun DesktopAppShell(
     container: DesktopAppContainer,
+    destination: DesktopNavDestination,
+    onDestinationChange: (DesktopNavDestination) -> Unit,
+    librarySearchFocusTick: Int,
     showFullPlayer: Boolean,
     controlledRemoteDeviceId: String?,
     onControlledRemoteDeviceIdChange: (String?) -> Unit,
@@ -326,20 +476,13 @@ private fun DesktopAppShell(
 ) {
     val strings = LocalDesktopStrings.current
     val scope = rememberCoroutineScope()
-    var destination by remember { mutableStateOf(DesktopNavDestination.HOME) }
     var fullPlayerInitialTab by remember { mutableStateOf(FullPlayerRightTab.LYRICS) }
     var pendingPlaylistId by remember { mutableStateOf<Long?>(null) }
     val snackHostState = remember { SnackbarHostState() }
 
     val currentTrack by container.playbackController.currentTrack.collectAsState()
-    val isPlaying by container.playbackController.isPlaying.collectAsState()
-    val positionMs by container.playbackController.positionMs.collectAsState()
-    val durationMs by container.playbackController.durationMs.collectAsState()
-    val volume by container.playbackController.volume.collectAsState()
-    val shuffleEnabled by container.playbackController.shuffleEnabled.collectAsState()
-    val repeatMode by container.playbackController.repeatMode.collectAsState()
-    val snackMessage by container.snackMessage.collectAsState()
-    val seedColor by container.seedArtworkColor.collectAsState()
+    val playbackError by container.playbackController.lastError.collectAsState()
+    val snackEvent by container.snackEvent.collectAsState()
     val playlists by container.database.playlists.collectAsState()
     val localTracks by container.visibleTracks.collectAsState()
     val syncState by container.syncManager.state.collectAsState()
@@ -349,314 +492,94 @@ private fun DesktopAppShell(
     val isJamActive = syncState.activeJam != null
 
     val remotePeers = remember(syncState.room, settings.syncDeviceId) {
-        syncState.room?.devices.orEmpty()
-            .filter { it.deviceId != settings.syncDeviceId && it.listeningState != null }
-            .sortedWith(
-                compareByDescending<com.yasinjahantigh.logarhythm.domain.sync.SyncDeviceSnapshot> { it.listeningState?.isPlaying == true }
-                    .thenByDescending { it.listeningState?.updatedAtMs ?: 0L }
-            )
+        DesktopActivePlaybackTarget.filterAndSortRemotePeers(syncState.room?.devices, settings.syncDeviceId)
     }
     val controlledRemotePeer = remember(remotePeers, controlledRemoteDeviceId) {
         controlledRemoteDeviceId?.let { targetId -> remotePeers.firstOrNull { it.deviceId == targetId } }
     }
 
-    LaunchedEffect(snackMessage) {
-        val msg = snackMessage ?: return@LaunchedEffect
-        snackHostState.showSnackbar(msg)
+    LaunchedEffect(playbackError) {
+        val err = playbackError ?: return@LaunchedEffect
+        container.showSnack(err)
+        container.playbackController.clearError()
+    }
+
+    LaunchedEffect(snackEvent?.id) {
+        val ev = snackEvent ?: return@LaunchedEffect
+        val res = snackHostState.showSnackbar(
+            message = ev.message,
+            actionLabel = ev.actionLabel,
+            withDismissAction = ev.actionLabel != null,
+            duration = SnackbarDuration.Short
+        )
+        if (res == SnackbarResult.ActionPerformed) {
+            ev.onAction?.invoke()
+        }
         container.clearSnack()
     }
 
+    val sidebarWidth by animateDpAsState(
+        targetValue = if (settings.sidebarCollapsed) DesktopSpacing.sidebarCollapsedWidth else DesktopSpacing.sidebarExpandedWidth,
+        animationSpec = tween(durationMillis = 200)
+    )
+
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
-            snackbarHost = { SnackbarHost(snackHostState) },
             bottomBar = {
-                DesktopMiniPlayer(
+                MiniPlayerHost(
                     container = container,
-                    track = currentTrack,
-                    isPlaying = isPlaying,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    volume = volume,
-                    shuffleEnabled = shuffleEnabled,
-                    repeatMode = repeatMode,
-                    seedColor = seedColor,
-                    isJamActive = isJamActive,
-                    showSeekButtons = settings.showPlayerSeekButtons,
                     remotePeers = remotePeers,
                     controlledRemotePeer = controlledRemotePeer,
                     localTracks = localTracks,
+                    isJamActive = isJamActive,
+                    showSeekButtons = settings.showPlayerSeekButtons,
                     onSelectRemotePeer = onControlledRemoteDeviceIdChange,
-                    onSendRemoteCommand = { targetId, command, posMs ->
-                        scope.launch {
-                            container.syncManager.sendDeviceCommand(
-                                targetDeviceId = targetId,
-                                command = command,
-                                positionMs = posMs
-                            )
-                        }
-                    },
-                    onHandoffFromPeer = { peer ->
-                        val ls = peer.listeningState ?: return@DesktopMiniPlayer
-                        scope.launch {
-                            val matchId = SyncTrackMatcher.buildIndex(localTracks)
-                                .match(ls.artist, ls.title, ls.durationMs).localTrackId
-                            container.syncManager.handoffFromPeer(peer.deviceId, ls, matchId)
-                            onControlledRemoteDeviceIdChange(null)
-                        }
-                    },
-                    onTogglePlayPause = { container.playbackController.togglePlayPause() },
-                    onNext = { container.playbackController.playNext(false) },
-                    onPrevious = { container.playbackController.playPrevious() },
-                    onSeek = { container.playbackController.seekTo(it) },
-                    onSeekRelative = { container.playbackController.seekRelative(it) },
-                    onVolumeChange = { container.playbackController.setVolume(it) },
-                    onToggleShuffle = { container.playbackController.toggleShuffle() },
-                    onCycleRepeat = { container.playbackController.cycleRepeatMode() },
-                    onOpenFullPlayer = {
+                    onOpenFullPlayer = { tab ->
                         if (currentTrack != null || controlledRemotePeer != null || isJamActive) {
-                            fullPlayerInitialTab = FullPlayerRightTab.LYRICS
-                            onShowFullPlayerChange(true)
-                        }
-                    },
-                    onOpenLyrics = {
-                        if (currentTrack != null || controlledRemotePeer != null || isJamActive) {
-                            fullPlayerInitialTab = FullPlayerRightTab.LYRICS
+                            fullPlayerInitialTab = tab
                             onShowFullPlayerChange(true)
                         }
                     },
                     onOpenSync = {
                         onShowFullPlayerChange(false)
-                        destination = DesktopNavDestination.SYNC
+                        onDestinationChange(DesktopNavDestination.SYNC)
                     },
                     onToggleFloatingWindow = onToggleFloatingWindow
                 )
             }
         ) { innerPadding ->
-            Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                // Sleek Desktop Sidebar
+            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    modifier = Modifier.width(248.dp).fillMaxHeight()
+                    modifier = Modifier.width(sidebarWidth).fillMaxHeight()
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 14.dp, vertical = 18.dp)
-                    ) {
-                        // Brand header
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(
-                                                MaterialTheme.colorScheme.primary,
-                                                MaterialTheme.colorScheme.tertiary
-                                            )
-                                        )
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.MusicNote,
-                                    contentDescription = strings.appName,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                    DesktopSidebar(
+                        container = container,
+                        collapsed = settings.sidebarCollapsed,
+                        destination = destination,
+                        showFullPlayer = showFullPlayer,
+                        pendingPlaylistId = pendingPlaylistId,
+                        playlists = playlists,
+                        isPaired = isPaired,
+                        activeJam = syncState.activeJam,
+                        jamRole = syncState.jamRole,
+                        onSelectDestination = { dest ->
+                            onShowFullPlayerChange(false)
+                            if (dest != DesktopNavDestination.LIBRARY) {
+                                pendingPlaylistId = null
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = strings.appName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = "v${DesktopAppContainer.APP_VERSION}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            onDestinationChange(dest)
+                        },
+                        onSelectPlaylist = { pid ->
+                            onShowFullPlayerChange(false)
+                            pendingPlaylistId = pid
+                            onDestinationChange(DesktopNavDestination.LIBRARY)
+                        },
+                        onJoinJam = { scope.launch { container.syncManager.joinLiveJam() } },
+                        onToggleCollapsed = {
+                            container.updateSettings { it.copy(sidebarCollapsed = !it.sidebarCollapsed) }
                         }
-
-                        Spacer(Modifier.height(16.dp))
-
-                        val navItems = listOf(
-                            Triple(DesktopNavDestination.HOME, Icons.Filled.Home, strings.navHome),
-                            Triple(DesktopNavDestination.LIBRARY, Icons.Filled.LibraryMusic, strings.navLibrary),
-                            Triple(DesktopNavDestination.SMART_MIXES, Icons.Filled.AutoAwesome, strings.navSmartMixes),
-                            Triple(DesktopNavDestination.STATS, Icons.Filled.BarChart, strings.navStats),
-                            Triple(DesktopNavDestination.DOWNLOADS, Icons.Filled.CloudDownload, strings.navDownloads),
-                            Triple(DesktopNavDestination.SYNC, Icons.Filled.Sync, strings.navSync),
-                            Triple(DesktopNavDestination.SETTINGS, Icons.Filled.Settings, strings.navSettings)
-                        )
-
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            navItems.forEach { (dest, icon, label) ->
-                                val selected = destination == dest && !showFullPlayer
-                                SidebarNavItem(
-                                    icon = icon,
-                                    label = label,
-                                    selected = selected,
-                                    showLiveBadge = dest == DesktopNavDestination.SYNC && (isJamActive || isPaired),
-                                    badgeColor = if (isJamActive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                                    onClick = {
-                                        onShowFullPlayerChange(false)
-                                        if (dest != DesktopNavDestination.LIBRARY) {
-                                            pendingPlaylistId = null
-                                        }
-                                        destination = dest
-                                    },
-                                    modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
-                                )
-                            }
-                        }
-
-                        // Live Jam sidebar pill when active
-                        val activeJam = syncState.activeJam
-                        if (activeJam != null) {
-                            Spacer(Modifier.height(14.dp))
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .clickable {
-                                        if (syncState.jamRole == SyncJamRole.NONE) {
-                                            scope.launch { container.syncManager.joinLiveJam() }
-                                        } else {
-                                            onShowFullPlayerChange(false)
-                                            destination = DesktopNavDestination.SYNC
-                                        }
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Radio,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.tertiary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = when (syncState.jamRole) {
-                                                SyncJamRole.HOST -> strings.liveJamBannerActive
-                                                SyncJamRole.LISTENER -> strings.jamListenerLabel
-                                                SyncJamRole.NONE -> strings.joinLiveJam
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.tertiary,
-                                            maxLines = 1
-                                        )
-                                        Text(
-                                            text = activeJam.track.title,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(Modifier.height(16.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                        Spacer(Modifier.height(12.dp))
-
-                        // Playlists section in sidebar
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = strings.sidebarPlaylists,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            IconButton(
-                                onClick = {
-                                    onShowFullPlayerChange(false)
-                                    pendingPlaylistId = -1L
-                                    destination = DesktopNavDestination.LIBRARY
-                                },
-                                modifier = Modifier.size(26.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.Add,
-                                    contentDescription = strings.newPlaylist,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.height(6.dp))
-
-                        LazyColumn(
-                            contentPadding = PaddingValues(bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier.weight(1f).fillMaxWidth()
-                        ) {
-                            items(playlists, key = { it.id }) { pl ->
-                                val interaction = remember { MutableInteractionSource() }
-                                val hovered by interaction.collectIsHoveredAsState()
-                                val isActivePl = destination == DesktopNavDestination.LIBRARY && pendingPlaylistId == pl.id && !showFullPlayer
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(
-                                            when {
-                                                isActivePl -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                                hovered -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                                else -> Color.Transparent
-                                            }
-                                        )
-                                        .hoverable(interaction)
-                                        .clickable {
-                                            onShowFullPlayerChange(false)
-                                            pendingPlaylistId = pl.id
-                                            destination = DesktopNavDestination.LIBRARY
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.QueueMusic,
-                                        contentDescription = null,
-                                        tint = if (isActivePl) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = pl.name,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = if (isActivePl) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isActivePl) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    )
                 }
 
                 VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
@@ -665,30 +588,35 @@ private fun DesktopAppShell(
                     color = MaterialTheme.colorScheme.background,
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 ) {
-                    when (destination) {
-                        DesktopNavDestination.HOME -> HomeScreen(
-                            container = container,
-                            onNavigate = { destination = it },
-                            onOpenPlaylist = { pid ->
-                                pendingPlaylistId = pid
-                                destination = DesktopNavDestination.LIBRARY
-                            },
-                            onOpenSmartMixes = { destination = DesktopNavDestination.SMART_MIXES }
-                        )
-                        DesktopNavDestination.LIBRARY -> LibraryScreen(
-                            container = container,
-                            requestedPlaylistId = pendingPlaylistId,
-                            onClearRequestedPlaylist = { pendingPlaylistId = null }
-                        )
-                        DesktopNavDestination.SMART_MIXES -> SmartMixesScreen(container)
-                        DesktopNavDestination.STATS -> DesktopStatsScreen(container)
-                        DesktopNavDestination.DOWNLOADS -> DownloadScreen(container)
-                        DesktopNavDestination.SYNC -> SyncJamScreen(container)
-                        DesktopNavDestination.SETTINGS -> SettingsScreen(container)
+                    Crossfade(
+                        targetState = destination,
+                        animationSpec = tween(durationMillis = 150)
+                    ) { activeDest ->
+                        when (activeDest) {
+                            DesktopNavDestination.HOME -> HomeScreen(
+                                container = container,
+                                onNavigate = onDestinationChange,
+                                onOpenPlaylist = { pid ->
+                                    pendingPlaylistId = pid
+                                    onDestinationChange(DesktopNavDestination.LIBRARY)
+                                },
+                                onOpenSmartMixes = { onDestinationChange(DesktopNavDestination.SMART_MIXES) }
+                            )
+                            DesktopNavDestination.LIBRARY -> LibraryScreen(
+                                container = container,
+                                requestedPlaylistId = pendingPlaylistId,
+                                onClearRequestedPlaylist = { pendingPlaylistId = null },
+                                searchFocusTick = librarySearchFocusTick
+                            )
+                            DesktopNavDestination.SMART_MIXES -> SmartMixesScreen(container)
+                            DesktopNavDestination.STATS -> DesktopStatsScreen(container)
+                            DesktopNavDestination.DOWNLOADS -> DownloadScreen(container)
+                            DesktopNavDestination.SYNC -> SyncJamScreen(container)
+                            DesktopNavDestination.SETTINGS -> SettingsScreen(container)
+                        }
                     }
                 }
             }
-        }
         }
 
         AnimatedVisibility(
@@ -723,10 +651,334 @@ private fun DesktopAppShell(
                 },
                 onOpenSync = {
                     onShowFullPlayerChange(false)
-                    destination = DesktopNavDestination.SYNC
+                    onDestinationChange(DesktopNavDestination.SYNC)
                 },
+                onToggleFloatingWindow = onToggleFloatingWindow,
                 onDismiss = { onShowFullPlayerChange(false) }
             )
+        }
+
+        // Top-level SnackbarHost sits above both Scaffold and FullPlayerOverlay so feedback is always visible.
+        SnackbarHost(
+            hostState = snackHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = if (showFullPlayer) 24.dp else 96.dp, start = 24.dp, end = 24.dp)
+        )
+    }
+}
+
+/**
+ * Isolated MiniPlayer subscriber so high-frequency [positionMs] updates only recompose the bottom bar.
+ */
+@Composable
+private fun MiniPlayerHost(
+    container: DesktopAppContainer,
+    remotePeers: List<SyncDeviceSnapshot>,
+    controlledRemotePeer: SyncDeviceSnapshot?,
+    localTracks: List<com.yasinjahantigh.logarhythm.domain.model.Track>,
+    isJamActive: Boolean,
+    showSeekButtons: Boolean,
+    onSelectRemotePeer: (String?) -> Unit,
+    onOpenFullPlayer: (FullPlayerRightTab) -> Unit,
+    onOpenSync: () -> Unit,
+    onToggleFloatingWindow: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val currentTrack by container.playbackController.currentTrack.collectAsState()
+    val isPlaying by container.playbackController.isPlaying.collectAsState()
+    val positionMs by container.playbackController.positionMs.collectAsState()
+    val durationMs by container.playbackController.durationMs.collectAsState()
+    val volume by container.playbackController.volume.collectAsState()
+    val shuffleEnabled by container.playbackController.shuffleEnabled.collectAsState()
+    val repeatMode by container.playbackController.repeatMode.collectAsState()
+    val seedColor by container.seedArtworkColor.collectAsState()
+
+    DesktopMiniPlayer(
+        container = container,
+        track = currentTrack,
+        isPlaying = isPlaying,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        volume = volume,
+        shuffleEnabled = shuffleEnabled,
+        repeatMode = repeatMode,
+        seedColor = seedColor,
+        isJamActive = isJamActive,
+        showSeekButtons = showSeekButtons,
+        remotePeers = remotePeers,
+        controlledRemotePeer = controlledRemotePeer,
+        localTracks = localTracks,
+        onSelectRemotePeer = onSelectRemotePeer,
+        onSendRemoteCommand = { targetId, command, posMs ->
+            scope.launch {
+                container.syncManager.sendDeviceCommand(
+                    targetDeviceId = targetId,
+                    command = command,
+                    positionMs = posMs
+                )
+            }
+        },
+        onHandoffFromPeer = { peer ->
+            val ls = peer.listeningState ?: return@DesktopMiniPlayer
+            scope.launch {
+                val matchId = SyncTrackMatcher.buildIndex(localTracks)
+                    .match(ls.artist, ls.title, ls.durationMs).localTrackId
+                container.syncManager.handoffFromPeer(peer.deviceId, ls, matchId)
+                onSelectRemotePeer(null)
+            }
+        },
+        onTogglePlayPause = { container.playbackController.togglePlayPause() },
+        onNext = { container.playbackController.playNext(false) },
+        onPrevious = { container.playbackController.playPrevious() },
+        onSeek = { container.playbackController.seekTo(it) },
+        onSeekRelative = { container.playbackController.seekRelative(it) },
+        onVolumeChange = { container.playbackController.setVolume(it) },
+        onToggleShuffle = { container.playbackController.toggleShuffle() },
+        onCycleRepeat = { container.playbackController.cycleRepeatMode() },
+        onOpenFullPlayer = { onOpenFullPlayer(FullPlayerRightTab.LYRICS) },
+        onOpenLyrics = { onOpenFullPlayer(FullPlayerRightTab.LYRICS) },
+        onOpenSync = onOpenSync,
+        onToggleFloatingWindow = onToggleFloatingWindow
+    )
+}
+
+@Composable
+private fun DesktopSidebar(
+    container: DesktopAppContainer,
+    collapsed: Boolean,
+    destination: DesktopNavDestination,
+    showFullPlayer: Boolean,
+    pendingPlaylistId: Long?,
+    playlists: List<com.yasinjahantigh.logarhythm.domain.model.Playlist>,
+    isPaired: Boolean,
+    activeJam: com.yasinjahantigh.logarhythm.domain.sync.SyncJamSession?,
+    jamRole: SyncJamRole,
+    onSelectDestination: (DesktopNavDestination) -> Unit,
+    onSelectPlaylist: (Long) -> Unit,
+    onJoinJam: () -> Unit,
+    onToggleCollapsed: () -> Unit
+) {
+    val strings = LocalDesktopStrings.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = if (collapsed) 10.dp else 14.dp, vertical = 16.dp),
+        horizontalAlignment = if (collapsed) Alignment.CenterHorizontally else Alignment.Start
+    ) {
+        // Brand header + Collapse toggle
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (collapsed) Arrangement.Center else Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (collapsed) 0.dp else 6.dp, vertical = 4.dp)
+        ) {
+            if (!collapsed) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(DesktopRadii.control)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.primary,
+                                    MaterialTheme.colorScheme.tertiary
+                                )
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MusicNote,
+                        contentDescription = strings.appName,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Text(
+                    text = strings.appName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            DesktopTooltip(text = if (collapsed) strings.expandSidebar else strings.collapseSidebar) {
+                IconButton(
+                    onClick = onToggleCollapsed,
+                    modifier = Modifier.size(32.dp).testTag("sidebar_collapse_btn")
+                ) {
+                    Icon(
+                        imageVector = if (collapsed) Icons.Filled.Menu else Icons.AutoMirrored.Filled.MenuOpen,
+                        contentDescription = if (collapsed) strings.expandSidebar else strings.collapseSidebar,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        val navItems = remember(strings) {
+            listOf(
+                Triple(DesktopNavDestination.HOME, Icons.Filled.Home, strings.navHome),
+                Triple(DesktopNavDestination.LIBRARY, Icons.Filled.LibraryMusic, strings.navLibrary),
+                Triple(DesktopNavDestination.SMART_MIXES, Icons.Filled.AutoAwesome, strings.navSmartMixes),
+                Triple(DesktopNavDestination.STATS, Icons.Filled.BarChart, strings.navStats),
+                Triple(DesktopNavDestination.DOWNLOADS, Icons.Filled.CloudDownload, strings.navDownloads),
+                Triple(DesktopNavDestination.SYNC, Icons.Filled.Sync, strings.navSync),
+                Triple(DesktopNavDestination.SETTINGS, Icons.Filled.Settings, strings.navSettings)
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            navItems.forEachIndexed { idx, (dest, icon, label) ->
+                val selected = destination == dest && !showFullPlayer
+                SidebarNavItem(
+                    icon = icon,
+                    label = label,
+                    shortcutHint = "Ctrl+${idx + 1}",
+                    collapsed = collapsed,
+                    selected = selected,
+                    showLiveBadge = dest == DesktopNavDestination.SYNC && (activeJam != null || isPaired),
+                    badgeColor = if (activeJam != null) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                    onClick = { onSelectDestination(dest) },
+                    modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
+                )
+            }
+        }
+
+        if (activeJam != null) {
+            Spacer(Modifier.height(14.dp))
+            DesktopTooltip(text = "${strings.liveJamTitle}: ${activeJam.track.title}") {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)
+                        .clickable {
+                            if (jamRole == SyncJamRole.NONE) onJoinJam()
+                            else onSelectDestination(DesktopNavDestination.SYNC)
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = if (collapsed) Arrangement.Center else Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Radio,
+                            contentDescription = strings.liveJamTitle,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        if (!collapsed) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when (jamRole) {
+                                        SyncJamRole.HOST -> strings.liveJamBannerActive
+                                        SyncJamRole.LISTENER -> strings.jamListenerLabel
+                                        SyncJamRole.NONE -> strings.joinLiveJam
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = activeJam.track.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!collapsed) {
+            Spacer(Modifier.height(16.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = strings.sidebarPlaylists,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                DesktopTooltip(text = strings.newPlaylist) {
+                    IconButton(
+                        onClick = { onSelectPlaylist(-1L) },
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Add,
+                            contentDescription = strings.newPlaylist,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
+                items(playlists, key = { it.id }) { pl ->
+                    val interaction = remember { MutableInteractionSource() }
+                    val hovered by interaction.collectIsHoveredAsState()
+                    val isActivePl = destination == DesktopNavDestination.LIBRARY && pendingPlaylistId == pl.id && !showFullPlayer
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(DesktopRadii.row)
+                            .background(
+                                when {
+                                    isActivePl -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    hovered -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                    else -> Color.Transparent
+                                }
+                            )
+                            .hoverable(interaction)
+                            .clickable { onSelectPlaylist(pl.id) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.QueueMusic,
+                            contentDescription = null,
+                            tint = if (isActivePl) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = pl.name,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (isActivePl) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isActivePl) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -735,6 +987,8 @@ private fun DesktopAppShell(
 private fun SidebarNavItem(
     icon: ImageVector,
     label: String,
+    shortcutHint: String,
+    collapsed: Boolean,
     selected: Boolean,
     showLiveBadge: Boolean,
     badgeColor: Color,
@@ -758,39 +1012,61 @@ private fun SidebarNavItem(
         }
     )
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
-            .hoverable(interaction)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = contentColor,
-            modifier = Modifier.size(20.dp)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) MaterialTheme.colorScheme.onSurface else contentColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        if (showLiveBadge) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(badgeColor)
-            )
+    val rowContent: @Composable () -> Unit = {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(bg)
+                .hoverable(interaction)
+                .clickable(onClick = onClick)
+                .padding(horizontal = if (collapsed) 0.dp else 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (collapsed) Arrangement.Center else Arrangement.spacedBy(12.dp)
+        ) {
+            Box(contentAlignment = Alignment.TopEnd) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = contentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+                if (collapsed && showLiveBadge) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(badgeColor)
+                    )
+                }
+            }
+            if (!collapsed) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) MaterialTheme.colorScheme.onSurface else contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (showLiveBadge) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(badgeColor)
+                    )
+                }
+            }
         }
+    }
+
+    if (collapsed) {
+        DesktopTooltip(text = "$label ($shortcutHint)") {
+            rowContent()
+        }
+    } else {
+        rowContent()
     }
 }

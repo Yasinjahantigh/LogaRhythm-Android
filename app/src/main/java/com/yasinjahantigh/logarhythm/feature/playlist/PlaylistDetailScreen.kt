@@ -45,8 +45,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -60,6 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -94,6 +98,7 @@ fun PlaylistDetailScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val mediaStoreConsent = com.yasinjahantigh.logarhythm.core.utils.rememberMediaStoreConsent()
 
     var showMenu by remember { mutableStateOf(false) }
@@ -115,6 +120,12 @@ fun PlaylistDetailScreen(
         }
     }
     val selectedTracks = remember(tracks, selectedTrackIds) { tracks.filter { it.id in selectedTrackIds } }
+    val totalDurationText = remember(tracks) { TimeUtils.formatDuration(tracks.sumOf { it.durationMs }) }
+    val originalIndexById = remember(tracks) {
+        HashMap<String, Int>(tracks.size).apply {
+            tracks.forEachIndexed { idx, t -> putIfAbsent(t.id, idx) }
+        }
+    }
 
     fun exitSelection() {
         selectionMode = false
@@ -243,7 +254,14 @@ fun PlaylistDetailScreen(
             onRemoveFromPlaylist = {
                 viewModel.removeTrack(track.id)
                 scope.launch {
-                    snackbarHostState.showSnackbar(context.getString(R.string.removed_from_playlist))
+                    val result = snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.removed_from_playlist),
+                        actionLabel = context.getString(R.string.action_undo),
+                        duration = SnackbarDuration.Short
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        viewModel.addTracksToCurrentPlaylist(listOf(track.id))
+                    }
                 }
             },
             onDeleteTrack = {
@@ -262,7 +280,14 @@ fun PlaylistDetailScreen(
             onHideTrack = {
                 viewModel.hideTrack(track)
                 scope.launch {
-                    snackbarHostState.showSnackbar(context.getString(R.string.track_hidden_toast, track.title))
+                    val result = snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.track_hidden_toast, track.title),
+                        actionLabel = context.getString(R.string.action_undo),
+                        duration = SnackbarDuration.Short
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        viewModel.unhideTrack(track.id)
+                    }
                 }
             }
         )
@@ -308,11 +333,11 @@ fun PlaylistDetailScreen(
                         .widthIn(max = 840.dp)
                 ) {
                 if (!selectionMode) {
-                    item {
+                    item(key = "playlist_hero", contentType = "hero") {
                         DetailHero(
                             title = displayName,
                             meta = stringResource(R.string.playlist_track_count, tracks.size) +
-                                " • " + TimeUtils.formatDuration(tracks.sumOf { it.durationMs }),
+                                " • " + totalDurationText,
                             artworkUri = tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
                             icon = if (isBuiltIn) Icons.Default.Favorite else Icons.AutoMirrored.Filled.QueueMusic,
                             onBack = onNavigateBack,
@@ -347,7 +372,10 @@ fun PlaylistDetailScreen(
                                     }
                                     if (!isBuiltIn) {
                                         IconButton(
-                                            onClick = viewModel::toggleFavorite,
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                viewModel.toggleFavorite()
+                                            },
                                             modifier = Modifier.testTag("playlist_favorite_button")
                                         ) {
                                             Icon(
@@ -383,14 +411,14 @@ fun PlaylistDetailScreen(
                         )
                     }
                     if (showFilterBar && tracks.isNotEmpty()) {
-                        item(key = "playlist_filter_bar") {
+                        item(key = "playlist_filter_bar", contentType = "filter_bar") {
                             androidx.compose.material3.OutlinedTextField(
                                 value = filterQuery,
                                 onValueChange = { filterQuery = it },
                                 placeholder = { Text(stringResource(R.string.list_filter_hint)) },
                                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                                 singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
+                                shape = MaterialTheme.shapes.small,
                                 trailingIcon = if (filterQuery.isNotEmpty()) {
                                     {
                                         IconButton(onClick = { filterQuery = "" }) {
@@ -408,7 +436,7 @@ fun PlaylistDetailScreen(
                 }
 
                 if (filteredTracks.isEmpty()) {
-                    item {
+                    item(key = "playlist_empty", contentType = "empty_state") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -439,8 +467,12 @@ fun PlaylistDetailScreen(
                         }
                     }
                 } else {
-                    itemsIndexed(filteredTracks, key = { index, track -> "${track.id}_$index" }) { _, track ->
-                        val originalIndex = tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                    itemsIndexed(
+                        items = filteredTracks,
+                        key = { index, track -> "${track.id}_$index" },
+                        contentType = { _, _ -> "track_row" }
+                    ) { _, track ->
+                        val originalIndex = originalIndexById[track.id] ?: 0
                         TrackListItem(
                             track = track,
                             onClick = {
@@ -468,8 +500,34 @@ fun PlaylistDetailScreen(
                     onAddToQueue = viewModel::addToQueue,
                     onAddToPlaylist = { tracksForAddToPlaylist = it },
                     onFavorite = viewModel::addTracksToFavorites,
-                    onRemove = { viewModel.removeTracks(it.map { track -> track.id }) },
-                    onHide = viewModel::hideTracks,
+                    onRemove = { removed ->
+                        val ids = removed.map { it.id }
+                        viewModel.removeTracks(ids)
+                        scope.launch {
+                            val res = snackbarHostState.showSnackbar(
+                                message = context.getString(R.string.selection_removed_from_playlist, ids.size),
+                                actionLabel = context.getString(R.string.action_undo),
+                                duration = SnackbarDuration.Short
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                viewModel.addTracksToCurrentPlaylist(ids)
+                            }
+                        }
+                    },
+                    onHide = { hidden ->
+                        val ids = hidden.map { it.id }
+                        viewModel.hideTracks(hidden)
+                        scope.launch {
+                            val res = snackbarHostState.showSnackbar(
+                                message = context.getString(R.string.selection_hidden, ids.size),
+                                actionLabel = context.getString(R.string.action_undo),
+                                duration = SnackbarDuration.Short
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                viewModel.unhideTracks(ids)
+                            }
+                        }
+                    },
                     onDelete = { showBatchDeleteDialog = true },
                     onDone = ::exitSelection,
                     modifier = Modifier
@@ -588,7 +646,7 @@ private fun AddTracksToPlaylistSheet(
                     }
                 } else null,
                 singleLine = true,
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(10.dp))
@@ -615,7 +673,11 @@ private fun AddTracksToPlaylistSheet(
                         .fillMaxWidth()
                         .height(340.dp)
                 ) {
-                    itemsIndexed(candidateTracks, key = { index, track -> "${track.id}_$index" }) { _, track ->
+                    itemsIndexed(
+                        items = candidateTracks,
+                        key = { index, track -> "${track.id}_$index" },
+                        contentType = { _, _ -> "candidate_track" }
+                    ) { _, track ->
                         val isPicked = track.id in pickedIds
                         TrackListItem(
                             track = track,
@@ -728,7 +790,6 @@ private fun PlaylistSelectionBar(
                 label = stringResource(R.string.action_remove_from_playlist),
                 onClick = {
                     onRemove(selectedTracks)
-                    notify(R.string.selection_removed_from_playlist)
                     onDone()
                 }
             ),
@@ -737,7 +798,6 @@ private fun PlaylistSelectionBar(
                 label = stringResource(R.string.action_hide_track),
                 onClick = {
                     onHide(selectedTracks)
-                    notify(R.string.selection_hidden)
                     onDone()
                 }
             ),

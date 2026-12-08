@@ -186,6 +186,8 @@ class ArtistFollowRepository @Inject constructor(
         for (artist in followed) {
             try {
                 val res = radarService.checkArtist(artist)
+                // Re-check DB in case the user unfollowed this artist while network requests were in-flight.
+                if (dao.getByKey(artist.artistKey) == null) continue
                 dao.upsertArtist(res.updatedArtist)
                 val freshNew = res.newReleases.filterNot { isHiddenRelease(it, dismissed, ownedKeys) }
                 val freshCatalog = res.recentCatalog.filterNot { isHiddenRelease(it, dismissed, ownedKeys) }

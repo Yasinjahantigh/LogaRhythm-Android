@@ -27,6 +27,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -35,9 +36,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -52,9 +55,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.R
 import com.yasinjahantigh.logarhythm.core.utils.TimeUtils
-import kotlin.random.Random
-import androidx.compose.runtime.produceState
 import com.yasinjahantigh.logarhythm.data.waveform.WaveformStore
+import kotlin.random.Random
 
 private const val WAVE_SAMPLES = 160
 
@@ -100,12 +102,12 @@ fun PlaybackTimeline(
         val duration = durationMs.coerceAtLeast(1L)
         var dragFraction by remember { mutableStateOf<Float?>(null) }
         val dragging = dragFraction != null
-        val swell by animateFloatAsState(
+        val swellState = animateFloatAsState(
             targetValue = if (dragging) 1f else 0f,
             animationSpec = spring(),
             label = "timeline_swell"
         )
-        val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+        val appContext = LocalContext.current.applicationContext
         val fallback = remember(trackKey) { fingerprint(trackKey.hashCode()) }
         // The seeded fingerprint shows instantly; the real decoded waveform replaces it once ready.
         val amplitudes by produceState(initialValue = fallback, trackKey) {
@@ -117,188 +119,38 @@ fun PlaybackTimeline(
         val momentDotColor = MaterialTheme.colorScheme.tertiary
         val currentOnSeek by rememberUpdatedState(onSeek)
         val haptic = LocalHapticFeedback.current
-
-        val shownMs = dragFraction?.let { (it * duration).toLong() } ?: positionState.value
-        val progressForSemantics = (shownMs.toFloat() / duration).coerceIn(0f, 1f)
         val description = stringResource(R.string.cd_seek_bar)
 
         Column(modifier = modifier.fillMaxWidth()) {
             if (useWaveform) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .testTag("player_seek_bar")
-                        .semantics {
-                            contentDescription = description
-                            progressBarRangeInfo = ProgressBarRangeInfo(progressForSemantics, 0f..1f)
-                            setProgress { target ->
-                                currentOnSeek((target.coerceIn(0f, 1f) * duration).toLong())
-                                true
-                            }
-                        }
-                        .pointerInput(duration, momentTimestampsMs, onMomentPinClick) {
-                            detectTapGestures { offset ->
-                                val w = size.width.coerceAtLeast(1).toFloat()
-                                val tappedX = offset.x
-                                if (onMomentPinClick != null && momentTimestampsMs.isNotEmpty()) {
-                                    val hitThresholdPx = 16.dp.toPx()
-                                    val hit = momentTimestampsMs.minByOrNull { ts ->
-                                        val mx = w * (ts.toFloat() / duration).coerceIn(0.01f, 0.99f)
-                                        kotlin.math.abs(tappedX - mx)
-                                    }
-                                    if (hit != null) {
-                                        val mx = w * (hit.toFloat() / duration).coerceIn(0.01f, 0.99f)
-                                        if (kotlin.math.abs(tappedX - mx) <= hitThresholdPx) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onMomentPinClick(hit)
-                                            return@detectTapGestures
-                                        }
-                                    }
-                                }
-                                val f = (tappedX / w).coerceIn(0f, 1f)
-                                currentOnSeek((f * duration).toLong())
-                            }
-                        }
-                        .pointerInput(duration) {
-                            detectHorizontalDragGestures(
-                                onDragStart = { offset ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    dragFraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                },
-                                onDragEnd = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    dragFraction?.let { currentOnSeek((it * duration).toLong()) }
-                                    dragFraction = null
-                                },
-                                onDragCancel = { dragFraction = null },
-                                onHorizontalDrag = { change, _ ->
-                                    change.consume()
-                                    dragFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                }
-                            )
-                        }
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val fraction = dragFraction ?: (positionState.value.toFloat() / duration).coerceIn(0f, 1f)
-                        val barWidth = 3.dp.toPx()
-                        val slot = 6.dp.toPx()
-                        val bars = (size.width / slot).toInt().coerceAtLeast(8)
-                        val step = size.width / bars
-                        val cy = size.height / 2f
-                        val maxBar = size.height * 0.86f
-                        val playX = size.width * fraction
-                        for (i in 0 until bars) {
-                            val x = step * i + step / 2f
-                            val amp = amplitudes[(i * amplitudes.size / bars).coerceIn(0, amplitudes.size - 1)]
-                            // Bars near the playhead rise a little while scrubbing.
-                            val near = 1f - (kotlin.math.abs(x - playX) / (size.width * 0.12f)).coerceIn(0f, 1f)
-                            val h = (maxBar * amp * (1f + 0.18f * swell * near)).coerceAtMost(size.height)
-                            drawRoundRect(
-                                color = if (x <= playX) active else idle,
-                                topLeft = Offset(x - barWidth / 2f, cy - h / 2f),
-                                size = Size(barWidth, h),
-                                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
-                            )
-                        }
-                        val headHalf = (size.height / 2f) - 1.dp.toPx()
-                        drawLine(
-                            color = active,
-                            start = Offset(playX, cy - headHalf),
-                            end = Offset(playX, cy + headHalf),
-                            strokeWidth = 2.5.dp.toPx() + 1.5.dp.toPx() * swell,
-                            cap = StrokeCap.Round
-                        )
-                        if (momentTimestampsMs.isNotEmpty()) {
-                            val outerR = 6.dp.toPx()
-                            val innerR = 3.6.dp.toPx()
-                            val dotY = size.height - outerR - 0.5.dp.toPx()
-                            for (ts in momentTimestampsMs) {
-                                val mf = (ts.toFloat() / duration).coerceIn(0.01f, 0.99f)
-                                val cx = size.width * mf
-                                drawLine(
-                                    color = momentDotColor.copy(alpha = 0.55f),
-                                    start = Offset(cx, size.height * 0.25f),
-                                    end = Offset(cx, dotY),
-                                    strokeWidth = 1.6.dp.toPx(),
-                                    cap = StrokeCap.Round
-                                )
-                                drawCircle(
-                                    color = momentDotColor.copy(alpha = 0.28f),
-                                    radius = outerR,
-                                    center = Offset(cx, dotY)
-                                )
-                                drawCircle(
-                                    color = momentDotColor,
-                                    radius = innerR,
-                                    center = Offset(cx, dotY)
-                                )
-                            }
-                        }
-                    }
-                }
+                WaveformScrubber(
+                    positionState = positionState,
+                    duration = duration,
+                    amplitudes = amplitudes,
+                    dragFraction = dragFraction,
+                    swellState = swellState,
+                    active = active,
+                    idle = idle,
+                    momentDotColor = momentDotColor,
+                    momentTimestampsMs = momentTimestampsMs,
+                    onMomentPinClick = onMomentPinClick,
+                    description = description,
+                    onDragFractionChange = { dragFraction = it },
+                    onSeek = currentOnSeek
+                )
             } else {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    androidx.compose.material3.Slider(
-                        value = progressForSemantics,
-                        onValueChange = { dragFraction = it },
-                        onValueChangeFinished = {
-                            dragFraction?.let { currentOnSeek((it * duration).toLong()) }
-                            dragFraction = null
-                        },
-                        colors = androidx.compose.material3.SliderDefaults.colors(
-                            thumbColor = active,
-                            activeTrackColor = active,
-                            inactiveTrackColor = idle
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("player_seek_bar")
-                    )
-                    if (momentTimestampsMs.isNotEmpty()) {
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(16.dp)
-                                .align(Alignment.BottomCenter)
-                                .pointerInput(duration, momentTimestampsMs, onMomentPinClick) {
-                                    if (onMomentPinClick != null) {
-                                        detectTapGestures { offset ->
-                                            val w = size.width.coerceAtLeast(1).toFloat()
-                                            val hit = momentTimestampsMs.minByOrNull { ts ->
-                                                val mx = w * (ts.toFloat() / duration).coerceIn(0.02f, 0.98f)
-                                                kotlin.math.abs(offset.x - mx)
-                                            }
-                                            if (hit != null) {
-                                                val mx = w * (hit.toFloat() / duration).coerceIn(0.02f, 0.98f)
-                                                if (kotlin.math.abs(offset.x - mx) <= 18.dp.toPx()) {
-                                                    onMomentPinClick(hit)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                        ) {
-                            val outerR = 5.5.dp.toPx()
-                            val innerR = 3.2.dp.toPx()
-                            val cy = size.height / 2f
-                            for (ts in momentTimestampsMs) {
-                                val mf = (ts.toFloat() / duration).coerceIn(0.02f, 0.98f)
-                                val cx = size.width * mf
-                                drawCircle(
-                                    color = momentDotColor.copy(alpha = 0.28f),
-                                    radius = outerR,
-                                    center = Offset(cx, cy)
-                                )
-                                drawCircle(
-                                    color = momentDotColor,
-                                    radius = innerR,
-                                    center = Offset(cx, cy)
-                                )
-                            }
-                        }
-                    }
-                }
+                SliderScrubber(
+                    positionState = positionState,
+                    duration = duration,
+                    dragFraction = dragFraction,
+                    active = active,
+                    idle = idle,
+                    momentDotColor = momentDotColor,
+                    momentTimestampsMs = momentTimestampsMs,
+                    onMomentPinClick = onMomentPinClick,
+                    onDragFractionChange = { dragFraction = it },
+                    onSeek = currentOnSeek
+                )
             }
 
             Row(
@@ -306,54 +158,325 @@ fun PlaybackTimeline(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = TimeUtils.formatDuration(shownMs),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (dragging) active else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (dragging) FontWeight.Bold else FontWeight.Medium,
-                    modifier = Modifier.padding(start = 2.dp)
+                TimelineElapsedClock(
+                    positionState = positionState,
+                    duration = duration,
+                    dragFraction = dragFraction,
+                    activeColor = active
                 )
                 if (showSeekButtons) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
-                            onClick = onRewind10,
-                            modifier = Modifier.size(36.dp).testTag("player_rewind_10_button")
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onRewind10()
+                            },
+                            modifier = Modifier.size(48.dp).testTag("player_rewind_10_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Replay10,
                                 contentDescription = stringResource(R.string.cd_rewind_10),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                modifier = Modifier.size(19.dp)
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                         IconButton(
-                            onClick = onForward10,
-                            modifier = Modifier.size(36.dp).testTag("player_forward_10_button")
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onForward10()
+                            },
+                            modifier = Modifier.size(48.dp).testTag("player_forward_10_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Forward10,
                                 contentDescription = stringResource(R.string.cd_forward_10),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                modifier = Modifier.size(19.dp)
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
-                Text(
-                    text = if (showRemainingTime) {
-                        "-${TimeUtils.formatDuration((durationMs - shownMs).coerceAtLeast(0L))}"
-                    } else {
-                        TimeUtils.formatDuration(durationMs)
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .clickable(onClick = onRemainingTimeClick)
-                        .padding(end = 2.dp, top = 8.dp, bottom = 8.dp)
+                TimelineEndClock(
+                    positionState = positionState,
+                    duration = duration,
+                    durationMs = durationMs,
+                    dragFraction = dragFraction,
+                    showRemainingTime = showRemainingTime,
+                    onClick = onRemainingTimeClick
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimelineElapsedClock(
+    positionState: State<Long>,
+    duration: Long,
+    dragFraction: Float?,
+    activeColor: Color
+) {
+    val dragging = dragFraction != null
+    val shownMs = dragFraction?.let { (it * duration).toLong() } ?: positionState.value
+    Text(
+        text = TimeUtils.formatDuration(shownMs),
+        style = MaterialTheme.typography.labelMedium,
+        color = if (dragging) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
+        fontWeight = if (dragging) FontWeight.Bold else FontWeight.Medium,
+        modifier = Modifier.padding(start = 2.dp)
+    )
+}
+
+@Composable
+private fun TimelineEndClock(
+    positionState: State<Long>,
+    duration: Long,
+    durationMs: Long,
+    dragFraction: Float?,
+    showRemainingTime: Boolean,
+    onClick: () -> Unit
+) {
+    val text = if (showRemainingTime) {
+        val shownMs = dragFraction?.let { (it * duration).toLong() } ?: positionState.value
+        "-${TimeUtils.formatDuration((durationMs - shownMs).coerceAtLeast(0L))}"
+    } else {
+        TimeUtils.formatDuration(durationMs)
+    }
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(end = 2.dp, top = 8.dp, bottom = 8.dp)
+    )
+}
+
+@Composable
+private fun WaveformScrubber(
+    positionState: State<Long>,
+    duration: Long,
+    amplitudes: FloatArray,
+    dragFraction: Float?,
+    swellState: State<Float>,
+    active: Color,
+    idle: Color,
+    momentDotColor: Color,
+    momentTimestampsMs: List<Long>,
+    onMomentPinClick: ((Long) -> Unit)?,
+    description: String,
+    onDragFractionChange: (Float?) -> Unit,
+    onSeek: (Long) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val latestMomentTimestamps by rememberUpdatedState(momentTimestampsMs)
+    val latestMomentClick by rememberUpdatedState(onMomentPinClick)
+    val latestDragState = rememberUpdatedState(dragFraction)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .testTag("player_seek_bar")
+            .semantics {
+                contentDescription = description
+                val shownMs = dragFraction?.let { (it * duration).toLong() } ?: positionState.value
+                progressBarRangeInfo = ProgressBarRangeInfo((shownMs.toFloat() / duration).coerceIn(0f, 1f), 0f..1f)
+                setProgress { target ->
+                    currentOnSeek((target.coerceIn(0f, 1f) * duration).toLong())
+                    true
+                }
+            }
+            .pointerInput(duration) {
+                detectTapGestures { offset ->
+                    val w = size.width.coerceAtLeast(1).toFloat()
+                    val tappedX = offset.x
+                    val moments = latestMomentTimestamps
+                    val momentHandler = latestMomentClick
+                    if (momentHandler != null && moments.isNotEmpty()) {
+                        val hitThresholdPx = 16.dp.toPx()
+                        val hit = moments.minByOrNull { ts ->
+                            val mx = w * (ts.toFloat() / duration).coerceIn(0.01f, 0.99f)
+                            kotlin.math.abs(tappedX - mx)
+                        }
+                        if (hit != null) {
+                            val mx = w * (hit.toFloat() / duration).coerceIn(0.01f, 0.99f)
+                            if (kotlin.math.abs(tappedX - mx) <= hitThresholdPx) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                momentHandler(hit)
+                                return@detectTapGestures
+                            }
+                        }
+                    }
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val f = (tappedX / w).coerceIn(0f, 1f)
+                    currentOnSeek((f * duration).toLong())
+                }
+            }
+            .pointerInput(duration) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onDragFractionChange((offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
+                    },
+                    onDragEnd = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        latestDragState.value?.let { currentOnSeek((it * duration).toLong()) }
+                        onDragFractionChange(null)
+                    },
+                    onDragCancel = { onDragFractionChange(null) },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        onDragFractionChange((change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
+                    }
+                )
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val fraction = dragFraction ?: (positionState.value.toFloat() / duration).coerceIn(0f, 1f)
+            val swell = swellState.value
+            val barWidth = 3.dp.toPx()
+            val slot = 6.dp.toPx()
+            val bars = (size.width / slot).toInt().coerceAtLeast(8)
+            val step = size.width / bars
+            val cy = size.height / 2f
+            val maxBar = size.height * 0.86f
+            val playX = size.width * fraction
+            for (i in 0 until bars) {
+                val x = step * i + step / 2f
+                val amp = amplitudes[(i * amplitudes.size / bars).coerceIn(0, amplitudes.size - 1)]
+                val near = 1f - (kotlin.math.abs(x - playX) / (size.width * 0.12f)).coerceIn(0f, 1f)
+                val h = (maxBar * amp * (1f + 0.18f * swell * near)).coerceAtMost(size.height)
+                drawRoundRect(
+                    color = if (x <= playX) active else idle,
+                    topLeft = Offset(x - barWidth / 2f, cy - h / 2f),
+                    size = Size(barWidth, h),
+                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                )
+            }
+            val headHalf = (size.height / 2f) - 1.dp.toPx()
+            drawLine(
+                color = active,
+                start = Offset(playX, cy - headHalf),
+                end = Offset(playX, cy + headHalf),
+                strokeWidth = 2.5.dp.toPx() + 1.5.dp.toPx() * swell,
+                cap = StrokeCap.Round
+            )
+            if (momentTimestampsMs.isNotEmpty()) {
+                val outerR = 6.dp.toPx()
+                val innerR = 3.6.dp.toPx()
+                val dotY = size.height - outerR - 0.5.dp.toPx()
+                for (ts in momentTimestampsMs) {
+                    val mf = (ts.toFloat() / duration).coerceIn(0.01f, 0.99f)
+                    val cx = size.width * mf
+                    drawLine(
+                        color = momentDotColor.copy(alpha = 0.55f),
+                        start = Offset(cx, size.height * 0.25f),
+                        end = Offset(cx, dotY),
+                        strokeWidth = 1.6.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawCircle(
+                        color = momentDotColor.copy(alpha = 0.28f),
+                        radius = outerR,
+                        center = Offset(cx, dotY)
+                    )
+                    drawCircle(
+                        color = momentDotColor,
+                        radius = innerR,
+                        center = Offset(cx, dotY)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SliderScrubber(
+    positionState: State<Long>,
+    duration: Long,
+    dragFraction: Float?,
+    active: Color,
+    idle: Color,
+    momentDotColor: Color,
+    momentTimestampsMs: List<Long>,
+    onMomentPinClick: ((Long) -> Unit)?,
+    onDragFractionChange: (Float?) -> Unit,
+    onSeek: (Long) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val shownMs = dragFraction?.let { (it * duration).toLong() } ?: positionState.value
+    val progress = (shownMs.toFloat() / duration).coerceIn(0f, 1f)
+    Box(modifier = Modifier.fillMaxWidth()) {
+        androidx.compose.material3.Slider(
+            value = progress,
+            onValueChange = {
+                if (dragFraction == null) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onDragFractionChange(it)
+            },
+            onValueChangeFinished = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                dragFraction?.let { onSeek((it * duration).toLong()) }
+                onDragFractionChange(null)
+            },
+            colors = androidx.compose.material3.SliderDefaults.colors(
+                thumbColor = active,
+                activeTrackColor = active,
+                inactiveTrackColor = idle
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("player_seek_bar")
+        )
+        if (momentTimestampsMs.isNotEmpty()) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(16.dp)
+                    .align(Alignment.BottomCenter)
+                    .pointerInput(duration, momentTimestampsMs, onMomentPinClick) {
+                        if (onMomentPinClick != null) {
+                            detectTapGestures { offset ->
+                                val w = size.width.coerceAtLeast(1).toFloat()
+                                val hit = momentTimestampsMs.minByOrNull { ts ->
+                                    val mx = w * (ts.toFloat() / duration).coerceIn(0.02f, 0.98f)
+                                    kotlin.math.abs(offset.x - mx)
+                                }
+                                if (hit != null) {
+                                    val mx = w * (hit.toFloat() / duration).coerceIn(0.02f, 0.98f)
+                                    if (kotlin.math.abs(offset.x - mx) <= 18.dp.toPx()) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onMomentPinClick(hit)
+                                    }
+                                }
+                            }
+                        }
+                    }
+            ) {
+                val outerR = 5.5.dp.toPx()
+                val innerR = 3.2.dp.toPx()
+                val cy = size.height / 2f
+                for (ts in momentTimestampsMs) {
+                    val mf = (ts.toFloat() / duration).coerceIn(0.02f, 0.98f)
+                    val cx = size.width * mf
+                    drawCircle(
+                        color = momentDotColor.copy(alpha = 0.28f),
+                        radius = outerR,
+                        center = Offset(cx, cy)
+                    )
+                    drawCircle(
+                        color = momentDotColor,
+                        radius = innerR,
+                        center = Offset(cx, cy)
+                    )
+                }
             }
         }
     }

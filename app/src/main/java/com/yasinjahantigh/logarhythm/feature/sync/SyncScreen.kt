@@ -359,7 +359,12 @@ fun SyncScreen(
                                         onJoinJam = viewModel::joinLiveJam,
                                         onLeaveJam = viewModel::leaveLiveJam,
                                         onStopJam = viewModel::stopLiveJam,
-                                        onOpenJamTab = { selectedTabOrdinal = jamIndex }
+                                        onOpenJamTab = { selectedTabOrdinal = jamIndex },
+                                        deviceName = uiState.effectiveDeviceName,
+                                        syncListening = uiState.prefs.syncListeningState,
+                                        autoForeground = uiState.prefs.autoSyncForeground,
+                                        onToggleListening = viewModel::setSyncListeningState,
+                                        onToggleAutoForeground = viewModel::setAutoSyncForeground
                                     )
                                 }
 

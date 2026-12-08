@@ -2,7 +2,6 @@ package com.yasinjahantigh.logarhythm.desktop
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.yasinjahantigh.logarhythm.data.lyrics.LyricsHttpClient
 import com.yasinjahantigh.logarhythm.data.lyrics.LyricsTranslationService
 import com.yasinjahantigh.logarhythm.data.lyrics.TranslationCacheDir
@@ -11,6 +10,7 @@ import com.yasinjahantigh.logarhythm.data.sync.SyncApiClient
 import com.yasinjahantigh.logarhythm.data.sync.SyncServerConfigProvider
 import com.yasinjahantigh.logarhythm.data.tagger.engine.TagEdit
 import com.yasinjahantigh.logarhythm.data.tagger.engine.TagEngines
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopArtworkLoader
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopDatabase
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopPaths
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopSettings
@@ -23,8 +23,7 @@ import com.yasinjahantigh.logarhythm.desktop.playback.HybridDesktopAudioEngine
 import com.yasinjahantigh.logarhythm.desktop.sync.DesktopSyncManager
 import com.yasinjahantigh.logarhythm.desktop.theme.DesktopArtworkColorExtractor
 import com.yasinjahantigh.logarhythm.desktop.windows.WindowsNativeFolderPicker
-import com.yasinjahantigh.logarhythm.domain.download.DownloadMetadataMerge
-import com.yasinjahantigh.logarhythm.domain.download.DownloadSafetyVerifier
+import com.yasinjahantigh.logarhythm.domain.lyrics.LrcParser
 import com.yasinjahantigh.logarhythm.domain.mix.DailyMixGenerator
 import com.yasinjahantigh.logarhythm.domain.model.DailyMix
 import com.yasinjahantigh.logarhythm.domain.model.Track
@@ -42,23 +41,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.json.JSONObject
-import java.io.ByteArrayInputStream
 import java.io.Closeable
 import java.io.File
-import java.net.URI
-import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import javax.imageio.ImageIO
-import javax.swing.JFileChooser
-import javax.swing.SwingUtilities
 
 enum class DesktopNavDestination {
     HOME,
@@ -76,6 +67,13 @@ data class DesktopSmartMixEntry(
     val artworkUris: List<String>
 )
 
+data class DesktopSnackEvent(
+    val id: Long = System.nanoTime(),
+    val message: String,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null
+)
+
 class DesktopAppContainer : Closeable {
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -83,64 +81,79 @@ class DesktopAppContainer : Closeable {
     val settingsStore = DesktopSettingsStore(paths)
     val database = DesktopDatabase(paths)
 
-    val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    val artworkLoader: DesktopArtworkLoader by lazy {
+        DesktopArtworkLoader(httpClient)
+    }
 
     val scanner = DesktopAudioScanner(paths)
     val audioBackend = HybridDesktopAudioEngine()
     val playbackController = DesktopPlaybackController(audioBackend, database, settingsStore)
 
-    val syncApiClient = SyncApiClient(
-        baseClient = httpClient,
-        platform = if (DesktopPaths.isWindows()) SyncPlatform.WINDOWS else SyncPlatform.LINUX,
-        defaultAppVersion = APP_VERSION,
-        defaultHitEndpoint = SyncApiClient.DEFAULT_HIT_ENDPOINT
-    )
+    val syncApiClient: SyncApiClient by lazy {
+        SyncApiClient(
+            baseClient = httpClient,
+            platform = if (DesktopPaths.isWindows()) SyncPlatform.WINDOWS else SyncPlatform.LINUX,
+            defaultAppVersion = APP_VERSION,
+            defaultHitEndpoint = SyncApiClient.DEFAULT_HIT_ENDPOINT
+        )
+    }
     private val syncServerConfigProvider = SyncServerConfigProvider {
         settingsStore.current.syncCustomServerBaseUrl
     }
 
-    val lyricsManager = DesktopLyricsManager(
-        database = database,
-        settingsStore = settingsStore,
-        syncApiClient = syncApiClient,
-        syncServerConfigProvider = syncServerConfigProvider
-    )
-    val lyricsTranslationService = LyricsTranslationService(
-        cacheDirProvider = TranslationCacheDir(File(paths.dataDir, "translations")),
-        okHttpClient = httpClient
-    )
+    val lyricsManager: DesktopLyricsManager by lazy {
+        DesktopLyricsManager(
+            database = database,
+            settingsStore = settingsStore,
+            syncApiClient = syncApiClient,
+            syncServerConfigProvider = syncServerConfigProvider
+        )
+    }
 
-    val downloadManager = DesktopDownloadManager(
-        paths = paths,
-        database = database,
-        settingsStore = settingsStore,
-        scanner = scanner,
-        scope = scope,
-        httpClient = httpClient,
-        syncApiClient = syncApiClient,
-        syncServerConfigProvider = syncServerConfigProvider
-    )
+    val lyricsTranslationService: LyricsTranslationService by lazy {
+        LyricsTranslationService(
+            cacheDirProvider = TranslationCacheDir(File(paths.dataDir, "translations")),
+            okHttpClient = httpClient
+        )
+    }
 
-    val syncManager = DesktopSyncManager(
-        apiClient = syncApiClient,
-        database = database,
-        settingsStore = settingsStore,
-        playbackController = playbackController,
-        downloadManager = downloadManager,
-        scope = scope,
-        appVersion = APP_VERSION,
-        metadataResolver = downloadManager.metadataResolver,
-        lrclibLyricsSource = LrclibLyricsSource(LyricsHttpClient())
-    )
+    val downloadManager: DesktopDownloadManager by lazy {
+        DesktopDownloadManager(
+            paths = paths,
+            database = database,
+            settingsStore = settingsStore,
+            scanner = scanner,
+            scope = scope,
+            httpClient = httpClient,
+            syncApiClient = syncApiClient,
+            syncServerConfigProvider = syncServerConfigProvider
+        )
+    }
 
-    private val dailyMixGenerator = DailyMixGenerator()
-    private val artworkCache = ConcurrentHashMap<String, ImageBitmap>()
-    private val onlineCoverCache = ConcurrentHashMap<String, String>()
+    val syncManager: DesktopSyncManager by lazy {
+        DesktopSyncManager(
+            apiClient = syncApiClient,
+            database = database,
+            settingsStore = settingsStore,
+            playbackController = playbackController,
+            downloadManager = downloadManager,
+            scope = scope,
+            appVersion = APP_VERSION,
+            metadataResolver = downloadManager.metadataResolver,
+            lrclibLyricsSource = LrclibLyricsSource(LyricsHttpClient())
+        )
+    }
+
+    private val dailyMixGenerator by lazy { DailyMixGenerator() }
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -148,24 +161,32 @@ class DesktopAppContainer : Closeable {
     private val _seedArtworkColor = MutableStateFlow<Color?>(null)
     val seedArtworkColor: StateFlow<Color?> = _seedArtworkColor.asStateFlow()
 
-    private val _snackMessage = MutableStateFlow<String?>(null)
-    val snackMessage: StateFlow<String?> = _snackMessage.asStateFlow()
+    private val _snackEvent = MutableStateFlow<DesktopSnackEvent?>(null)
+    val snackEvent: StateFlow<DesktopSnackEvent?> = _snackEvent.asStateFlow()
 
     val visibleTracks: StateFlow<List<Track>> = combine(
         database.tracks,
-        settingsStore.settings
-    ) { all, cfg ->
-        val hidden = cfg.hiddenTrackIds.toSet()
-        if (hidden.isEmpty()) all else all.filterNot { it.id in hidden }
-    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+        settingsStore.settings.map { it.hiddenTrackIds }.distinctUntilChanged()
+    ) { all, hiddenList ->
+        if (hiddenList.isEmpty()) all
+        else {
+            val hidden = hiddenList.toHashSet()
+            all.filterNot { it.id in hidden }
+        }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     val hiddenTracks: StateFlow<List<Track>> = combine(
         database.tracks,
-        settingsStore.settings
-    ) { all, cfg ->
-        val hidden = cfg.hiddenTrackIds.toSet()
-        if (hidden.isEmpty()) emptyList() else all.filter { it.id in hidden }
-    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+        settingsStore.settings.map { it.hiddenTrackIds }.distinctUntilChanged()
+    ) { all, hiddenList ->
+        if (hiddenList.isEmpty()) emptyList()
+        else {
+            val hidden = hiddenList.toHashSet()
+            all.filter { it.id in hidden }
+        }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
     val dailyMixes: StateFlow<List<DailyMix>> = combine(
         visibleTracks,
@@ -178,7 +199,8 @@ class DesktopAppContainer : Closeable {
             playEvents = events,
             favoriteTrackIds = favs
         )
-    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
     val smartMixEntries: StateFlow<List<DesktopSmartMixEntry>> = combine(
         visibleTracks,
@@ -223,7 +245,8 @@ class DesktopAppContainer : Closeable {
                 artworkUris = SmartMixBuilder.artworkOf(mixTracks, 4)
             )
         }
-    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
     init {
         scope.launch {
@@ -242,18 +265,26 @@ class DesktopAppContainer : Closeable {
                     }
                 }
         }
-        rescanMusicFolders()
+        rescanMusicFolders(completionMessage = null)
     }
 
-    fun showSnack(message: String) {
-        _snackMessage.value = message
+    fun showSnack(
+        message: String,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null
+    ) {
+        _snackEvent.value = DesktopSnackEvent(
+            message = message,
+            actionLabel = actionLabel,
+            onAction = onAction
+        )
     }
 
     fun clearSnack() {
-        _snackMessage.value = null
+        _snackEvent.value = null
     }
 
-    fun rescanMusicFolders() {
+    fun rescanMusicFolders(completionMessage: ((Int) -> String)? = null) {
         if (_isScanning.value) return
         scope.launch {
             _isScanning.value = true
@@ -270,13 +301,16 @@ class DesktopAppContainer : Closeable {
                 withContext(Dispatchers.IO) {
                     database.replaceScannedTracks(records)
                 }
+                completionMessage?.let { msgBuilder ->
+                    showSnack(msgBuilder(records.size))
+                }
             } finally {
                 _isScanning.value = false
             }
         }
     }
 
-    fun addMusicFolder(path: String) {
+    fun addMusicFolder(path: String, completionMessage: ((Int) -> String)? = null) {
         val clean = path.trim()
         if (clean.isBlank()) return
         val dir = File(clean)
@@ -288,7 +322,7 @@ class DesktopAppContainer : Closeable {
                 excludedFolders = st.excludedFolders.filterNot { it.equals(abs, ignoreCase = DesktopPaths.isWindows()) }
             )
         }
-        rescanMusicFolders()
+        rescanMusicFolders(completionMessage = completionMessage)
     }
 
     fun removeMusicFolder(path: String) {
@@ -369,93 +403,13 @@ class DesktopAppContainer : Closeable {
         settingsStore.update(transform)
     }
 
-    suspend fun loadArtworkBitmap(uriOrPath: String?): ImageBitmap? {
-        val key = uriOrPath?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        artworkCache[key]?.let { return it }
-        val loaded = withContext(Dispatchers.IO) {
-            runCatching {
-                val bytes: ByteArray? = when {
-                    key.startsWith("http://", ignoreCase = true) || key.startsWith("https://", ignoreCase = true) -> {
-                        val req = Request.Builder().url(key).get().build()
-                        httpClient.newCall(req).execute().use { resp ->
-                            if (resp.isSuccessful) resp.body?.bytes() else null
-                        }
-                    }
-                    else -> {
-                        val file = DesktopArtworkColorExtractor.resolveLocalFile(key)
-                        if (file != null && file.isFile) file.readBytes() else null
-                    }
-                }
-                if (bytes == null || bytes.isEmpty()) return@runCatching null
-                val skiaDecoded = runCatching {
-                    org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
-                }.getOrNull()
-                skiaDecoded ?: ImageIO.read(ByteArrayInputStream(bytes))?.toComposeImageBitmap()
-            }.getOrNull()
-        } ?: return null
-        if (artworkCache.size > 400) artworkCache.clear()
-        artworkCache[key] = loaded
-        return loaded
-    }
+    suspend fun loadArtworkBitmap(
+        uriOrPath: String?,
+        maxDimPx: Int = DesktopArtworkLoader.SizeBucket.CARD.maxDimPx
+    ): ImageBitmap? = artworkLoader.loadBitmap(uriOrPath, maxDimPx)
 
-    suspend fun fetchOnlineArtworkUrl(artist: String, title: String, album: String = ""): String? {
-        val cleanTitle = title.trim()
-        val cleanArtist = artist.trim()
-        val cleanAlbum = album.trim()
-        if (cleanTitle.isBlank()) return null
-        val cacheKey = "${cleanArtist.lowercase()}|${cleanTitle.lowercase()}|${cleanAlbum.lowercase()}"
-        onlineCoverCache[cacheKey]?.let { return it }
-
-        val found = withContext(Dispatchers.IO) {
-            runCatching {
-                val query = listOf(cleanArtist, cleanTitle).filter { it.isNotBlank() }.joinToString(" ")
-                val encoded = URLEncoder.encode(query, "UTF-8")
-                val req = Request.Builder()
-                    .url("https://itunes.apple.com/search?term=$encoded&entity=song&limit=8")
-                    .get()
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@runCatching null
-                    val body = resp.body?.string().orEmpty()
-                    val arr = JSONObject(body).optJSONArray("results") ?: return@runCatching null
-                    var bestUrl: String? = null
-                    var bestScore = 0.0
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val cTitle = obj.optString("trackName").trim()
-                        val cArtist = obj.optString("artistName").trim()
-                        val cAlbum = obj.optString("collectionName").trim()
-                        val art = obj.optString("artworkUrl100")
-                            .trim()
-                            .takeIf { it.startsWith("https://") }
-                            ?.replace("100x100", "600x600")
-                            ?: continue
-                        val titleSim = DownloadSafetyVerifier.titleSimilarity(
-                            DownloadMetadataMerge.normalize(cleanTitle),
-                            DownloadMetadataMerge.normalize(cTitle)
-                        )
-                        if (titleSim < 0.72) continue
-                        val artistSim = if (cleanArtist.isBlank()) 0.7 else DownloadSafetyVerifier.artistSimilarity(
-                            DownloadMetadataMerge.normalize(cleanArtist),
-                            DownloadMetadataMerge.normalize(cArtist)
-                        )
-                        if (cleanArtist.isNotBlank() && artistSim < 0.60) continue
-                        val albumBonus = if (cleanAlbum.isNotBlank() && DownloadMetadataMerge.similarity(cleanAlbum, cAlbum) >= 0.6) 0.15 else 0.0
-                        val score = titleSim * 0.6 + artistSim * 0.4 + albumBonus
-                        if (score > bestScore) {
-                            bestScore = score
-                            bestUrl = art
-                        }
-                    }
-                    bestUrl
-                }
-            }.getOrNull()
-        }
-        if (!found.isNullOrBlank()) {
-            onlineCoverCache[cacheKey] = found
-        }
-        return found
-    }
+    suspend fun fetchOnlineArtworkUrl(artist: String, title: String, album: String = ""): String? =
+        artworkLoader.fetchOnlineArtworkUrl(artist, title, album)
 
     suspend fun editTrackTags(track: Track, edit: TagEdit): Boolean = withContext(Dispatchers.IO) {
         val source = File(track.filePath)
@@ -469,19 +423,22 @@ class DesktopAppContainer : Closeable {
                 tmp.copyTo(source, overwrite = true)
                 tmp.delete()
             }
+            artworkLoader.invalidate(track.artworkUri)
             val rescanned = scanner.scanSingleFile(source, isDownloaded = track.uri in database.downloadedUris.value)
+            artworkLoader.invalidate(rescanned.track.artworkUri)
             database.upsertTrack(rescanned)
             playbackController.updateTrackMetadata(rescanned.track)
             if (!edit.lyrics.isNullOrBlank()) {
-                val parsed = com.yasinjahantigh.logarhythm.domain.lyrics.LrcParser.parse(edit.lyrics!!)
+                val lyrRaw = edit.lyrics!!
+                val parsed = LrcParser.parse(lyrRaw)
                 database.saveLyrics(
                     trackId = rescanned.track.id,
-                    lrcText = if (parsed.isSynced) edit.lyrics else null,
-                    plainText = parsed.plainText ?: if (!parsed.isSynced) edit.lyrics else null,
+                    lrcText = if (parsed.isSynced) lyrRaw else null,
+                    plainText = parsed.plainText ?: if (!parsed.isSynced) lyrRaw else null,
                     source = "embedded",
                     offsetMs = 0L
                 )
-                val lyrRaw = edit.lyrics!!
+                lyricsManager.loadForTrack(rescanned.track, forceOnline = false)
                 scope.launch { lyricsManager.contributeLyrics(rescanned.track, lyrRaw, parsed.isSynced) }
             }
             true
@@ -500,8 +457,13 @@ class DesktopAppContainer : Closeable {
 
     override fun close() {
         runCatching { playbackController.release() }
+        runCatching { artworkLoader.clear() }
         runCatching { scope.cancel() }
         runCatching { database.close() }
+        runCatching {
+            httpClient.dispatcher.executorService.shutdown()
+            httpClient.connectionPool.evictAll()
+        }
     }
 
     companion object {

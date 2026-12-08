@@ -26,6 +26,20 @@ object MetadataNormalizer {
     private val genreGroupCache = ConcurrentHashMap<String, String>()
     private val canonicalGenreCache = ConcurrentHashMap<String, String>()
 
+    private fun putBounded(cache: ConcurrentHashMap<String, String>, key: String, value: String) {
+        if (cache.size >= MAX_CACHE_SIZE) {
+            val iter = cache.keys.iterator()
+            var removed = 0
+            val target = MAX_CACHE_SIZE / 4
+            while (iter.hasNext() && removed < target) {
+                iter.next()
+                iter.remove()
+                removed++
+            }
+        }
+        cache[key] = value
+    }
+
     private val commonPlaceholders = setOf(
         "<unknown>",
         "unknown",
@@ -443,8 +457,7 @@ object MetadataNormalizer {
         if (value.isEmpty()) return ""
         normCache[value]?.let { return it }
         val result = computeNormalizedComparison(value)
-        if (normCache.size >= MAX_CACHE_SIZE) normCache.clear()
-        normCache[value] = result
+        putBounded(normCache, value, result)
         return result
     }
 
@@ -548,8 +561,7 @@ object MetadataNormalizer {
         if (cached != null) return if (cached.isEmpty()) fallback else cached
 
         val resolved = computeCanonicalGenre(raw)
-        if (canonicalGenreCache.size >= MAX_CACHE_SIZE) canonicalGenreCache.clear()
-        canonicalGenreCache[raw] = resolved
+        putBounded(canonicalGenreCache, raw, resolved)
         return if (resolved.isEmpty()) fallback else resolved
     }
 
@@ -629,8 +641,7 @@ object MetadataNormalizer {
         genreGroupCache[raw]?.let { return it }
 
         val result = computeGenreGroupKey(raw)
-        if (genreGroupCache.size >= MAX_CACHE_SIZE) genreGroupCache.clear()
-        genreGroupCache[raw] = result
+        putBounded(genreGroupCache, raw, result)
         return result
     }
 

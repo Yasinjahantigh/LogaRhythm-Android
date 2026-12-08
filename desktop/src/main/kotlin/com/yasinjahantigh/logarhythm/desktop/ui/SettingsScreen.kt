@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
@@ -43,7 +44,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.desktop.DesktopAppContainer
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopPlatformUtils
 import com.yasinjahantigh.logarhythm.desktop.i18n.AppLanguage
 import com.yasinjahantigh.logarhythm.desktop.i18n.LocalDesktopStrings
 import com.yasinjahantigh.logarhythm.desktop.theme.DesktopThemePresets
@@ -83,6 +84,16 @@ fun SettingsScreen(
     var customSyncUrlDraft by remember(settings.syncCustomServerBaseUrl) { mutableStateOf(settings.syncCustomServerBaseUrl.orEmpty()) }
     var accountEmailInput by remember { mutableStateOf("") }
     var recoverCodeInput by remember { mutableStateOf("") }
+    var showFeatureGuide by remember { mutableStateOf(false) }
+    val allTracks by container.database.tracks.collectAsState()
+
+    if (showFeatureGuide) {
+        DesktopFeatureGuideDialog(
+            strings = strings,
+            isPersian = settings.language == "fa",
+            onDismiss = { showFeatureGuide = false }
+        )
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
@@ -173,9 +184,9 @@ fun SettingsScreen(
                                 ) {
                                     Text(shownCode, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                     TextButton(onClick = {
-                                        val clipboard = java.awt.Toolkit.getDefaultToolkit().systemClipboard
-                                        clipboard.setContents(java.awt.datatransfer.StringSelection(shownCode), null)
-                                        container.showSnack(strings.accountCopyCode)
+                                        if (DesktopPlatformUtils.copyToClipboard(shownCode)) {
+                                            container.showSnack(strings.copiedToClipboard)
+                                        }
                                     }) {
                                         Text(strings.accountCopyCode)
                                     }
@@ -302,7 +313,8 @@ fun SettingsScreen(
                                 "space_kufi" to "Space Grotesk + Kufi",
                                 "playfair_naskh" to "Playfair + Naskh",
                                 "mono" to "JetBrains Mono",
-                                "lalezar_jakarta" to "Lalezar Display"
+                                "lalezar_jakarta" to "Lalezar Display",
+                                "system" to strings.systemDefaultFontLabel
                             ).forEach { (key, label) ->
                                 FilterChip(
                                     selected = settings.appFont == key,
@@ -354,7 +366,9 @@ fun SettingsScreen(
                             onClick = {
                                 scope.launch {
                                     val picked = container.pickDirectoryDialog(strings.addMusicFolder)
-                                    if (picked != null) container.addMusicFolder(picked)
+                                    if (picked != null) {
+                                        container.addMusicFolder(picked) { count -> strings.scanCompleteMessage(count) }
+                                    }
                                 }
                             }
                         ) {
@@ -458,9 +472,9 @@ fun SettingsScreen(
                     HorizontalDivider()
 
                     // Auto-discovered folders from tracked library + configured roots for one-tap Hide/Show
-                    val discoveredDirs = remember(container.database.tracks.collectAsState().value, settings.musicFolders, settings.excludedFolders) {
+                    val discoveredDirs = remember(allTracks, settings.musicFolders, settings.excludedFolders) {
                         val dirs = LinkedHashSet<String>()
-                        container.database.tracks.value.forEach { t ->
+                        allTracks.forEach { t ->
                             java.io.File(t.filePath).parentFile?.absolutePath?.let { dirs += it }
                         }
                         settings.musicFolders.forEach { dirs += it }
@@ -489,7 +503,7 @@ fun SettingsScreen(
                         HorizontalDivider()
                     }
 
-                    SettingsSwitchRow(
+                    SyncSettingToggleRow(
                         label = "${strings.whitelistModeLabel} — ${strings.whitelistModeDesc}",
                         checked = settings.folderWhitelistMode,
                         onCheckedChange = { container.setFolderWhitelistMode(it) }
@@ -592,7 +606,6 @@ fun SettingsScreen(
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(0, 15, 30, 45, 60).forEach { mins ->
-                            val selected = if (mins == 0) sleepTimerRemainingMs == null else sleepTimerRemainingMs != null
                             FilterChip(
                                 selected = mins == 0 && sleepTimerRemainingMs == null,
                                 onClick = {
@@ -617,12 +630,12 @@ fun SettingsScreen(
                         }
                     }
                     HorizontalDivider()
-                    SettingsSwitchRow(
+                    SyncSettingToggleRow(
                         label = strings.showSeekButtonsLabel,
                         checked = settings.showPlayerSeekButtons,
                         onCheckedChange = { v -> container.updateSettings { it.copy(showPlayerSeekButtons = v) } }
                     )
-                    SettingsSwitchRow(
+                    SyncSettingToggleRow(
                         label = strings.minimizeToTrayLabel,
                         checked = settings.minimizeToTray,
                         onCheckedChange = { v -> container.updateSettings { it.copy(minimizeToTray = v) } }
@@ -643,6 +656,8 @@ fun SettingsScreen(
                         Text(strings.syncSettingsSection, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     }
 
+                    val trimmedUrl = customSyncUrlDraft.trim()
+                    val isUrlValid = trimmedUrl.isBlank() || trimmedUrl.startsWith("https://")
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -659,48 +674,82 @@ fun SettingsScreen(
                             value = customSyncUrlDraft,
                             onValueChange = { customSyncUrlDraft = it },
                             label = { Text(strings.customSyncUrlLabel) },
+                            isError = !isUrlValid,
+                            supportingText = if (!isUrlValid) {
+                                { Text(strings.invalidHttpsUrlHint) }
+                            } else null,
                             singleLine = true,
                             modifier = Modifier.weight(1.3f)
                         )
                         Button(
+                            enabled = isUrlValid,
                             onClick = {
                                 container.updateSettings {
                                     it.copy(
                                         syncDeviceName = deviceNameDraft.trim().ifBlank { it.syncDeviceName },
-                                        syncCustomServerBaseUrl = customSyncUrlDraft.trim().takeIf { u -> u.startsWith("https://") }
+                                        syncCustomServerBaseUrl = trimmedUrl.takeIf { u -> u.startsWith("https://") }
                                     )
                                 }
+                                container.showSnack(strings.save)
                             }
                         ) {
                             Text(strings.save)
                         }
                     }
 
-                    SettingsSwitchRow(
+                    SyncSettingToggleRow(
                         label = strings.syncListeningToggle,
                         checked = settings.syncListeningState,
                         onCheckedChange = { v -> container.updateSettings { it.copy(syncListeningState = v) } }
                     )
-                    SettingsSwitchRow(
+                    SyncSettingToggleRow(
                         label = strings.syncLibraryToggle,
                         checked = settings.syncLibraryTracks,
                         onCheckedChange = { v -> container.updateSettings { it.copy(syncLibraryTracks = v) } }
                     )
-                    SettingsSwitchRow(
+                    SyncSettingToggleRow(
                         label = strings.syncPlaylistsToggle,
                         checked = settings.syncPlaylists,
                         onCheckedChange = { v -> container.updateSettings { it.copy(syncPlaylists = v) } }
                     )
-                    SettingsSwitchRow(
+                    SyncSettingToggleRow(
                         label = strings.autoSyncToggle,
                         checked = settings.autoSyncForeground,
                         onCheckedChange = { v -> container.updateSettings { it.copy(autoSyncForeground = v) } }
                     )
-                    SettingsSwitchRow(
+                    SyncSettingToggleRow(
                         label = strings.lyricsCrowdsourceToggle,
                         checked = settings.lyricsCrowdsourceEnabled,
                         onCheckedChange = { v -> container.updateSettings { it.copy(lyricsCrowdsourceEnabled = v) } }
                     )
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column {
+                            Text(strings.featureGuideTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(strings.featureGuideSubtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Button(onClick = { showFeatureGuide = true }) {
+                        Text(strings.featureGuideTitle)
+                    }
                 }
             }
         }
@@ -716,21 +765,5 @@ private fun FilledTonalButtonCompat(
         Icon(Icons.Filled.VisibilityOff, null, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
         Text(label)
-    }
-}
-
-@Composable
-private fun SettingsSwitchRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

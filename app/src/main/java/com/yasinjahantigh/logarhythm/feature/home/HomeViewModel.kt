@@ -87,7 +87,8 @@ class HomeViewModel @Inject constructor(
             matchedLocalTrackId = match.localTrackId,
             matchedFolderName = match.folderName
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val activeLiveJam: StateFlow<SyncJamSession?> = syncManager.state
         .map { it.activeJam }
@@ -729,6 +730,9 @@ class HomeViewModel @Inject constructor(
 
     fun deleteTrack(track: Track, onDone: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
+            if (playerController.currentTrack.value?.id == track.id) {
+                playerController.next()
+            }
             val deleted = try {
                 trackRepository.deleteTrack(track)
             } catch (cancelled: CancellationException) {
@@ -782,6 +786,12 @@ class HomeViewModel @Inject constructor(
                 playerController.next()
             }
             trackRepository.hideTrack(track.id)
+        }
+    }
+
+    fun unhideTrack(trackId: String) {
+        viewModelScope.launch {
+            trackRepository.unhideTrack(trackId)
         }
     }
 }

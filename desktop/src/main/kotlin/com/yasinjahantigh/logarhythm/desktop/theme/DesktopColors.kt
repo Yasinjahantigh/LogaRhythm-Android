@@ -10,7 +10,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import java.awt.image.BufferedImage
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import javax.imageio.ImageIO
 import kotlin.math.abs
 import kotlin.math.max
@@ -322,7 +321,12 @@ object DesktopThemePresets {
 }
 
 object DesktopArtworkColorExtractor {
-    private val cache = ConcurrentHashMap<String, Color>()
+    private const val MAX_CACHE_ENTRIES = 256
+    private val cacheLock = Any()
+    private val cache = object : LinkedHashMap<String, Color>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Color>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
 
     fun resolveLocalFile(uriOrPath: String): File? {
         val raw = uriOrPath.trim()
@@ -338,9 +342,11 @@ object DesktopArtworkColorExtractor {
 
     fun extractFromUriOrPath(uriOrPath: String?): Color? {
         val raw = uriOrPath?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        cache[raw]?.let { return it }
+        synchronized(cacheLock) {
+            cache[raw]?.let { return it }
+        }
         val file = resolveLocalFile(raw) ?: return null
-        if (!file.isFile) return null
+        if (!file.isFile || file.length() > 16L * 1024L * 1024L) return null
         val extracted = runCatching {
             val img = ImageIO.read(file)
             if (img != null) {
@@ -349,64 +355,47 @@ object DesktopArtworkColorExtractor {
                 extractDominantColorFromBytes(file.readBytes())
             }
         }.getOrNull() ?: return null
-        if (cache.size > 256) cache.clear()
-        cache[raw] = extracted
+        synchronized(cacheLock) {
+            cache[raw] = extracted
+        }
         return extracted
     }
 
     private fun extractDominantColorFromBytes(bytes: ByteArray): Color? {
         val skiaImg = runCatching { org.jetbrains.skia.Image.makeFromEncoded(bytes) }.getOrNull() ?: return null
+        val bmp = org.jetbrains.skia.Bitmap()
         return try {
             val w = skiaImg.width.coerceAtLeast(1)
             val h = skiaImg.height.coerceAtLeast(1)
-            val bmp = org.jetbrains.skia.Bitmap()
             bmp.allocN32Pixels(w, h)
             if (!skiaImg.readPixels(bmp, 0, 0)) return null
-            val stepX = (w / 24).coerceAtLeast(1)
-            val stepY = (h / 24).coerceAtLeast(1)
-            val buckets = HashMap<Int, Pair<Double, Int>>()
-            var y = 0
-            while (y < h) {
-                var x = 0
-                while (x < w) {
-                    val argb = bmp.getColor(x, y)
-                    val a = (argb ushr 24) and 0xFF
-                    if (a >= 128) {
-                        val hsl = rgbToHsl(argb)
-                        val sat = hsl[1]
-                        val light = hsl[2]
-                        if (light in 0.08f..0.92f) {
-                            val hueBucket = ((hsl[0] / 15f).toInt()) and 0x1F
-                            val satBucket = ((sat * 4f).toInt()).coerceIn(0, 3)
-                            val key = (hueBucket shl 2) or satBucket
-                            val weight = 0.25 + sat * 2.2 - abs(light - 0.5f) * 0.6
-                            val prev = buckets[key]
-                            buckets[key] = if (prev == null) weight to argb else (prev.first + weight) to prev.second
-                        }
-                    }
-                    x += stepX
-                }
-                y += stepY
-            }
-            val best = buckets.maxByOrNull { it.value.first }?.value?.second ?: return null
-            Color(best)
+            extractDominantColorFromPixels(w, h) { x, y -> bmp.getColor(x, y) }
         } finally {
-            skiaImg.close()
+            runCatching { bmp.close() }
+            runCatching { skiaImg.close() }
         }
     }
 
     fun extractDominantColor(image: BufferedImage): Color? {
         val w = image.width.coerceAtLeast(1)
         val h = image.height.coerceAtLeast(1)
-        val stepX = (w / 24).coerceAtLeast(1)
-        val stepY = (h / 24).coerceAtLeast(1)
+        return extractDominantColorFromPixels(w, h) { x, y -> image.getRGB(x, y) }
+    }
+
+    private inline fun extractDominantColorFromPixels(
+        width: Int,
+        height: Int,
+        pixelArgb: (x: Int, y: Int) -> Int
+    ): Color? {
+        val stepX = (width / 24).coerceAtLeast(1)
+        val stepY = (height / 24).coerceAtLeast(1)
         val buckets = HashMap<Int, Pair<Double, Int>>()
 
         var y = 0
-        while (y < h) {
+        while (y < height) {
             var x = 0
-            while (x < w) {
-                val argb = image.getRGB(x, y)
+            while (x < width) {
+                val argb = pixelArgb(x, y)
                 val a = (argb ushr 24) and 0xFF
                 if (a >= 128) {
                     val hsl = rgbToHsl(argb)

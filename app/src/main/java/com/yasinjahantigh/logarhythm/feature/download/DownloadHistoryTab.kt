@@ -30,6 +30,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -99,11 +102,61 @@ fun DownloadHistoryTab(
         history.filter { it.status == DownloadStatus.CANCELLED }.sortedByDescending { it.updatedAt }
     }
     var statusFilter by remember { mutableStateOf<DownloadStatus?>(null) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    var pendingRemoveItem by remember { mutableStateOf<DownloadItem?>(null) }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text(stringResource(R.string.download_clear_finished_confirm_title)) },
+            text = { Text(stringResource(R.string.download_clear_finished_confirm_msg)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearConfirm = false
+                        onClearFinished()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text(stringResource(R.string.btn_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    pendingRemoveItem?.let { itemToRemove ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveItem = null },
+            title = { Text(stringResource(R.string.download_remove_confirm_title)) },
+            text = { Text(stringResource(R.string.download_remove_confirm_msg, itemToRemove.title)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRemoveItem = null
+                        onRemove(itemToRemove)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text(stringResource(R.string.btn_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveItem = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
 
     val showActive = statusFilter == null || statusFilter == DownloadStatus.DOWNLOADING
     val showFailed = statusFilter == null || statusFilter == DownloadStatus.FAILED
     val showSaved = statusFilter == null || statusFilter == DownloadStatus.SAVED
     val showCancelled = statusFilter == null || statusFilter == DownloadStatus.CANCELLED
+    val hasVisibleItems = (showActive && activeItems.isNotEmpty()) ||
+        (showFailed && failedItems.isNotEmpty()) ||
+        (showSaved && savedItems.isNotEmpty()) ||
+        (showCancelled && cancelledItems.isNotEmpty())
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -115,7 +168,7 @@ fun DownloadHistoryTab(
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item(key = "history_header") {
+        item(key = "history_header", contentType = "history_header") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -129,7 +182,7 @@ fun DownloadHistoryTab(
                     )
                     if (history.any { it.isFinished }) {
                         TextButton(
-                            onClick = onClearFinished,
+                            onClick = { showClearConfirm = true },
                             modifier = Modifier.testTag("download_clear_finished_button")
                         ) {
                             Text(text = stringResource(R.string.download_history_clear))
@@ -178,11 +231,28 @@ fun DownloadHistoryTab(
                 }
             }
         }
+        if (!hasVisibleItems) {
+            item(key = "history_filtered_empty", contentType = "empty_state") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.download_filter_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
         if (showActive && activeItems.isNotEmpty()) {
-            item(key = "section_active") {
+            item(key = "section_active", contentType = "group_header") {
                 DownloadGroupHeader(title = stringResource(R.string.download_group_active, activeItems.size))
             }
-            items(activeItems, key = { it.id }) { item ->
+            items(activeItems, key = { it.id }, contentType = { "history_item" }) { item ->
                 DownloadHistoryItem(
                     item = item,
                     onPlay = onPlay,
@@ -190,21 +260,21 @@ fun DownloadHistoryTab(
                     onShare = onShare,
                     onCancel = onCancel,
                     onRetry = onRetry,
-                    onRemove = onRemove,
+                    onRemove = { pendingRemoveItem = it },
                     onEditTags = onEditTags,
                     onInspect = onInspect
                 )
             }
         }
         if (showFailed && failedItems.isNotEmpty()) {
-            item(key = "section_failed") {
+            item(key = "section_failed", contentType = "group_header") {
                 DownloadGroupHeader(
                     title = stringResource(R.string.download_group_failed, failedItems.size),
                     actionLabel = if (onRetryAllFailed != null) stringResource(R.string.download_retry_all_failed) else null,
                     onAction = onRetryAllFailed
                 )
             }
-            items(failedItems, key = { it.id }) { item ->
+            items(failedItems, key = { it.id }, contentType = { "history_item" }) { item ->
                 DownloadHistoryItem(
                     item = item,
                     onPlay = onPlay,
@@ -212,17 +282,17 @@ fun DownloadHistoryTab(
                     onShare = onShare,
                     onCancel = onCancel,
                     onRetry = onRetry,
-                    onRemove = onRemove,
+                    onRemove = { pendingRemoveItem = it },
                     onEditTags = onEditTags,
                     onInspect = onInspect
                 )
             }
         }
         if (showSaved && savedItems.isNotEmpty()) {
-            item(key = "section_completed") {
+            item(key = "section_completed", contentType = "group_header") {
                 DownloadGroupHeader(title = stringResource(R.string.download_group_saved, savedItems.size))
             }
-            items(savedItems, key = { it.id }) { item ->
+            items(savedItems, key = { it.id }, contentType = { "history_item" }) { item ->
                 DownloadHistoryItem(
                     item = item,
                     onPlay = onPlay,
@@ -230,17 +300,17 @@ fun DownloadHistoryTab(
                     onShare = onShare,
                     onCancel = onCancel,
                     onRetry = onRetry,
-                    onRemove = onRemove,
+                    onRemove = { pendingRemoveItem = it },
                     onEditTags = onEditTags,
                     onInspect = onInspect
                 )
             }
         }
         if (showCancelled && cancelledItems.isNotEmpty()) {
-            item(key = "section_cancelled") {
+            item(key = "section_cancelled", contentType = "group_header") {
                 DownloadGroupHeader(title = stringResource(R.string.download_group_cancelled, cancelledItems.size))
             }
-            items(cancelledItems, key = { it.id }) { item ->
+            items(cancelledItems, key = { it.id }, contentType = { "history_item" }) { item ->
                 DownloadHistoryItem(
                     item = item,
                     onPlay = onPlay,
@@ -248,7 +318,7 @@ fun DownloadHistoryTab(
                     onShare = onShare,
                     onCancel = onCancel,
                     onRetry = onRetry,
-                    onRemove = onRemove,
+                    onRemove = { pendingRemoveItem = it },
                     onEditTags = onEditTags,
                     onInspect = onInspect
                 )
@@ -304,12 +374,17 @@ private fun DownloadHistoryItem(
         else -> BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
     }
 
+    val relativeTime = remember(item.createdAt) {
+        DateUtils.getRelativeTimeSpanString(item.createdAt).toString()
+    }
+    val shapes = MaterialTheme.shapes
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (onInspect != null) Modifier.clickable { onInspect(item) } else Modifier)
             .testTag("download_history_${item.id}"),
-        shape = RoundedCornerShape(18.dp),
+        shape = shapes.medium,
         border = cardBorder,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -324,9 +399,9 @@ private fun DownloadHistoryItem(
                 fallbackKey = item.title,
                 modifier = Modifier
                     .size(52.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(shapes.small)
                     .then(if (onInspect != null) Modifier.clickable { onInspect(item) } else Modifier),
-                shape = RoundedCornerShape(14.dp),
+                shape = shapes.small,
                 contentDescription = stringResource(R.string.cd_artwork, item.title)
             )
             Spacer(modifier = Modifier.width(12.dp))
@@ -350,7 +425,7 @@ private fun DownloadHistoryItem(
                     StatusBadge(item)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = DateUtils.getRelativeTimeSpanString(item.createdAt).toString(),
+                        text = relativeTime,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -502,7 +577,7 @@ private fun StatusBadge(item: DownloadItem) {
         DownloadStatus.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.onSecondaryContainer
     }
-    Surface(shape = RoundedCornerShape(8.dp), color = container, contentColor = content) {
+    Surface(shape = MaterialTheme.shapes.extraSmall, color = container, contentColor = content) {
         Text(
             text = downloadStatusLabel(item),
             style = MaterialTheme.typography.labelSmall,

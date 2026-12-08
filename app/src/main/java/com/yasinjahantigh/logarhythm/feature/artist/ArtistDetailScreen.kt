@@ -49,6 +49,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,13 +61,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -128,6 +136,9 @@ fun ArtistDetailScreen(
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
     var showEditPhotoSheet by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     val mediaStoreConsent = rememberMediaStoreConsent()
 
     LaunchedEffect(selectedTab) {
@@ -144,36 +155,97 @@ fun ArtistDetailScreen(
         tracks.associateBy { normalizeTrackTitleForMatch(it.title) }
     }
 
+    val normalizedLocalTrackPairs = remember(tracks) {
+        tracks.mapNotNull { local ->
+            val key = normalizeTrackTitleForMatch(local.title)
+            if (key.length >= 3) key to local else null
+        }
+    }
+
+    val onlineLocalMatches = remember(onlineTracks, localTracksByNormalizedTitle, normalizedLocalTrackPairs) {
+        HashMap<String, Track?>(onlineTracks.size).apply {
+            for (res in onlineTracks) {
+                put(
+                    res.url,
+                    findMatchingLocalTrack(
+                        onlineTitle = res.title,
+                        localByNormalizedTitle = localTracksByNormalizedTitle,
+                        normalizedLocalPairs = normalizedLocalTrackPairs
+                    )
+                )
+            }
+        }
+    }
+
+    val filteredOnlineTracks = remember(onlineTracks, onlineFilterQuery) {
+        val q = onlineFilterQuery.trim()
+        if (q.isEmpty()) onlineTracks
+        else onlineTracks.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.album.contains(q, ignoreCase = true)
+        }
+    }
+
+    val missingOnlineTracks = remember(filteredOnlineTracks, onlineLocalMatches, historyByUrl) {
+        filteredOnlineTracks.filter { res ->
+            val hasLocal = onlineLocalMatches[res.url] != null
+            val dlStatus = historyByUrl[res.url]?.status
+            !hasLocal &&
+                dlStatus != DownloadStatus.SAVED &&
+                dlStatus != DownloadStatus.QUEUED &&
+                dlStatus != DownloadStatus.DOWNLOADING &&
+                dlStatus != DownloadStatus.SAVING
+        }
+    }
+
     if (selectedTrackForMenu != null) {
         val menuTrack = selectedTrackForMenu!!
+        val validAlbum = menuTrack.album.cleanMetaOrNull()
+        val validAlbumArtist = menuTrack.albumArtist.cleanMetaOrNull() ?: menuTrack.artist.cleanMetaOrNull()
+        val validArtist = menuTrack.artist.cleanMetaOrNull()
         SongMenuBottomSheet(
             track = menuTrack,
             onDismissRequest = { selectedTrackForMenu = null },
-            onPlayNext = { viewModel.playNext(menuTrack) },
-            onAddToQueue = { viewModel.addToQueue(menuTrack) },
+            onPlayNext = {
+                viewModel.playNext(menuTrack)
+                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.playing_next)) }
+            },
+            onAddToQueue = {
+                viewModel.addToQueue(menuTrack)
+                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.added_to_queue)) }
+            },
             onAddToPlaylist = { showAddToPlaylistDialog = true },
-            onGoToAlbum = if (onNavigateToAlbum != null && menuTrack.album.isNotBlank() && menuTrack.album != "Unknown Album") {
-                { onNavigateToAlbum(menuTrack.album, menuTrack.albumArtist.ifBlank { menuTrack.artist }) }
+            onGoToAlbum = if (onNavigateToAlbum != null && validAlbum != null && validAlbumArtist != null) {
+                { onNavigateToAlbum(validAlbum, validAlbumArtist) }
             } else null,
-            onGoToArtist = if (onNavigateToArtist != null && menuTrack.artist.isNotBlank() && menuTrack.artist != "Unknown Artist") {
+            onGoToArtist = if (onNavigateToArtist != null && validArtist != null) {
                 { artistName -> onNavigateToArtist(artistName) }
             } else null,
             onDeleteTrack = {
                 mediaStoreConsent.delete(menuTrack, onApproved = { approvedTrack ->
                     viewModel.deleteTrack(approvedTrack) { deleted ->
-                        Toast.makeText(
-                            context,
-                            context.getString(if (deleted) R.string.song_deleted else R.string.track_delete_failed),
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                context.getString(if (deleted) R.string.song_deleted else R.string.track_delete_failed)
+                            )
+                        }
                     }
                 }, onCancelled = {
-                    Toast.makeText(context, context.getString(R.string.track_delete_failed), Toast.LENGTH_SHORT).show()
+                    scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.track_delete_failed)) }
                 })
             },
             onHideTrack = {
                 viewModel.hideTrack(menuTrack)
-                Toast.makeText(context, context.getString(R.string.track_hidden_toast, menuTrack.title), Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    val result = snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.track_hidden_toast, menuTrack.title),
+                        actionLabel = context.getString(R.string.action_undo),
+                        duration = SnackbarDuration.Short
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        viewModel.unhideTrack(menuTrack.id)
+                    }
+                }
             }
         )
     }
@@ -186,7 +258,9 @@ fun ArtistDetailScreen(
             onSelectPlaylist = { playlist ->
                 playlistViewModel.addTrackToPlaylist(playlist.id, targetTrack.id)
                 showAddToPlaylistDialog = false
-                Toast.makeText(context, context.getString(R.string.added_to_playlist, playlist.name), Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(R.string.added_to_playlist, playlist.name))
+                }
             },
             onCreatePlaylist = { name ->
                 playlistViewModel.createPlaylist(name)
@@ -194,13 +268,7 @@ fun ArtistDetailScreen(
         )
     }
 
-    val displayArtistName = if (viewModel.artistName.isBlank() ||
-        viewModel.artistName.equals("<unknown>", ignoreCase = true) ||
-        viewModel.artistName.equals("unknown", ignoreCase = true) ||
-        viewModel.artistName.equals("null", ignoreCase = true)
-    ) {
-        stringResource(R.string.unknown_artist)
-    } else viewModel.artistName
+    val displayArtistName = viewModel.artistName.cleanMetaOrNull() ?: stringResource(R.string.unknown_artist)
 
     if (showEditPhotoSheet) {
         EditArtistPhotoSheet(
@@ -245,10 +313,10 @@ fun ArtistDetailScreen(
     }
 
     inspectedOnlineTrack?.let { result ->
-        val localMatch = findMatchingLocalTrack(
+        val localMatch = onlineLocalMatches[result.url] ?: findMatchingLocalTrack(
             onlineTitle = result.title,
             localByNormalizedTitle = localTracksByNormalizedTitle,
-            allLocalTracks = tracks
+            normalizedLocalPairs = normalizedLocalTrackPairs
         )
         val activeItem = historyByUrl[result.url]
         val pKey = viewModel.previewKeyFor(result)
@@ -279,6 +347,12 @@ fun ArtistDetailScreen(
         modifier = modifier
             .fillMaxSize()
             .testTag("artist_detail_screen"),
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = LocalPlaybackBottomPadding.current)
+            )
+        },
         contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
     ) { innerPadding ->
         val bottomPadding = LocalPlaybackBottomPadding.current
@@ -318,7 +392,10 @@ fun ArtistDetailScreen(
                         topEndAction = {
                             if (isFollowed) {
                                 FilledTonalButton(
-                                    onClick = viewModel::toggleFollow,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        viewModel.toggleFollow()
+                                    },
                                     shape = RoundedCornerShape(50),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                                 ) {
@@ -329,7 +406,10 @@ fun ArtistDetailScreen(
                                 }
                             } else {
                                 OutlinedButton(
-                                    onClick = viewModel::toggleFollow,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        viewModel.toggleFollow()
+                                    },
                                     shape = RoundedCornerShape(50),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                                 ) {
@@ -486,7 +566,7 @@ fun ArtistDetailScreen(
                                 IconButton(
                                     onClick = { viewModel.loadOnlineCatalog(force = true) },
                                     enabled = !onlineLoading,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Refresh,
@@ -619,31 +699,7 @@ fun ArtistDetailScreen(
                         }
 
                         if (onlineTracks.isNotEmpty()) {
-                            val filteredOnlineTracks = if (onlineFilterQuery.isBlank()) {
-                                onlineTracks
-                            } else {
-                                val q = onlineFilterQuery.trim()
-                                onlineTracks.filter {
-                                    it.title.contains(q, ignoreCase = true) ||
-                                        it.album.contains(q, ignoreCase = true)
-                                }
-                            }
-
-                            val missingOnlineTracks = filteredOnlineTracks.filter { res ->
-                                val hasLocal = findMatchingLocalTrack(
-                                    onlineTitle = res.title,
-                                    localByNormalizedTitle = localTracksByNormalizedTitle,
-                                    allLocalTracks = tracks
-                                ) != null
-                                val dlStatus = historyByUrl[res.url]?.status
-                                !hasLocal &&
-                                    dlStatus != DownloadStatus.SAVED &&
-                                    dlStatus != DownloadStatus.QUEUED &&
-                                    dlStatus != DownloadStatus.DOWNLOADING &&
-                                    dlStatus != DownloadStatus.SAVING
-                            }
-
-                            item(key = "online_tracks_header") {
+                            item(key = "online_tracks_header", contentType = "section_header") {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -661,11 +717,11 @@ fun ArtistDetailScreen(
                                         FilledTonalButton(
                                             onClick = {
                                                 viewModel.downloadOnlineBatch(missingOnlineTracks) { count ->
-                                                    Toast.makeText(
-                                                        context,
-                                                        context.getString(R.string.artist_online_batch_queued_toast, count),
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar(
+                                                            context.getString(R.string.artist_online_batch_queued_toast, count)
+                                                        )
+                                                    }
                                                 }
                                             },
                                             shape = CircleShape,
@@ -691,7 +747,7 @@ fun ArtistDetailScreen(
                             }
 
                             if (onlineTracks.size > 10) {
-                                item(key = "online_tracks_filter") {
+                                item(key = "online_tracks_filter", contentType = "filter_bar") {
                                     OutlinedTextField(
                                         value = onlineFilterQuery,
                                         onValueChange = { onlineFilterQuery = it },
@@ -715,7 +771,7 @@ fun ArtistDetailScreen(
                                             }
                                         } else null,
                                         singleLine = true,
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = MaterialTheme.shapes.small,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -725,13 +781,10 @@ fun ArtistDetailScreen(
 
                             items(
                                 items = filteredOnlineTracks,
-                                key = { "online_trk_${it.source.raw}_${it.id}" }
+                                key = { "online_trk_${it.source.raw}_${it.id}" },
+                                contentType = { "online_track_row" }
                             ) { result ->
-                                val localMatch = findMatchingLocalTrack(
-                                    onlineTitle = result.title,
-                                    localByNormalizedTitle = localTracksByNormalizedTitle,
-                                    allLocalTracks = tracks
-                                )
+                                val localMatch = onlineLocalMatches[result.url]
                                 val previewKey = viewModel.previewKeyFor(result)
                                 val isLocalCurrentPlaying = localMatch != null && currentTrack?.id == localMatch.id && isPlaying
                                 val isPreviewPlaying = if (localMatch != null) {
@@ -982,19 +1035,16 @@ private fun normalizeTrackTitleForMatch(raw: String): String {
 private fun findMatchingLocalTrack(
     onlineTitle: String,
     localByNormalizedTitle: Map<String, Track>,
-    allLocalTracks: List<Track>
+    normalizedLocalPairs: List<Pair<String, Track>>
 ): Track? {
     val target = normalizeTrackTitleForMatch(onlineTitle)
     if (target.isBlank()) return null
     localByNormalizedTitle[target]?.let { return it }
     if (target.length < 3) return null
-    return allLocalTracks.firstOrNull { local ->
-        val localKey = normalizeTrackTitleForMatch(local.title)
-        localKey.length >= 3 && (
-            localKey == target ||
-                com.yasinjahantigh.logarhythm.domain.download.DownloadMetadataMerge.similarity(localKey, target) >= 0.88
-            )
-    }
+    return normalizedLocalPairs.firstOrNull { (localKey, _) ->
+        localKey == target ||
+            com.yasinjahantigh.logarhythm.domain.download.DownloadMetadataMerge.similarity(localKey, target) >= 0.88
+    }?.second
 }
 
 @Composable

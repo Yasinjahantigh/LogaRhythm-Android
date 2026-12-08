@@ -13,6 +13,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,6 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yasinjahantigh.logarhythm.desktop.DesktopAppContainer
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopArtworkLoader
 import com.yasinjahantigh.logarhythm.desktop.i18n.DesktopStrings
 import com.yasinjahantigh.logarhythm.desktop.lyrics.DesktopLyricsState
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsInstrumentalDetector
@@ -80,9 +82,9 @@ fun AmbientKaraokeStage(
     title: String,
     artist: String,
     isPlaying: Boolean,
-    positionMs: Long,
+    positionProvider: () -> Long,
     durationMs: Long,
-    ambientColor: androidx.compose.ui.graphics.Color,
+    ambientColor: Color,
     lyricsState: DesktopLyricsState,
     onSeek: (Long) -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -111,7 +113,8 @@ fun AmbientKaraokeStage(
                     contentDescription = title,
                     modifier = Modifier.size(290.dp).shadow(28.dp, MaterialTheme.shapes.large, ambientColor = ambientColor),
                     shape = MaterialTheme.shapes.large,
-                    iconSize = 72.dp
+                    iconSize = 72.dp,
+                    maxDimPx = DesktopArtworkLoader.SizeBucket.LARGE.maxDimPx
                 )
                 Spacer(Modifier.height(18.dp))
                 Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold, color = Color.White, textAlign = TextAlign.Center, maxLines = 2)
@@ -122,7 +125,7 @@ fun AmbientKaraokeStage(
 
             Box(modifier = Modifier.weight(1.25f).fillMaxHeight(), contentAlignment = Alignment.Center) {
                 if (lyr != null && lyr.isSynced && lyr.lines.isNotEmpty()) {
-                    val effectivePos = positionMs + lyr.offsetMs
+                    val effectivePos = positionProvider() + lyr.offsetMs
                     val activeIdx by remember(effectivePos, lyr.lines) {
                         derivedStateOf {
                             var found = -1
@@ -159,10 +162,13 @@ fun AmbientKaraokeStage(
                             )
                         }
                         itemsIndexed(lyr.lines, key = { i, ln -> "amb_${i}_${ln.timestampMs}" }) { idx, line ->
+                            val isExplicitInstrumental = LyricsInstrumentalDetector.isInstrumentalMarker(line.text)
                             val isActive = idx == activeIdx
+                            val isDuringBreakAfterThis = activeGap?.slotIndex == idx
                             val dist = if (activeIdx < 0) 2 else abs(idx - activeIdx)
                             val alpha by animateFloatAsState(
                                 targetValue = when {
+                                    isActive && isDuringBreakAfterThis -> 0.48f
                                     isActive -> 1f
                                     dist == 1 -> 0.52f
                                     else -> 0.24f
@@ -170,34 +176,43 @@ fun AmbientKaraokeStage(
                                 animationSpec = tween(320)
                             )
                             val scale by animateFloatAsState(
-                                targetValue = if (isActive) 1.08f else 0.94f,
+                                targetValue = if (isActive && !isDuringBreakAfterThis) 1.08f else 0.94f,
                                 animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 260f)
                             )
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = line.text.ifBlank { "♪" },
-                                    fontSize = if (isActive) 34.sp else 23.sp,
-                                    lineHeight = if (isActive) 46.sp else 34.sp,
-                                    fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
-                                    color = Color.White,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .graphicsLayer {
-                                            scaleX = scale
-                                            scaleY = scale
-                                            this.alpha = alpha
-                                        }
-                                        .clip(MaterialTheme.shapes.medium)
-                                        .clickable { onSeek((line.timestampMs - lyr.offsetMs).coerceAtLeast(0L)) }
-                                        .padding(vertical = 6.dp)
-                                )
+                                if (!isExplicitInstrumental) {
+                                    Text(
+                                        text = line.text,
+                                        fontSize = if (isActive) 34.sp else 23.sp,
+                                        lineHeight = if (isActive) 46.sp else 34.sp,
+                                        fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
+                                        color = Color.White,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .graphicsLayer {
+                                                scaleX = scale
+                                                scaleY = scale
+                                                this.alpha = alpha
+                                            }
+                                            .clip(MaterialTheme.shapes.medium)
+                                            .clickable { onSeek((line.timestampMs - lyr.offsetMs).coerceAtLeast(0L)) }
+                                            .padding(vertical = 6.dp)
+                                    )
+                                }
                                 InstrumentalBreakSlot(
                                     visible = activeGap?.slotIndex == idx,
                                     progress = activeGap?.progress ?: 0f,
                                     contentDescription = strings.lyricsInstrumental
                                 )
                             }
+                        }
+                        item(key = "amb_outro_break") {
+                            InstrumentalBreakSlot(
+                                visible = activeGap?.slotIndex == -2,
+                                progress = activeGap?.progress ?: 0f,
+                                contentDescription = strings.lyricsInstrumental
+                            )
                         }
                     }
                 } else {
@@ -213,27 +228,35 @@ fun AmbientKaraokeStage(
             }
         }
 
+        val curPos = positionProvider()
         Row(
             modifier = Modifier.fillMaxWidth().widthIn(max = 680.dp).padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            IconButton(onClick = onPrevious) {
-                Icon(Icons.Filled.SkipPrevious, null, tint = Color.White)
+            DesktopTooltip(text = strings.previous) {
+                IconButton(onClick = onPrevious) {
+                    Icon(Icons.Filled.SkipPrevious, strings.previous, tint = Color.White)
+                }
             }
-            FilledIconButton(onClick = onTogglePlayPause) {
-                Icon(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, null)
+            DesktopTooltip(text = if (isPlaying) strings.pause else strings.play) {
+                FilledIconButton(onClick = onTogglePlayPause) {
+                    Icon(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (isPlaying) strings.pause else strings.play)
+                }
             }
-            IconButton(onClick = onNext) {
-                Icon(Icons.Filled.SkipNext, null, tint = Color.White)
+            DesktopTooltip(text = strings.next) {
+                IconButton(onClick = onNext) {
+                    Icon(Icons.Filled.SkipNext, strings.next, tint = Color.White)
+                }
             }
             DesktopSlimSlider(
-                value = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
+                value = (curPos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
                 onValueChange = { onSeek((it * durationMs).toLong()) },
+                hoverPreviewLabel = { frac -> formatDurationMs((frac * durationMs).toLong()) },
                 modifier = Modifier.weight(1f)
             )
             Text(
-                "${formatDurationMs(positionMs)} / ${formatDurationMs(durationMs)}",
+                "${formatDurationMs(curPos)} / ${formatDurationMs(durationMs)}",
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White.copy(alpha = 0.8f)
             )
@@ -312,7 +335,8 @@ internal fun InstrumentalBreakSlot(
             )
             Surface(
                 shape = CircleShape,
-                color = primary.copy(alpha = 0.14f)
+                color = primary.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, primary.copy(alpha = 0.28f))
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -42,8 +43,6 @@ private val ArtBrushes: List<Brush> = ArtPalette.map { (start, end) ->
     Brush.linearGradient(listOf(start, end))
 }
 
-private val DefaultArtShape = RoundedCornerShape(14.dp)
-
 private fun paletteIndexFor(key: String): Int {
     var h = 0
     for (i in key.indices) {
@@ -73,7 +72,7 @@ fun ArtworkImage(
     uri: String?,
     fallbackKey: String,
     modifier: Modifier = Modifier,
-    shape: Shape = DefaultArtShape,
+    shape: Shape = MaterialTheme.shapes.small,
     icon: ImageVector? = null,
     glyphSize: TextUnit = 22.sp,
     contentDescription: String? = null

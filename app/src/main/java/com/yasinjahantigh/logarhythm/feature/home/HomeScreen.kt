@@ -45,8 +45,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -141,15 +143,21 @@ fun HomeScreen(
     val mediaStoreConsent = rememberMediaStoreConsent()
     val emptyMoodMessage = stringResource(R.string.mood_empty)
 
-    val isLibraryEmpty = allTracks.isEmpty() && dailyMixes.isEmpty() && recentlyPlayed.isEmpty() && mostPlayed.isEmpty()
+    val isLibraryEmpty = remember(allTracks, dailyMixes, recentlyPlayed, mostPlayed) {
+        allTracks.isEmpty() && dailyMixes.isEmpty() && recentlyPlayed.isEmpty() && mostPlayed.isEmpty()
+    }
 
     var shelf by remember { mutableStateOf(JumpShelf.RECENT) }
-    val shelves: List<Pair<JumpShelf, List<Track>>> = listOf(
-        JumpShelf.RECENT to recentlyPlayed,
-        JumpShelf.NEW to recentlyAdded,
-        JumpShelf.REPEAT to onRepeat.ifEmpty { mostPlayed }
-    ).filter { it.second.isNotEmpty() }
-    val activeShelf = shelves.firstOrNull { it.first == shelf } ?: shelves.firstOrNull()
+    val shelves = remember(recentlyPlayed, recentlyAdded, onRepeat, mostPlayed) {
+        listOf(
+            JumpShelf.RECENT to recentlyPlayed,
+            JumpShelf.NEW to recentlyAdded,
+            JumpShelf.REPEAT to onRepeat.ifEmpty { mostPlayed }
+        ).filter { it.second.isNotEmpty() }
+    }
+    val activeShelf = remember(shelves, shelf) {
+        shelves.firstOrNull { it.first == shelf } ?: shelves.firstOrNull()
+    }
 
     Scaffold(
         snackbarHost = {
@@ -641,7 +649,14 @@ fun HomeScreen(
                 viewModel.hideTrack(track)
                 selectedTrackForMenu = null
                 coroutineScope.launch {
-                    snackbarHostState.showSnackbar(context.getString(R.string.track_hidden_toast, track.title))
+                    val result = snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.track_hidden_toast, track.title),
+                        actionLabel = context.getString(R.string.action_undo),
+                        duration = SnackbarDuration.Short
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        viewModel.unhideTrack(track.id)
+                    }
                 }
             }
         )

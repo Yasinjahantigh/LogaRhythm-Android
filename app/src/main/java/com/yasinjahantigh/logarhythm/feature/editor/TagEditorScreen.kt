@@ -150,7 +150,11 @@ fun TagEditorScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                items(candidates.size) { index ->
+                                items(
+                                    count = candidates.size,
+                                    key = { index -> "${candidates[index].url}_$index" },
+                                    contentType = { "cover_candidate" }
+                                ) { index ->
                                     val candidate = candidates[index]
                                     AsyncImage(
                                         model = candidate.url,

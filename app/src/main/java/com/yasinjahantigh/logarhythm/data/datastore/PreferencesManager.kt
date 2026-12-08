@@ -138,6 +138,7 @@ class PreferencesManager @Inject constructor(
     private val keyCustomBackgroundAlpha = floatPreferencesKey("key_custom_background_alpha")
     private val keyCornerRoundness = stringPreferencesKey("key_corner_roundness")
     private val keyCompactMiniPlayer = booleanPreferencesKey("key_compact_mini_player")
+    private val keyHideDesktopPromoDialog = booleanPreferencesKey("key_hide_desktop_promo_dialog")
     private val keyMinTrackLengthSec = intPreferencesKey("key_min_track_length_sec")
     private val keyExcludedFolders = stringPreferencesKey("key_excluded_folders")
     private val keyShowSystemAudio = booleanPreferencesKey("key_show_system_audio")
@@ -317,6 +318,16 @@ class PreferencesManager @Inject constructor(
     suspend fun setCompactMiniPlayer(compact: Boolean) {
         dataStore.edit { preferences ->
             preferences[keyCompactMiniPlayer] = compact
+        }
+    }
+
+    val hideDesktopPromoDialog: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[keyHideDesktopPromoDialog] ?: false
+    }.distinctUntilChanged()
+
+    suspend fun setHideDesktopPromoDialog(hide: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[keyHideDesktopPromoDialog] = hide
         }
     }
 
@@ -537,6 +548,14 @@ class PreferencesManager @Inject constructor(
     suspend fun clearRecentSearches() {
         dataStore.edit { preferences ->
             preferences.remove(keyRecentSearches)
+        }
+    }
+
+    suspend fun restoreRecentSearches(terms: List<String>) {
+        val cleaned = terms.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(15)
+        if (cleaned.isEmpty()) return
+        dataStore.edit { preferences ->
+            preferences[keyRecentSearches] = cleaned.joinToString("\n")
         }
     }
 

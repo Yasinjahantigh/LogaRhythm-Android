@@ -1376,7 +1376,12 @@ internal fun DeviceJamQuickCard(
     onJoinJam: () -> Unit,
     onLeaveJam: () -> Unit,
     onStopJam: () -> Unit,
-    onOpenJamTab: () -> Unit
+    onOpenJamTab: () -> Unit,
+    deviceName: String = "",
+    syncListening: Boolean = true,
+    autoForeground: Boolean = true,
+    onToggleListening: ((Boolean) -> Unit)? = null,
+    onToggleAutoForeground: ((Boolean) -> Unit)? = null
 ) {
     val cs = MaterialTheme.colorScheme
     val isLive = activeJam != null
@@ -1494,6 +1499,108 @@ internal fun DeviceJamQuickCard(
                     Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.sync_jam_settings_btn))
+                }
+            }
+
+            if (onToggleListening != null || onToggleAutoForeground != null) {
+                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.sync_jam_quick_settings_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurfaceVariant
+                        )
+                        if (deviceName.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = cs.surfaceContainerHighest
+                            ) {
+                                Text(
+                                    text = deviceName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onToggleListening != null) {
+                            Surface(
+                                onClick = { onToggleListening(!syncListening) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (syncListening) cs.primaryContainer.copy(alpha = 0.7f) else cs.surfaceContainer,
+                                border = BorderStroke(
+                                    0.8.dp,
+                                    if (syncListening) cs.primary.copy(alpha = 0.45f) else cs.outlineVariant.copy(alpha = 0.4f)
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (syncListening) Icons.Rounded.CheckCircle else Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        tint = if (syncListening) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.sync_toggle_listening_title),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        if (onToggleAutoForeground != null) {
+                            Surface(
+                                onClick = { onToggleAutoForeground(!autoForeground) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (autoForeground) cs.primaryContainer.copy(alpha = 0.7f) else cs.surfaceContainer,
+                                border = BorderStroke(
+                                    0.8.dp,
+                                    if (autoForeground) cs.primary.copy(alpha = 0.45f) else cs.outlineVariant.copy(alpha = 0.4f)
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (autoForeground) Icons.Rounded.CheckCircle else Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        tint = if (autoForeground) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.sync_toggle_live_title),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

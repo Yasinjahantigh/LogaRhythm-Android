@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.InetAddress
 import java.util.UUID
 
 data class DesktopSettings(
@@ -47,6 +46,14 @@ data class DesktopSettings(
     val syncLastSyncedAtMs: Long = 0L,
     val floatingWindowX: Float = -1f,
     val floatingWindowY: Float = -1f,
+    val floatingWindowWidth: Float = 368f,
+    val floatingWindowHeight: Float = 138f,
+    val windowWidth: Float = 1280f,
+    val windowHeight: Float = 840f,
+    val windowX: Float = -1f,
+    val windowY: Float = -1f,
+    val windowMaximized: Boolean = false,
+    val sidebarCollapsed: Boolean = false,
     val syncAccountId: String? = null,
     val syncAccountAuthToken: String? = null,
     val syncAccountRecoveryCode: String? = null,
@@ -94,9 +101,7 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
             if (paths.defaultMusicDir.exists()) add(paths.defaultMusicDir.absolutePath)
             if (paths.defaultDownloadsDir.exists()) add(paths.defaultDownloadsDir.absolutePath)
         }.distinct()
-        val defaultDeviceName = runCatching {
-            InetAddress.getLocalHost().hostName?.takeIf { it.isNotBlank() }
-        }.getOrNull() ?: "Windows PC"
+        val defaultDeviceName = DesktopPlatformUtils.defaultDeviceName()
 
         if (!file.isFile) {
             val initial = DesktopSettings(
@@ -168,6 +173,14 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
                 syncLastSyncedAtMs = json.optLong("syncLastSyncedAtMs", 0L),
                 floatingWindowX = json.optDouble("floatingWindowX", -1.0).toFloat(),
                 floatingWindowY = json.optDouble("floatingWindowY", -1.0).toFloat(),
+                floatingWindowWidth = json.optDouble("floatingWindowWidth", 368.0).toFloat().coerceIn(260f, 780f),
+                floatingWindowHeight = json.optDouble("floatingWindowHeight", 138.0).toFloat().coerceIn(86f, 440f),
+                windowWidth = json.optDouble("windowWidth", 1280.0).toFloat().coerceIn(1000f, 3840f),
+                windowHeight = json.optDouble("windowHeight", 840.0).toFloat().coerceIn(660f, 2160f),
+                windowX = json.optDouble("windowX", -1.0).toFloat(),
+                windowY = json.optDouble("windowY", -1.0).toFloat(),
+                windowMaximized = json.optBoolean("windowMaximized", false),
+                sidebarCollapsed = json.optBoolean("sidebarCollapsed", false),
                 syncAccountId = json.optString("syncAccountId").trim().takeIf { it.isNotBlank() },
                 syncAccountAuthToken = json.optString("syncAccountAuthToken").trim().takeIf { it.isNotBlank() },
                 syncAccountRecoveryCode = json.optString("syncAccountRecoveryCode").trim().takeIf { it.isNotBlank() },
@@ -223,6 +236,14 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
                 put("syncLastSyncedAtMs", state.syncLastSyncedAtMs)
                 put("floatingWindowX", state.floatingWindowX.toDouble())
                 put("floatingWindowY", state.floatingWindowY.toDouble())
+                put("floatingWindowWidth", state.floatingWindowWidth.toDouble())
+                put("floatingWindowHeight", state.floatingWindowHeight.toDouble())
+                put("windowWidth", state.windowWidth.toDouble())
+                put("windowHeight", state.windowHeight.toDouble())
+                put("windowX", state.windowX.toDouble())
+                put("windowY", state.windowY.toDouble())
+                put("windowMaximized", state.windowMaximized)
+                put("sidebarCollapsed", state.sidebarCollapsed)
                 put("syncAccountId", state.syncAccountId.orEmpty())
                 put("syncAccountAuthToken", state.syncAccountAuthToken.orEmpty())
                 put("syncAccountRecoveryCode", state.syncAccountRecoveryCode.orEmpty())

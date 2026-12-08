@@ -265,7 +265,11 @@ fun LyricCardShareDialog(
                                 .heightIn(max = 320.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            itemsIndexed(candidateLines) { index, line ->
+                            itemsIndexed(
+                                items = candidateLines,
+                                key = { index, line -> "${line.hashCode()}_$index" },
+                                contentType = { _, _ -> "lyric_card_line" }
+                            ) { index, line ->
                                 val checked = index in selectedIndices
                                 val canSelect = checked || LyricSelectionBudget.canAdd(candidateLines, selectedIndices, index)
                                 Surface(

@@ -7,6 +7,7 @@ import com.yasinjahantigh.logarhythm.domain.repository.StatsRepository
 import com.yasinjahantigh.logarhythm.domain.stats.ListenPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -17,7 +18,8 @@ class PlayScrobbler @Inject constructor(
     private val statsRepository: StatsRepository,
     private val preferencesManager: PreferencesManager
 ) {
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     @Volatile
     private var isPrivateSession = false
@@ -78,19 +80,20 @@ class PlayScrobbler @Inject constructor(
             val dur = if (track.durationMs > 0L) track.durationMs else durationMs
             currentDurationMs = dur
 
-            // Fallback loop detection: if position wrapped around from near-end / past-threshold
-            // back to the start (positionMs in 0..3000ms and lastKnownPositionMs >= playThresholdMs)
+            // Fallback loop detection: only if position wrapped around from near-end back to the start.
+            val nearEndThreshold = (dur * 0.80).toLong().coerceAtLeast(ListenPolicy.playThresholdMs(dur))
             if (positionMs in 0L..3_000L &&
                 dur > 10_000L &&
-                lastKnownPositionMs >= ListenPolicy.playThresholdMs(dur)
+                lastKnownPositionMs >= nearEndThreshold
             ) {
                 onTrackLooped(track.id)
             }
 
+            val wallDelta = if (lastTickTimestamp > 0L) (now - lastTickTimestamp).coerceIn(0L, 1_500L) else 500L
             val delta = if (positionMs > lastKnownPositionMs && lastKnownPositionMs >= 0L) {
-                (positionMs - lastKnownPositionMs).coerceIn(0L, 5_000L)
+                (positionMs - lastKnownPositionMs).coerceIn(0L, 1_500L)
             } else {
-                if (lastTickTimestamp > 0L) (now - lastTickTimestamp).coerceIn(0L, 1000L) else 500L
+                wallDelta.coerceIn(0L, 1_000L)
             }
             currentTrackListenedMs += delta
             if (positionMs >= 0L) {

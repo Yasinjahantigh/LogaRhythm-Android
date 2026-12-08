@@ -14,6 +14,7 @@ import com.yasinjahantigh.logarhythm.data.analytics.AppLog
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.domain.curation.TrackCuration
 import com.yasinjahantigh.logarhythm.domain.model.Track
+import com.yasinjahantigh.logarhythm.domain.playback.QueueOrder
 import com.yasinjahantigh.logarhythm.domain.repository.PlaylistRepository
 import com.yasinjahantigh.logarhythm.domain.repository.StatsRepository
 import com.yasinjahantigh.logarhythm.domain.repository.TrackRepository
@@ -57,9 +58,13 @@ class PlayerControllerImpl @Inject constructor(
     private val trackMap = mutableMapOf<String, Track>()
     private var originalQueue: List<Track> = emptyList()
     private var endlessAppendJob: Job? = null
+    @Volatile
+    private var pendingPlayNextWhenReady = false
     private var saveQueueJob: Job? = null
     private var playPrepJob: Job? = null
     private var hydrateJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var restoreJob: Job? = null
 
     private companion object {
         const val MAX_RECONNECT_ATTEMPTS = 5
@@ -119,7 +124,9 @@ class PlayerControllerImpl @Inject constructor(
     }
 
     private fun connect() {
-        if (isConnecting) return
+        if (isConnecting || mediaController != null) return
+        reconnectJob?.cancel()
+        reconnectJob = null
         isConnecting = true
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token)
@@ -148,9 +155,9 @@ class PlayerControllerImpl @Inject constructor(
 
     /** The service can be killed by the system, which leaves the controller holding a dead session. */
     private fun scheduleReconnect() {
-        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) return
+        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS || reconnectJob?.isActive == true) return
         reconnectAttempts++
-        scope.launch {
+        reconnectJob = scope.launch {
             delay(2_000L)
             connect()
         }
@@ -266,7 +273,8 @@ class PlayerControllerImpl @Inject constructor(
     }
 
     private fun restoreSavedQueue(controller: MediaController) {
-        scope.launch {
+        restoreJob?.cancel()
+        restoreJob = scope.launch {
             val restored = queuePersistenceManager.restoreQueue() ?: return@launch
             if (controller.mediaItemCount != 0 || _queue.value.isNotEmpty()) return@launch
             _queue.value = restored.tracks
@@ -456,18 +464,18 @@ class PlayerControllerImpl @Inject constructor(
 
     override fun play(list: List<Track>, startIndex: Int) {
         if (list.isEmpty()) return
+        restoreJob?.cancel()
         playPrepJob?.cancel()
         val validIndex = startIndex.coerceIn(0, list.lastIndex)
         val startTrack = list[validIndex]
         val shouldShuffle = _shuffle.value
 
-        originalQueue = list
-        _currentTrack.value = startTrack
-        _duration.value = startTrack.durationMs
-        _position.value = 0L
-        playScrobbler.onTrackChanged(startTrack.id, force = true)
-
         if (list.size <= ASYNC_MEDIA_MAP_THRESHOLD) {
+            originalQueue = list
+            _currentTrack.value = startTrack
+            _duration.value = startTrack.durationMs
+            _position.value = 0L
+            playScrobbler.onTrackChanged(startTrack.id, force = true)
             trackMap.clear()
             list.forEach { trackMap[it.id] = it }
             val targetQueue = if (shouldShuffle) {
@@ -491,7 +499,6 @@ class PlayerControllerImpl @Inject constructor(
             }
         } else {
             // Large library playback: shuffle & build MediaItems off the Main thread to avoid tap jank.
-            trackMap[startTrack.id] = startTrack
             playPrepJob = scope.launch {
                 val (targetQueue, mediaItems, newMap) = withContext(Dispatchers.Default) {
                     val map = HashMap<String, Track>((list.size * 4) / 3 + 1)
@@ -513,9 +520,14 @@ class PlayerControllerImpl @Inject constructor(
                     Triple(queue, items, map)
                 }
                 val targetIndex = if (shouldShuffle) 0 else validIndex
+                originalQueue = list
                 trackMap.clear()
                 trackMap.putAll(newMap)
                 _queue.value = targetQueue
+                _currentTrack.value = startTrack
+                _duration.value = startTrack.durationMs
+                _position.value = 0L
+                playScrobbler.onTrackChanged(startTrack.id, force = true)
                 execute { controller ->
                     controller.shuffleModeEnabled = false
                     controller.setMediaItems(mediaItems, targetIndex, 0L)
@@ -587,7 +599,11 @@ class PlayerControllerImpl @Inject constructor(
             ?: currentQueue.lastIndex
         val remaining = currentQueue.lastIndex - currentIndex
         if (!playNextWhenReady && remaining > ENDLESS_TRIGGER_REMAINING) return
-        if (endlessAppendJob?.isActive == true) return
+        if (endlessAppendJob?.isActive == true) {
+            if (playNextWhenReady) pendingPlayNextWhenReady = true
+            return
+        }
+        pendingPlayNextWhenReady = false
 
         val seedTrack = currentQueue.getOrNull(currentIndex) ?: currentQueue.last()
         val recentTailIds = currentQueue.takeLast(24).map { it.id }.toSet()
@@ -642,7 +658,9 @@ class PlayerControllerImpl @Inject constructor(
             nextBatch.forEach { trackMap[it.id] = it }
             _queue.value = updatedQueue
             liveController.addMediaItems(nextBatch.map(MediaItemMapper::toMediaItem))
-            if (playNextWhenReady && insertAt < liveController.mediaItemCount) {
+            val shouldPlayNext = playNextWhenReady || pendingPlayNextWhenReady
+            pendingPlayNextWhenReady = false
+            if (shouldPlayNext && insertAt < liveController.mediaItemCount) {
                 liveController.seekToDefaultPosition(insertAt)
                 liveController.play()
             }
@@ -691,7 +709,7 @@ class PlayerControllerImpl @Inject constructor(
             ?: visible.indexOfFirst { it.id == current.id }.coerceAtLeast(0)
         // Songs that already played stay exactly where they are; only the rest is shuffled or
         // restored, so the "Played" section never fills up with unheard tracks.
-        val newQueue = shuffleUpcoming(visible, originalQueue, current, index, enabled)
+        val newQueue = QueueOrder.shuffleUpcoming(visible, originalQueue, current, index, enabled)
         val upcoming = newQueue.drop(index + 1)
         val pos = _position.value
 
@@ -733,12 +751,47 @@ class PlayerControllerImpl @Inject constructor(
         com.yasinjahantigh.logarhythm.widget.MusicWidgetUpdater.requestUpdate(context)
     }
 
+    override fun replaceQueueKeepingCurrent(tracks: List<Track>, currentIndex: Int) {
+        if (tracks.isEmpty()) return
+        val safeIdx = currentIndex.coerceIn(0, tracks.lastIndex)
+        val targetTrack = tracks[safeIdx]
+        val current = _currentTrack.value
+        if (current == null || current.id != targetTrack.id) {
+            play(tracks, safeIdx)
+            return
+        }
+        originalQueue = tracks
+        _queue.value = tracks
+        _queueIndex.value = safeIdx
+        tracks.forEach { trackMap[it.id] = it }
+        execute { controller ->
+            val canSplice = controller.currentMediaItem?.mediaId == targetTrack.id &&
+                controller.currentMediaItemIndex in 0 until controller.mediaItemCount
+            if (canSplice) {
+                val curIdx = controller.currentMediaItemIndex
+                if (curIdx + 1 < controller.mediaItemCount) {
+                    controller.removeMediaItems(curIdx + 1, controller.mediaItemCount)
+                }
+                if (safeIdx + 1 < tracks.size) {
+                    controller.addMediaItems(
+                        curIdx + 1,
+                        tracks.subList(safeIdx + 1, tracks.size).map(MediaItemMapper::toMediaItem)
+                    )
+                }
+            } else {
+                val pos = controller.currentPosition.coerceAtLeast(0L)
+                controller.setMediaItems(tracks.map(MediaItemMapper::toMediaItem), safeIdx, pos)
+            }
+            saveQueueState()
+        }
+    }
+
     override fun playNext(track: Track) {
         if (_queue.value.isEmpty()) { play(listOf(track), 0); return }
         val currentQueue = _queue.value.toMutableList()
         val currentIndex = mediaController?.currentMediaItemIndex ?: 0
         val nextIndex = (currentIndex + 1).coerceIn(0, currentQueue.size)
-        originalQueue = insertOriginal(originalQueue, currentQueue, nextIndex, track)
+        originalQueue = QueueOrder.insertOriginal(originalQueue, currentQueue, nextIndex, track)
         currentQueue.add(nextIndex, track)
         _queue.value = currentQueue
         trackMap[track.id] = track
@@ -758,7 +811,7 @@ class PlayerControllerImpl @Inject constructor(
     override fun removeFromQueue(index: Int): Track? {
         val currentQueue = _queue.value.toMutableList()
         if (index !in currentQueue.indices) return null
-        val originalIndex = originalOccurrence(originalQueue, currentQueue, index)
+        val originalIndex = QueueOrder.originalOccurrence(originalQueue, currentQueue, index)
         originalQueue = originalQueue.filterIndexed { i, _ -> i != originalIndex }
         val removed = currentQueue.removeAt(index)
         _queue.value = currentQueue
@@ -769,7 +822,7 @@ class PlayerControllerImpl @Inject constructor(
     override fun insertIntoQueue(index: Int, track: Track) {
         val currentQueue = _queue.value.toMutableList()
         val safeIndex = index.coerceIn(0, currentQueue.size)
-        originalQueue = insertOriginal(originalQueue, currentQueue, safeIndex, track)
+        originalQueue = QueueOrder.insertOriginal(originalQueue, currentQueue, safeIndex, track)
         currentQueue.add(safeIndex, track)
         _queue.value = currentQueue
         trackMap[track.id] = track
@@ -779,10 +832,10 @@ class PlayerControllerImpl @Inject constructor(
     override fun moveQueueItem(fromIndex: Int, toIndex: Int) {
         val currentQueue = _queue.value.toMutableList()
         if (fromIndex !in currentQueue.indices || toIndex !in currentQueue.indices || fromIndex == toIndex) return
-        val originalIndex = originalOccurrence(originalQueue, currentQueue, fromIndex)
+        val originalIndex = QueueOrder.originalOccurrence(originalQueue, currentQueue, fromIndex)
         originalQueue = originalQueue.filterIndexed { i, _ -> i != originalIndex }
         val item = currentQueue.removeAt(fromIndex)
-        originalQueue = insertOriginal(originalQueue, currentQueue, toIndex, item)
+        originalQueue = QueueOrder.insertOriginal(originalQueue, currentQueue, toIndex, item)
         currentQueue.add(toIndex, item)
         _queue.value = currentQueue
         execute { it.moveMediaItem(fromIndex, toIndex); saveQueueState() }
@@ -798,6 +851,7 @@ class PlayerControllerImpl @Inject constructor(
     override fun currentQueueIndex(): Int = mediaController?.currentMediaItemIndex ?: -1
 
     override fun clearQueue() {
+        restoreJob?.cancel()
         playPrepJob?.cancel()
         originalQueue = emptyList()
         _queue.value = emptyList()

@@ -38,6 +38,13 @@ interface DesktopStrings {
     val mostPlayedTab: String
     val seeAll: String
     val takeDjControl: String
+    val jamTakeControlPromptTitle: String
+    val jamTakeControlPromptBody: (String) -> String
+    val jamTakeControlConfirm: String
+    val floatingMiniPlayer: String
+    val floatingLyrics: String
+    val featureGuideTitle: String
+    val featureGuideSubtitle: String
     val syncToCurrentLine: String
     val rewind10: String
     val forward10: String
@@ -303,6 +310,27 @@ interface DesktopStrings {
     val dlFilterFailed: (Int) -> String
     val dlFilterSaved: (Int) -> String
     val dlFiltersToggle: String
+    val collapseSidebar: String
+    val expandSidebar: String
+    val playNextInQueue: String
+    val openContainingFolder: String
+    val editTagsAction: String
+    val undoAction: String
+    val trackHiddenMessage: (String) -> String
+    val folderHiddenMessage: (String) -> String
+    val scanCompleteMessage: (Int) -> String
+    val confirmDeletePlaylistTitle: String
+    val confirmDeletePlaylistBody: (String) -> String
+    val confirmLeaveRoomTitle: String
+    val confirmLeaveRoomBody: String
+    val confirmClearQueueTitle: String
+    val confirmClearQueueBody: String
+    val speedControlUnavailableHint: String
+    val savingTags: String
+    val copyInviteCode: String
+    val copiedToClipboard: String
+    val invalidHttpsUrlHint: String
+    val systemDefaultFontLabel: String
 }
 
 val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
@@ -329,6 +357,15 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val mostPlayedTab = "Most Played"
     override val seeAll = "See all"
     override val takeDjControl = "Take DJ Control"
+    override val jamTakeControlPromptTitle = "Take Jam control?"
+    override val jamTakeControlPromptBody: (String) -> String = { host ->
+        "You don't have playback control in this Jam ($host is DJ). Would you like to take over control?"
+    }
+    override val jamTakeControlConfirm = "Take Control"
+    override val floatingMiniPlayer = "Floating Mini Player"
+    override val floatingLyrics = "Floating Lyrics"
+    override val featureGuideTitle = "Features & Guide"
+    override val featureGuideSubtitle = "Discover what LogaRhythm Desktop can do"
     override val syncToCurrentLine = "Live line"
     override val rewind10 = "Rewind 10s"
     override val forward10 = "Forward 10s"
@@ -586,6 +623,27 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val dlFilterFailed: (Int) -> String = { "Failed ($it)" }
     override val dlFilterSaved: (Int) -> String = { "Saved ($it)" }
     override val dlFiltersToggle = "Sources"
+    override val collapseSidebar = "Collapse sidebar (Ctrl+B)"
+    override val expandSidebar = "Expand sidebar (Ctrl+B)"
+    override val playNextInQueue = "Play Next"
+    override val openContainingFolder = "Open File Location"
+    override val editTagsAction = "Edit Tags"
+    override val undoAction = "Undo"
+    override val trackHiddenMessage: (String) -> String = { "Hidden \"$it\"" }
+    override val folderHiddenMessage: (String) -> String = { "Hidden folder \"$it\"" }
+    override val scanCompleteMessage: (Int) -> String = { "Library updated: $it tracks" }
+    override val confirmDeletePlaylistTitle = "Delete Playlist?"
+    override val confirmDeletePlaylistBody: (String) -> String = { "Remove playlist \"$it\"? Your audio files on disk will not be deleted." }
+    override val confirmLeaveRoomTitle = "Leave Sync Room?"
+    override val confirmLeaveRoomBody = "This device will stop syncing playback and playlists until you pair again."
+    override val confirmClearQueueTitle = "Clear Playback Queue?"
+    override val confirmClearQueueBody = "This will stop current playback and remove all queued tracks."
+    override val speedControlUnavailableHint = "Speed control is supported for MP3, M4A, AAC, and WAV tracks."
+    override val savingTags = "Saving tags..."
+    override val copyInviteCode = "Copy Code"
+    override val copiedToClipboard = "Copied to clipboard"
+    override val invalidHttpsUrlHint = "Server URL must start with https://"
+    override val systemDefaultFontLabel = "System Default"
 }
 
 val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
@@ -612,6 +670,15 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val mostPlayedTab = "پرتکرارترین‌ها"
     override val seeAll = "مشاهده همه"
     override val takeDjControl = "در دست گرفتن کنترل DJ"
+    override val jamTakeControlPromptTitle = "گرفتن کنترل جم"
+    override val jamTakeControlPromptBody: (String) -> String = { host ->
+        "شما دسترسی کنترل جم را ندارید (کنترل دست $host است). می‌خواهید دسترسی کنترل را به دست بگیرید؟"
+    }
+    override val jamTakeControlConfirm = "گرفتن کنترل"
+    override val floatingMiniPlayer = "مینی‌پلیر شناور"
+    override val floatingLyrics = "متن شناور"
+    override val featureGuideTitle = "آموزش قابلیت‌ها"
+    override val featureGuideSubtitle = "آشنایی با امکانات و قابلیت‌های نسخه دسکتاپ لوگاریتم"
     override val syncToCurrentLine = "خط فعلی"
     override val rewind10 = "۱۰ ثانیه عقب"
     override val forward10 = "۱۰ ثانیه جلو"
@@ -869,6 +936,27 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val dlFilterFailed: (Int) -> String = { "ناموفق ($it)" }
     override val dlFilterSaved: (Int) -> String = { "ذخیره‌شده ($it)" }
     override val dlFiltersToggle = "منابع"
+    override val collapseSidebar = "بستن منوی کناری (Ctrl+B)"
+    override val expandSidebar = "باز کردن منوی کناری (Ctrl+B)"
+    override val playNextInQueue = "پخش بعدی"
+    override val openContainingFolder = "نمایش در پوشه"
+    override val editTagsAction = "ویرایش تگ‌ها"
+    override val undoAction = "بازگردانی"
+    override val trackHiddenMessage: (String) -> String = { "آهنگ «$it» پنهان شد" }
+    override val folderHiddenMessage: (String) -> String = { "پوشه «$it» پنهان شد" }
+    override val scanCompleteMessage: (Int) -> String = { "کتابخانه به‌روزرسانی شد: $it آهنگ" }
+    override val confirmDeletePlaylistTitle = "حذف پلی‌لیست؟"
+    override val confirmDeletePlaylistBody: (String) -> String = { "پلی‌لیست «$it» حذف شود؟ فایل‌های صوتی روی سیستم پاک نمی‌شوند." }
+    override val confirmLeaveRoomTitle = "خروج از اتاق همگام‌سازی؟"
+    override val confirmLeaveRoomBody = "تا زمان اتصال مجدد، همگام‌سازی پخش و پلی‌لیست‌ها روی این دستگاه متوقف می‌شود."
+    override val confirmClearQueueTitle = "پاک کردن صف پخش؟"
+    override val confirmClearQueueBody = "پخش فعلی متوقف می‌شود و تمام آهنگ‌های صف حذف می‌شوند."
+    override val speedControlUnavailableHint = "تغییر سرعت برای فایل‌های MP3، M4A، AAC و WAV فعال است."
+    override val savingTags = "در حال ذخیره تگ‌ها..."
+    override val copyInviteCode = "کپی کد"
+    override val copiedToClipboard = "در کلیپ‌بورد کپی شد"
+    override val invalidHttpsUrlHint = "آدرس سرور باید با https:// شروع شود"
+    override val systemDefaultFontLabel = "پیش‌فرض سیستم"
 }
 
 fun stringsFor(language: AppLanguage): DesktopStrings = when (language) {

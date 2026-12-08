@@ -27,6 +27,8 @@ interface PlayerController {
     val equalizerState: StateFlow<EqualizerState>
 
     fun play(list: List<Track>, startIndex: Int = 0)
+    /** Replaces the queue without interrupting playback when the active track stays the same. */
+    fun replaceQueueKeepingCurrent(tracks: List<Track>, currentIndex: Int) {}
     /** Replaces the queue with a track radio while preserving the seed track position when possible. */
     fun playRadio(seedTrack: Track, similarTracks: List<Track>)
     fun pause()

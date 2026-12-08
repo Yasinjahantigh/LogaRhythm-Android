@@ -71,7 +71,11 @@ fun RecentSearchesView(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomPadding + 16.dp),
                 modifier = Modifier.fillMaxWidth().testTag("recent_searches_list")
             ) {
-                items(items = recentSearches, key = { it }) { term ->
+                items(
+                    items = recentSearches,
+                    key = { it },
+                    contentType = { "recent_search" }
+                ) { term ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

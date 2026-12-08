@@ -7,7 +7,6 @@ import androidx.lifecycle.viewModelScope
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.data.sync.SyncManager
 import com.yasinjahantigh.logarhythm.data.sync.SyncPlaylistImportSummary
-import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.repository.DownloadRepository
 import com.yasinjahantigh.logarhythm.domain.repository.TrackRepository
@@ -23,18 +22,21 @@ import com.yasinjahantigh.logarhythm.domain.sync.SyncListeningState
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPairingPayload
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPlatform
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPreferences
+import com.yasinjahantigh.logarhythm.domain.sync.SyncRoomDiff
 import com.yasinjahantigh.logarhythm.domain.sync.SyncRoomSnapshot
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackDiffItem
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
 import com.yasinjahantigh.logarhythm.domain.sync.SyncedTrackRef
 import com.yasinjahantigh.logarhythm.playback.PlayerController
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -89,7 +91,11 @@ data class SyncUiState(
     val activeJam: SyncJamSession? = null,
     val jamRole: SyncJamRole = SyncJamRole.NONE,
     val jamMissingTrack: SyncJamTrack? = null,
+    val jamMissingQueueTracks: List<SyncJamTrack> = emptyList(),
     val jamMissingOnPeers: List<String> = emptyList(),
+    val jamNextMissingOnPeers: List<String> = emptyList(),
+    val jamNextMissingTitle: String? = null,
+    val autoDownloadJamQueue: Boolean = false,
     val jamPendingAutoPlay: Boolean = false,
     val peerHistory: List<PeerHistoryItem> = emptyList(),
     val isJamBusy: Boolean = false,
@@ -123,6 +129,24 @@ class SyncViewModel @Inject constructor(
     private val _events = MutableSharedFlow<SyncToastEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<SyncToastEvent> = _events.asSharedFlow()
 
+    private var cachedMatcherKey: Triple<List<Track>, List<SyncTrackMatcher.FolderFileEntry>, List<String>>? = null
+    private var cachedMatcherIndex: SyncTrackMatcher.Index? = null
+
+    private fun getOrBuildMatcher(
+        localTracks: List<Track>,
+        folderFiles: List<SyncTrackMatcher.FolderFileEntry>,
+        downloads: List<com.yasinjahantigh.logarhythm.domain.model.DownloadItem>
+    ): SyncTrackMatcher.Index {
+        val activeKeys = downloads.filter { it.isActive }.map { "${it.id}:${it.artist}:${it.title}" }
+        val key = Triple(localTracks, folderFiles, activeKeys)
+        val existing = cachedMatcherIndex
+        if (existing != null && cachedMatcherKey == key) return existing
+        return SyncTrackMatcher.buildIndex(localTracks, folderFiles, downloads).also {
+            cachedMatcherKey = key
+            cachedMatcherIndex = it
+        }
+    }
+
     val uiState: StateFlow<SyncUiState> = combine(
         syncManager.state,
         preferencesManager.syncPreferences,
@@ -132,12 +156,12 @@ class SyncViewModel @Inject constructor(
     ) { runtime, prefs, localTracks, downloads, currentTrack ->
         val selfId = syncManager.deviceId
         val peers = runtime.room?.devices?.filter { it.deviceId != selfId }.orEmpty()
-        val matcher = SyncTrackMatcher.buildIndex(localTracks, runtime.scannedFolderFiles, downloads)
+        val matcher = getOrBuildMatcher(localTracks, runtime.scannedFolderFiles, downloads)
 
         val peerListening = peers.mapNotNull { peer ->
             val ls = peer.listeningState ?: return@mapNotNull null
             if (!ls.isRecent()) return@mapNotNull null
-            val match = matcher.match(ls.artist, ls.title)
+            val match = matcher.match(ls.artist, ls.title, ls.durationMs)
             val key = SyncTrackMatcher.trackKey(ls.artist, ls.title)
             PeerListeningItem(
                 deviceId = peer.deviceId,
@@ -150,68 +174,28 @@ class SyncViewModel @Inject constructor(
             )
         }
 
-        val seenKeys = HashSet<String>()
-        val missing = ArrayList<SyncTrackDiffItem>()
+        val diff = SyncRoomDiff.computeRoomDiff(
+            peers = peers,
+            matcher = matcher,
+            activeJam = runtime.activeJam,
+            downloadingKeys = runtime.downloadingTrackKeys
+        )
         val owned = ArrayList<SyncTrackDiffItem>()
-        var playlistsCount = 0
-
-        for (peer in peers) {
-            playlistsCount += peer.playlists.size
-            for (t in peer.tracks) {
-                val key = SyncTrackMatcher.trackKey(t.artist, t.title)
-                if (!seenKeys.add(key)) continue
-                val match = matcher.match(t.artist, t.title)
-                val item = SyncTrackDiffItem(
-                    key = key,
-                    track = t,
-                    fromDeviceName = peer.deviceName,
-                    fromPlatform = peer.platform,
-                    isOwnedLocally = match.isOwned,
-                    matchedLocalTrackId = match.localTrackId,
-                    matchedFolderName = match.folderName,
-                    isDownloading = matcher.isDownloading(t.artist, t.title) || key in runtime.downloadingTrackKeys
-                )
-                if (item.isOwnedLocally) owned.add(item) else missing.add(item)
-            }
+        val missing = ArrayList<SyncTrackDiffItem>()
+        for (item in diff.diffTracks) {
+            if (item.isOwnedLocally) owned.add(item) else missing.add(item)
         }
-
-        val historySeen = HashSet<String>()
-        val peerHistory = peers.flatMap { peer ->
-            peer.recentHistory.map { h -> Triple(peer, h, "${h.playedAtMs}|${SyncTrackMatcher.trackKey(h.artist, h.title)}") }
-        }.sortedByDescending { it.second.playedAtMs }
-            .mapNotNull { (peer, h, dedup) ->
-                val k = SyncTrackMatcher.trackKey(h.artist, h.title)
-                if (k.isBlank() || !historySeen.add(dedup)) return@mapNotNull null
-                val m = matcher.match(h.artist, h.title, h.durationMs)
-                PeerHistoryItem(
-                    key = k,
-                    entry = h,
-                    fromDeviceName = peer.deviceName,
-                    fromPlatform = peer.platform,
-                    matchedLocalTrackId = m.localTrackId,
-                    isDownloading = matcher.isDownloading(h.artist, h.title) || k in runtime.downloadingTrackKeys
-                )
-            }.take(30)
-
-        val jam = runtime.activeJam
-        val jamMissingOnPeers = if (jam != null) {
-            peers.filter { peer ->
-                if (peer.tracks.isEmpty()) return@filter false
-                val asLocal = peer.tracks.mapIndexed { idx, ref ->
-                    Track(
-                        id = "p_$idx",
-                        title = ref.title,
-                        artist = ref.artist,
-                        album = ref.album,
-                        durationMs = ref.durationMs,
-                        artworkUri = null,
-                        sourceType = SourceType.LOCAL,
-                        uri = ""
-                    )
-                }
-                SyncTrackMatcher.buildIndex(asLocal).match(jam.track.artist, jam.track.title, jam.track.durationMs).localTrackId == null
-            }.map { it.deviceName }
-        } else emptyList()
+        val playlistsCount = peers.sumOf { it.playlists.size }
+        val peerHistory = diff.peerHistory.map { h ->
+            PeerHistoryItem(
+                key = h.key,
+                entry = h.entry,
+                fromDeviceName = h.fromDeviceName,
+                fromPlatform = h.fromPlatform,
+                matchedLocalTrackId = h.matchedLocalTrackId,
+                isDownloading = h.isDownloading
+            )
+        }
 
         SyncUiState(
             prefs = prefs,
@@ -241,13 +225,18 @@ class SyncViewModel @Inject constructor(
             activeJam = runtime.activeJam,
             jamRole = runtime.jamRole,
             jamMissingTrack = runtime.jamMissingTrack,
-            jamMissingOnPeers = jamMissingOnPeers,
+            jamMissingQueueTracks = runtime.jamMissingQueueTracks,
+            jamMissingOnPeers = diff.jamMissingSummary.missingOnPeers,
+            jamNextMissingOnPeers = diff.jamMissingSummary.nextMissingOnPeers,
+            jamNextMissingTitle = diff.jamMissingSummary.nextMissingTitle,
+            autoDownloadJamQueue = runtime.autoDownloadJamQueue,
             jamPendingAutoPlay = runtime.jamPendingAutoPlay,
             peerHistory = peerHistory,
             isJamBusy = runtime.isJamBusy,
             hasCurrentLocalTrack = currentTrack != null
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default)
+        .stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = SyncUiState(

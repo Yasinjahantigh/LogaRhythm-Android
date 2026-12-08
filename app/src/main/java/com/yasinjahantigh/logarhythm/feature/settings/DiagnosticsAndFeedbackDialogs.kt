@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -547,13 +548,32 @@ fun DiagnosticLogViewerSheet(
                     Text(stringResource(R.string.diagnostic_logs_copy))
                 }
 
-                IconButton(
-                    onClick = {
-                        onClearLogs()
-                        reloadKey++
-                        Toast.makeText(context, context.getString(R.string.diagnostic_logs_cleared_toast), Toast.LENGTH_SHORT).show()
-                    }
-                ) {
+                var showClearLogsConfirm by remember { mutableStateOf(false) }
+                if (showClearLogsConfirm) {
+                    AlertDialog(
+                        onDismissRequest = { showClearLogsConfirm = false },
+                        title = { Text(stringResource(R.string.diagnostics_clear_confirm_title)) },
+                        text = { Text(stringResource(R.string.diagnostics_clear_confirm_msg)) },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    showClearLogsConfirm = false
+                                    onClearLogs()
+                                    reloadKey++
+                                    Toast.makeText(context, context.getString(R.string.diagnostic_logs_cleared_toast), Toast.LENGTH_SHORT).show()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                            ) { Text(stringResource(R.string.btn_delete)) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showClearLogsConfirm = false }) {
+                                Text(stringResource(R.string.cancel))
+                            }
+                        }
+                    )
+                }
+
+                IconButton(onClick = { showClearLogsConfirm = true }) {
                     Icon(
                         imageVector = Icons.Filled.DeleteOutline,
                         contentDescription = stringResource(R.string.diagnostic_logs_clear),

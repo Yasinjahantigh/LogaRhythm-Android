@@ -109,7 +109,11 @@ fun LrcLineEditorSheet(
                     .heightIn(max = 380.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(editableLines) { idx, line ->
+                itemsIndexed(
+                    items = editableLines,
+                    key = { idx, line -> "${line.timestampMs}_$idx" },
+                    contentType = { _, _ -> "lrc_editor_line" }
+                ) { idx, line ->
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh

@@ -112,6 +112,16 @@ class StreamPreviewPlayer @Inject constructor(
         }
     }
 
+    fun release() {
+        loadJob?.cancel()
+        loadJob = null
+        _state.value = StreamPreviewState()
+        mainHandler.post {
+            player?.release()
+            player = null
+        }
+    }
+
     private suspend fun resolvePreviewUrl(result: DownloadSearchResult): String? {
         if (result.source == DownloadSource.DEEZER) {
             fetchDeezerPreview(result.id)?.let { return it }

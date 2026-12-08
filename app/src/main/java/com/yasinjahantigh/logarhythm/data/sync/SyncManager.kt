@@ -12,11 +12,12 @@ import com.yasinjahantigh.logarhythm.data.download.metadata.ItunesClient
 import com.yasinjahantigh.logarhythm.data.download.metadata.MetadataResolver
 import com.yasinjahantigh.logarhythm.data.sources.LrclibLyricsSource
 import com.yasinjahantigh.logarhythm.domain.download.DownloadMetadataMerge
+import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsMatchScorer
+import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsMismatch
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsQuery
 import com.yasinjahantigh.logarhythm.domain.model.DownloadResultKind
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
-import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.repository.DownloadRepository
 import com.yasinjahantigh.logarhythm.domain.repository.PlaylistRepository
@@ -36,6 +37,7 @@ import com.yasinjahantigh.logarhythm.domain.sync.SyncPairingPayload
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPlayEventDto
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPreferences
 import com.yasinjahantigh.logarhythm.domain.sync.SyncRemoteCommand
+import com.yasinjahantigh.logarhythm.domain.sync.SyncRoomDiff
 import com.yasinjahantigh.logarhythm.domain.sync.SyncRoomSnapshot
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackTagRef
@@ -137,7 +139,7 @@ class SyncManager @Inject constructor(
     private val _controlledRemoteDeviceId = MutableStateFlow<String?>(null)
     val controlledRemoteDeviceId: StateFlow<String?> = _controlledRemoteDeviceId.asStateFlow()
 
-    private val remoteCoverCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val remoteCoverCache = android.util.LruCache<String, String>(256)
 
     fun selectRemoteDevice(deviceId: String?) {
         _controlledRemoteDeviceId.value = deviceId
@@ -147,7 +149,7 @@ class SyncManager @Inject constructor(
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank()) return null
         val key = SyncTrackMatcher.trackKey(artist, cleanTitle)
-        remoteCoverCache[key]?.let { return it.ifBlank { null } }
+        remoteCoverCache.get(key)?.let { return it.ifBlank { null } }
         val query = listOf(artist.trim(), cleanTitle).filter { it.isNotBlank() }.joinToString(" ")
         val found = runCatching {
             itunesClient.searchDownload(query, limit = 1)
@@ -156,7 +158,7 @@ class SyncManager @Inject constructor(
                 ?.trim()
                 ?.takeIf { it.startsWith("https://") }
         }.getOrNull()
-        remoteCoverCache[key] = found.orEmpty()
+        remoteCoverCache.put(key, found.orEmpty())
         return found
     }
 
@@ -203,7 +205,9 @@ class SyncManager @Inject constructor(
     private var pendingAutoPlayJamKey: String? = null
 
     @Volatile
-    private var uiForegroundCount: Int = 0
+    private var lastAppliedJamRev: Long = 0L
+
+    private val uiForegroundCount = java.util.concurrent.atomic.AtomicInteger(0)
 
     @Volatile
     private var playbackServiceActive: Boolean = false
@@ -212,7 +216,7 @@ class SyncManager @Inject constructor(
     private var keepAliveServiceActive: Boolean = false
 
     private fun shouldRunPolling(): Boolean =
-        uiForegroundCount > 0 || playbackServiceActive || keepAliveServiceActive
+        uiForegroundCount.get() > 0 || playbackServiceActive || keepAliveServiceActive
 
     private fun updateConnectionHealth(
         isPaired: Boolean,
@@ -253,7 +257,7 @@ class SyncManager @Inject constructor(
     }
 
     fun onForeground() {
-        uiForegroundCount++
+        uiForegroundCount.incrementAndGet()
         SyncKeepAliveService.setRunning(appContext, false)
         scope.launch {
             val prefs = preferencesManager.syncPreferences.first()
@@ -268,11 +272,16 @@ class SyncManager @Inject constructor(
     }
 
     fun onBackground() {
-        uiForegroundCount = (uiForegroundCount - 1).coerceAtLeast(0)
-        if (uiForegroundCount > 0) return
+        val remaining = uiForegroundCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+        if (remaining > 0) return
         scope.launch {
             val prefs = preferencesManager.syncPreferences.first()
-            if (prefs.isPaired && prefs.autoSyncForeground && prefs.backgroundSyncKeepAlive && !playbackServiceActive) {
+            if (uiForegroundCount.get() == 0 &&
+                prefs.isPaired &&
+                prefs.autoSyncForeground &&
+                prefs.backgroundSyncKeepAlive &&
+                !playbackServiceActive
+            ) {
                 SyncKeepAliveService.setRunning(appContext, true)
             }
             if (!shouldRunPolling()) {
@@ -291,7 +300,7 @@ class SyncManager @Inject constructor(
         playbackServiceActive = false
         scope.launch {
             val prefs = preferencesManager.syncPreferences.first()
-            if (uiForegroundCount == 0 && prefs.isPaired && prefs.autoSyncForeground && prefs.backgroundSyncKeepAlive) {
+            if (uiForegroundCount.get() == 0 && prefs.isPaired && prefs.autoSyncForeground && prefs.backgroundSyncKeepAlive) {
                 SyncKeepAliveService.setRunning(appContext, true)
             } else if (!shouldRunPolling()) {
                 stopPollingLoops()
@@ -630,20 +639,25 @@ class SyncManager @Inject constructor(
         val prefs = preferencesManager.syncPreferences.first()
         val roomId = prefs.roomId ?: return false
         val secret = keyStore.loadSecret() ?: return false
-        return when (val res = apiClient.pull(activeBaseUrl(prefs), roomId, secret, deviceId = deviceId)) {
-            is SyncApiResult.Success -> {
-                preferencesManager.setSyncLastSyncedAt(res.data.serverTimeMs)
-                _state.update { it.copy(room = res.data.room) }
-                updateConnectionHealth(isPaired = true, success = true)
-                onRoomReceived(res.data.room)
-                handleIncomingCommands(res.data.pendingCommands)
-                true
-            }
-            is SyncApiResult.Failure -> {
-                updateConnectionHealth(isPaired = true, success = false, errorKind = res.kind, detail = res.detail)
-                false
+        val (success, room, pendingCommands) = syncMutex.withLock {
+            when (val res = apiClient.pull(activeBaseUrl(prefs), roomId, secret, deviceId = deviceId)) {
+                is SyncApiResult.Success -> {
+                    preferencesManager.setSyncLastSyncedAt(res.data.serverTimeMs)
+                    _state.update { it.copy(room = res.data.room) }
+                    updateConnectionHealth(isPaired = true, success = true)
+                    Triple(true, res.data.room, res.data.pendingCommands)
+                }
+                is SyncApiResult.Failure -> {
+                    updateConnectionHealth(isPaired = true, success = false, errorKind = res.kind, detail = res.detail)
+                    Triple(false, null, emptyList())
+                }
             }
         }
+        if (success && room != null) {
+            onRoomReceived(room)
+            handleIncomingCommands(pendingCommands)
+        }
+        return success
     }
 
     private suspend fun handleIncomingCommands(commands: List<SyncRemoteCommand>) {
@@ -902,7 +916,7 @@ class SyncManager @Inject constructor(
         val localTracks = trackRepository.getAllTracks().first()
         val activeDownloads = downloadRepository.observeHistory().first()
         val index = SyncTrackMatcher.buildIndex(localTracks, _state.value.scannedFolderFiles, activeDownloads)
-        if (index.match(track.artist, track.title).isOwned || index.isDownloading(track.artist, track.title)) {
+        if (index.match(track.artist, track.title, track.durationMs).isOwned || index.isDownloading(track.artist, track.title)) {
             return false
         }
 
@@ -930,7 +944,7 @@ class SyncManager @Inject constructor(
             val index = SyncTrackMatcher.buildIndex(localTracks, _state.value.scannedFolderFiles, activeDownloads)
 
             val pending = tracks.filter { t ->
-                !index.match(t.artist, t.title).isOwned && !index.isDownloading(t.artist, t.title)
+                !index.match(t.artist, t.title, t.durationMs).isOwned && !index.isDownloading(t.artist, t.title)
             }.take(MAX_BATCH_DOWNLOAD)
 
             val resolvedList = ArrayList<DownloadSearchResult>(pending.size)
@@ -958,7 +972,7 @@ class SyncManager @Inject constructor(
         val track = if (matchedLocalTrackId != null) {
             localTracks.firstOrNull { it.id == matchedLocalTrackId }
         } else {
-            val id = matcher.match(listening.artist, listening.title).localTrackId
+            val id = matcher.match(listening.artist, listening.title, listening.durationMs).localTrackId
             localTracks.firstOrNull { it.id == id }
         } ?: return false
 
@@ -1036,7 +1050,7 @@ class SyncManager @Inject constructor(
                     val failures = _state.value.consecutiveFailures
                     val stepDelay = when {
                         failures >= 3 -> 6_000L
-                        uiForegroundCount == 0 && !playbackServiceActive -> 3_500L
+                        uiForegroundCount.get() == 0 && !playbackServiceActive -> 3_500L
                         else -> POLL_INTERVAL_MS
                     }
                     delay(stepDelay)
@@ -1069,22 +1083,9 @@ class SyncManager @Inject constructor(
         }
     }
 
-    private fun Track.toJamTrack(): SyncJamTrack = SyncJamTrack(
-        title = title,
-        artist = artist,
-        album = album,
-        durationMs = durationMs.coerceAtLeast(0L)
-    )
-
     private fun buildCurrentQueueSnapshot(): Triple<List<SyncJamTrack>, Int, Int> {
-        val q = playerController.queue.value
-        val curIdx = playerController.queueIndex.value.coerceAtLeast(0)
-        if (q.isEmpty()) return Triple(emptyList(), 0, 0)
-        // Keep up to 35 tracks centered around current queue index so Up Next is always synced
-        val start = (curIdx - 5).coerceAtLeast(0)
-        val end = (start + 35).coerceAtMost(q.size)
-        val sliced = q.subList(start, end).map { it.toJamTrack() }
-        return Triple(sliced, (curIdx - start).coerceAtLeast(0), start)
+        val snap = SyncRoomDiff.sliceJamQueueSnapshot(playerController.queue.value, playerController.queueIndex.value)
+        return Triple(snap.tracks, snap.relativeIndex, snap.offset)
     }
 
     private fun buildCurrentListeningState(): SyncListeningState? {
@@ -1200,6 +1201,7 @@ class SyncManager @Inject constructor(
             is SyncApiResult.Success -> {
                 stopJamJobs()
                 pendingAutoPlayJamKey = null
+                lastAppliedJamRev = res.data.jam?.rev ?: 0L
                 _state.update {
                     it.copy(
                         activeJam = res.data.jam,
@@ -1236,6 +1238,7 @@ class SyncManager @Inject constructor(
                 }
                 stopJamJobs()
                 pendingAutoPlayJamKey = null
+                lastAppliedJamRev = jam.rev
                 val role = if (jam.hostDeviceId == deviceId) SyncJamRole.HOST else SyncJamRole.LISTENER
                 _state.update {
                     it.copy(
@@ -1265,6 +1268,7 @@ class SyncManager @Inject constructor(
     fun leaveLiveJam() {
         stopJamJobs()
         pendingAutoPlayJamKey = null
+        lastAppliedJamRev = 0L
         _state.update { it.copy(jamRole = SyncJamRole.NONE, jamMissingTrack = null, jamPendingAutoPlay = false) }
     }
 
@@ -1272,6 +1276,7 @@ class SyncManager @Inject constructor(
         val wasListener = _state.value.jamRole == SyncJamRole.LISTENER
         stopJamJobs()
         pendingAutoPlayJamKey = null
+        lastAppliedJamRev = 0L
         localStopLatchUntilMs = System.currentTimeMillis() + 3_500L
         if (wasListener) {
             withContext(Dispatchers.Main.immediate) {
@@ -1370,19 +1375,8 @@ class SyncManager @Inject constructor(
     }
 
     private fun peerOwnsTrack(peerTracks: List<SyncedTrackRef>, artist: String, title: String, durationMs: Long): Boolean {
-        val asLocal = peerTracks.mapIndexed { idx, ref ->
-            Track(
-                id = "peer_$idx",
-                title = ref.title,
-                artist = ref.artist,
-                album = ref.album,
-                durationMs = ref.durationMs,
-                artworkUri = null,
-                sourceType = SourceType.LOCAL,
-                uri = ""
-            )
-        }
-        return SyncTrackMatcher.buildIndex(asLocal).match(artist, title, durationMs).localTrackId != null
+        if (peerTracks.isEmpty()) return false
+        return SyncTrackMatcher.buildIndexFromRefs(peerTracks).match(artist, title, durationMs).isOwned
     }
 
     private fun startAutoPlayDownloadWatcher() {
@@ -1453,21 +1447,13 @@ class SyncManager @Inject constructor(
         }
         val peers = _state.value.room?.devices.orEmpty()
             .filter { it.deviceId != deviceId && it.tracks.isNotEmpty() }
-        val currentMissing = peers.filter { peer ->
-            !peerOwnsTrack(peer.tracks, jam.track.artist, jam.track.title, jam.track.durationMs)
-        }.map { it.deviceName }
-        val nextTrack = jam.queue.getOrNull(jam.queueIndex + 1)
-        val nextMissing = if (nextTrack != null) {
-            peers.filter { peer ->
-                !peerOwnsTrack(peer.tracks, nextTrack.artist, nextTrack.title, nextTrack.durationMs)
-            }.map { it.deviceName }
-        } else emptyList()
+        val summary = SyncRoomDiff.computePeerMissingSummary(peers, jam)
 
         _state.update {
             it.copy(
-                jamMissingOnPeers = currentMissing,
-                jamNextMissingOnPeers = nextMissing,
-                jamNextMissingTitle = if (nextMissing.isNotEmpty()) nextTrack?.title else null
+                jamMissingOnPeers = summary.missingOnPeers,
+                jamNextMissingOnPeers = summary.nextMissingOnPeers,
+                jamNextMissingTitle = summary.nextMissingTitle
             )
         }
     }
@@ -1496,16 +1482,21 @@ class SyncManager @Inject constructor(
                 metadataResolver.resolve(track.title, track.artist, track.durationMs)?.artworkUrl
             }.getOrNull()
             val resolvedLyrics = runCatching {
-                val res = lrclibLyricsSource.search(
-                    LyricsQuery(
-                        title = track.title,
-                        artist = track.artist,
-                        album = track.album,
-                        durationMs = track.durationMs
-                    )
+                val query = LyricsQuery(
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    durationMs = track.durationMs
                 )
-                res.candidates.firstOrNull { it.isSynced }?.lyrics
-                    ?: res.candidates.firstOrNull()?.lyrics
+                val res = lrclibLyricsSource.search(query)
+                val scored = res.candidates
+                    .map { cand -> cand to LyricsMatchScorer.match(query, cand) }
+                    .filter { (cand, score) ->
+                        !cand.lyrics.isEmpty && score.confident &&
+                            !(cand.isSynced && LyricsMismatch.isLikely(cand.lyrics.lines, track.durationMs))
+                    }
+                scored.filter { it.first.isSynced }.maxByOrNull { it.second.total }?.first?.lyrics
+                    ?: scored.maxByOrNull { it.second.total }?.first?.lyrics
             }.getOrNull()
             _state.update { st ->
                 if (st.jamMissingTrack == null) st
@@ -1558,6 +1549,7 @@ class SyncManager @Inject constructor(
             lastJamHostPosMs = pos
             lastJamHostPlaying = playing
             lastJamHostTrackKey = trackKey
+            lastAppliedJamRev = res.data.jam?.rev ?: lastAppliedJamRev
             _state.update {
                 it.copy(
                     activeJam = res.data.jam,
@@ -1670,6 +1662,8 @@ class SyncManager @Inject constructor(
                         break
                     }
                     if (System.currentTimeMillis() < localPushLatchUntilMs) continue
+                    if (jam.rev > 0L && jam.rev < lastAppliedJamRev) continue
+                    lastAppliedJamRev = jam.rev
 
                     if (jam.hostDeviceId == deviceId) {
                         if (_state.value.jamRole != SyncJamRole.HOST) {
@@ -1760,6 +1754,10 @@ class SyncManager @Inject constructor(
                     playerController.pause()
                 }
                 return@withContext
+            }
+
+            if (playQueue.size > 1 && playerController.queue.value.map { it.id } != playQueue.map { it.id }) {
+                playerController.replaceQueueKeepingCurrent(playQueue, playIdx)
             }
 
             val localPlaying = playerController.isPlaying.value
@@ -1926,14 +1924,52 @@ class SyncManager @Inject constructor(
                     if (delta.playEvents.isNotEmpty()) {
                         remoteStatsStore.mergeRemoteEvents(deviceId, delta.playEvents)
                     }
-                    if (allTracks.isNotEmpty() && delta.favorites.isNotEmpty()) {
-                        val existingFavIds = trackRepository.getFavoriteTrackIds().first()
+                    if (allTracks.isNotEmpty()) {
                         val matcher = SyncTrackMatcher.buildIndex(allTracks)
-                        val toLike = delta.favorites.mapNotNull { ref ->
-                            if (remoteStatsStore.isFavoriteDismissed(ref.artist, ref.title)) return@mapNotNull null
-                            matcher.match(ref.artist, ref.title, ref.durationMs).localTrackId?.takeIf { it !in existingFavIds }
+                        if (delta.favorites.isNotEmpty()) {
+                            val existingFavIds = trackRepository.getFavoriteTrackIds().first()
+                            val toLike = delta.favorites.mapNotNull { ref ->
+                                if (remoteStatsStore.isFavoriteDismissed(ref.artist, ref.title)) return@mapNotNull null
+                                matcher.match(ref.artist, ref.title, ref.durationMs).localTrackId?.takeIf { it !in existingFavIds }
+                            }
+                            if (toLike.isNotEmpty()) playlistRepository.addFavorites(toLike)
                         }
-                        if (toLike.isNotEmpty()) playlistRepository.addFavorites(toLike)
+                        if (delta.playlists.isNotEmpty()) {
+                            val existingPlaylists = playlistRepository.getAllPlaylists().first()
+                            val playlistByName = existingPlaylists.associateBy { it.name.trim().lowercase() }.toMutableMap()
+                            for (remotePl in delta.playlists) {
+                                val cleanName = remotePl.name.trim()
+                                if (cleanName.isBlank()) continue
+                                val matchedIds = remotePl.tracks.mapNotNull { ref ->
+                                    matcher.match(ref.artist, ref.title, ref.durationMs).localTrackId
+                                }.distinct()
+                                if (matchedIds.isEmpty()) continue
+                                val existingPl = playlistByName[cleanName.lowercase()]
+                                val targetId = existingPl?.id ?: playlistRepository.createPlaylist(cleanName)
+                                val existingTrackIds = if (existingPl != null) {
+                                    playlistRepository.getPlaylistTracks(targetId).first().map { it.id }.toSet()
+                                } else emptySet()
+                                val newTrackIds = matchedIds.filterNot { it in existingTrackIds }
+                                if (newTrackIds.isNotEmpty()) {
+                                    playlistRepository.addTracksToPlaylist(targetId, newTrackIds)
+                                }
+                            }
+                        }
+                        if (delta.trackTags.isNotEmpty()) {
+                            val byId = allTracks.associateBy { it.id }
+                            for (tag in delta.trackTags) {
+                                val localId = matcher.match(tag.artist, tag.title, tag.durationMs).localTrackId ?: continue
+                                val local = byId[localId] ?: continue
+                                val merged = SyncRoomDiff.resolveTrackTagMerge(
+                                    localMood = local.mood,
+                                    localVibe = local.vibe,
+                                    localDateModified = local.dateModified,
+                                    incoming = tag
+                                ) ?: continue
+                                val nextModified = maxOf(local.dateModified, tag.updatedAtMs)
+                                trackRepository.updateTrackMoodVibe(local.id, merged.first, merged.second, nextModified)
+                            }
+                        }
                     }
                     preferencesManager.setSyncLastAccountSyncAt(delta.serverTimeMs)
                     _state.update { it.copy(isAccountSyncing = false) }
