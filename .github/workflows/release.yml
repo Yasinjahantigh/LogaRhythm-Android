@@ -139,10 +139,18 @@ jobs:
             exit 1
           fi
           TAG="${{ steps.versioning.outputs.TAG_NAME }}"
+          mkdir -p release-out/myket
+          # Myket multi-APK: distinct version codes per ABI (arm64 +2, armeabi-v7a +1, universal/plain).
+          for ABI in arm64-v8a armeabi-v7a; do
+            APK="app/build/outputs/apk/release/app-$ABI-release.apk"
+            if [ -f "$APK" ]; then
+              "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$APK"
+              cp "$APK" "release-out/myket/LogaRhythm-$TAG-myket-$ABI.apk"
+            fi
+          done
           UNI="app/build/outputs/apk/release/app-universal-release.apk"
           if [ -f "$UNI" ]; then
             "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$UNI"
-            mkdir -p release-out/myket
             cp "$UNI" "release-out/myket/LogaRhythm-$TAG-myket-universal.apk"
           fi
 

@@ -1,6 +1,7 @@
 package com.yasinjahantigh.logarhythm.desktop
 
 import com.sun.jna.Native
+import com.sun.jna.Platform
 import com.yasinjahantigh.logarhythm.desktop.playback.DesktopActivePlaybackTarget
 import com.yasinjahantigh.logarhythm.desktop.playback.DesktopTargetSource
 import com.yasinjahantigh.logarhythm.desktop.ui.equalizerBarFactors
@@ -131,8 +132,13 @@ class DesktopPlaybackTargetAndBridgeTest {
         )
         assertNull(WindowsTaskbarThumbModel.decodeCommand(mkWParam(0x0001, WindowsTaskbarThumbModel.BTN_PLAY_ID)))
 
-        val expectedSize = if (Native.POINTER_SIZE == 8) 552 else 540
-        assertEquals(expectedSize, WindowsTaskbarMediaBridge.ThumbButton().size())
+        // JNA computes struct sizes from native platform alignment, so the ThumbButton layout
+        // only matches the Windows ABI it was written for. The bridge never runs elsewhere,
+        // and the windows-desktop-check CI job validates this assertion on a real Windows runner.
+        if (Platform.isWindows()) {
+            val expectedSize = if (Native.POINTER_SIZE == 8) 552 else 540
+            assertEquals(expectedSize, WindowsTaskbarMediaBridge.ThumbButton().size())
+        }
         assertEquals(0, WindowsTaskbarThumbModel.premultiplyArgb(0x00FFFFFF))
     }
 

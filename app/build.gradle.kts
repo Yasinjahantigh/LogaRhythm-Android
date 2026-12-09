@@ -1,5 +1,6 @@
 import java.io.ByteArrayOutputStream
 import java.io.File
+import com.android.build.api.variant.FilterConfiguration
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
@@ -225,6 +226,20 @@ androidComponents {
         StripInstallPermissionTask::updatedManifest
       )
       .toTransform(com.android.build.api.artifact.SingleArtifact.MERGED_MANIFEST)
+    // Myket multi-APK rules: unique codes per package and arm64-v8a > armeabi-v7a > All.
+    // Offset +1/+2 so same-arch codes keep rising across releases (patch +1 -> every code +1).
+    // GitHub channel stays untouched: every APK keeps the plain appVersionCode.
+    if (distributionChannel == "myket" && variant.buildType == "release") {
+      variant.outputs.forEach { output ->
+        val abi = output.filters
+          .firstOrNull { it.filterType == FilterConfiguration.FilterType.ABI }
+          ?.identifier
+        when (abi) {
+          "armeabi-v7a" -> output.versionCode.set(appVersionCode + 1)
+          "arm64-v8a" -> output.versionCode.set(appVersionCode + 2)
+        }
+      }
+    }
   }
 }
 
