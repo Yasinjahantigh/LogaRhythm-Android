@@ -87,6 +87,14 @@ Computed locally on your device (and merged across paired devices when sync is o
 - Top songs, artists, and albums for presets or custom date ranges, ranked by **play count** or **listening time (minutes)**, with shareable Listening Report cards.
 - Built-in Smart Mixes: Daily Mixes, Artist Radio, Recently Added, Recently Played, Most Played, Forgotten Favorites, Songs Without Lyrics, Long Tracks, Downloaded, plus taste-driven mixes like **Picked For You**, **For Right Now**, **Hidden Gems**, **Unplayed & Fresh**, **Rediscover**, and **No-Skip Flow**.
 
+### How the recommendation side works
+
+I keep this part deliberately small. Everything that decides what you hear runs on the device with plain Kotlin: a multi-interest model (up to four taste areas, and never more than one area until there is enough history), completion- and skip-aware weighting, a freshness cooldown, and a session signal that is kept apart from your long-term taste. Small libraries are not split into fake clusters.
+
+The same numbers feed Smart Mixes, the auto-extended queue and the discovery feed on the download screen. With no network, no bundle and no participation, they keep working exactly as before.
+
+There is a collective layer, on by default, with one switch to turn it off: **Settings → Privacy → Help improve recommendations**. While it is on, the app sends anonymous play sessions (track metadata, how much actually played, whether it finished, why it ended, and where the play came from) under a random installation token, never your account, file paths or audio. The server keeps those rows for at most one year, and turning the switch off stops uploads, clears the local queue and asks the server to delete what is left. Recommendations from listeners with overlapping taste only nudge the local score; they never replace it.
+
 ## Optional AI Playlists
 
 Off by default; nothing leaves your device unless you configure a provider and generate a mix.

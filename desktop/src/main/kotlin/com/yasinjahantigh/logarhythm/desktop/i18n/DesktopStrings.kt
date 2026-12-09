@@ -301,6 +301,8 @@ interface DesktopStrings {
     val dlGroupFailed: (Int) -> String
     val dlGroupSaved: (Int) -> String
     val lyricsCrowdsourceToggle: String
+    val recoConsentToggle: String
+    val recoConsentDesc: String
     val syncTabDevices: String
     val syncTabJam: String
     val syncTabLibrary: String
@@ -614,6 +616,8 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val dlGroupFailed: (Int) -> String = { "Failed ($it)" }
     override val dlGroupSaved: (Int) -> String = { "Downloaded ($it)" }
     override val lyricsCrowdsourceToggle = "Share & fetch community lyrics anonymously"
+    override val recoConsentToggle = "Help improve recommendations"
+    override val recoConsentDesc = "Listening data (what you play and how you react) is shared anonymously to improve suggestions. Audio files and file paths are never sent. Turn it off anytime."
     override val syncTabDevices = "Devices"
     override val syncTabJam = "Live Jam"
     override val syncTabLibrary = "Library"
@@ -927,6 +931,8 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val dlGroupFailed: (Int) -> String = { "خطادار ($it)" }
     override val dlGroupSaved: (Int) -> String = { "دانلودشده ($it)" }
     override val lyricsCrowdsourceToggle = "اشتراک ناشناس و دریافت لیریک‌های دستی کاربران"
+    override val recoConsentToggle = "به بهتر شدن پیشنهادها کمک کن"
+    override val recoConsentDesc = "اطلاعات شنیدن (چی می‌گذاری و چه واکنشی داری) به‌صورت ناشناس برای بهترشدن پیشنهادها فرستاده می‌شه. فایل موسیقی و مسیر فایل‌ها ارسال نمی‌شن. هر وقت بخوای می‌تونی خاموشش کنی."
     override val syncTabDevices = "دستگاه‌ها"
     override val syncTabJam = "لایو جم"
     override val syncTabLibrary = "کتابخانه"

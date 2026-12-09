@@ -80,11 +80,13 @@ class DailyMixGenerator {
         val poolSize = workingPool.size
         val precomputedTaste = DoubleArray(poolSize)
         val precomputedPenalty = DoubleArray(poolSize)
+        val precomputedCluster = DoubleArray(poolSize)
         for (i in 0 until poolSize) {
             val track = workingPool[i]
             val id = track.id
             val sessionPen = profile.sessionPenalty(track)
             precomputedTaste[i] = profile.tasteMatchScoreWithPrecomputed(track, dna = null, sessionPen = sessionPen)
+            precomputedCluster[i] = profile.clusterFit(track)
             val dislikedPenalty = if (profile.isDisliked(id)) 30.0 else 0.0
             val skipPenalty = (skipCounts[id] ?: 0) * 2.2
             val replayCooldown = profile.recentPlayPenalty(id, snapshotTimeMs) * 4.0
@@ -193,6 +195,8 @@ class DailyMixGenerator {
             val freshness = recentAddBonus(track.dateAdded, snapshotTimeMs) * 1.2
             return noveltyScore +
                 tasteFit +
+                // Tracks that fit one of the listener's real interest areas get a small lift.
+                precomputedCluster[index] * 0.9 +
                 freshness +
                 dailyWave(id, seedDate, 3L) -
                 precomputedPenalty[index]
@@ -363,7 +367,8 @@ class DailyMixGenerator {
         val artistKey: String,
         val isRealArtist: Boolean,
         val genreKey: String,
-        val albumNorm: String?
+        val albumNorm: String?,
+        val interestCluster: Int?
     )
 
     /**
@@ -394,7 +399,8 @@ class DailyMixGenerator {
                     artistKey = aKey,
                     isRealArtist = !aKey.startsWith("track:"),
                     genreKey = MetadataNormalizer.genreGroupKey(t.genre),
-                    albumNorm = albumNorm
+                    albumNorm = albumNorm,
+                    interestCluster = profile.interestClusters.clusterOf(t.id)
                 )
             )
         }
@@ -411,6 +417,7 @@ class DailyMixGenerator {
             val prev2Artist = prev2?.artistKey
             val prevGenre = prev.genreKey
             val prevAlbum = prev.albumNorm
+            val prevCluster = prev.interestCluster
 
             var bestIdx = 0
             var bestCost = Float.MAX_VALUE
@@ -430,6 +437,10 @@ class DailyMixGenerator {
                 }
                 if (prevAlbum != null && cand.albumNorm != null && prevAlbum == cand.albumNorm) {
                     cost += 0.25f
+                }
+                // Two distinct interest areas in a row feel samey; alternate when alternatives exist.
+                if (prevCluster != null && cand.interestCluster != null && prevCluster == cand.interestCluster) {
+                    cost += 0.10f
                 }
 
                 if (cost < bestCost) {

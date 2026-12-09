@@ -77,3 +77,48 @@ CREATE TABLE IF NOT EXISTS crowdsourced_lyrics (
   contributor_count INTEGER NOT NULL DEFAULT 1,
   updated_at_ms INTEGER NOT NULL
 );
+
+-- Collective learning (anonymous contributors; never linked to accounts). Keep in sync with ensureD1Schema in worker.js.
+CREATE TABLE IF NOT EXISTS reco_contributors (
+  token_hash TEXT PRIMARY KEY,
+  platform TEXT NOT NULL DEFAULT 'unknown',
+  consent_version TEXT NOT NULL DEFAULT '',
+  consented_at_ms INTEGER NOT NULL,
+  revoked_at_ms INTEGER NOT NULL DEFAULT 0,
+  last_seen_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reco_tracks (
+  track_key TEXT PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT '',
+  artist TEXT NOT NULL DEFAULT '',
+  album TEXT NOT NULL DEFAULT '',
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  alias_of TEXT,
+  confidence REAL NOT NULL DEFAULT 0,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reco_interactions (
+  contributor_hash TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  track_key TEXT NOT NULL,
+  event_ts INTEGER NOT NULL,
+  active_play_ms INTEGER NOT NULL DEFAULT 0,
+  completed INTEGER NOT NULL DEFAULT 0,
+  end_reason TEXT NOT NULL DEFAULT 'unknown',
+  source TEXT NOT NULL DEFAULT 'unknown',
+  weight REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (contributor_hash, event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reco_interactions_key ON reco_interactions(track_key, event_ts);
+CREATE INDEX IF NOT EXISTS idx_reco_interactions_ts ON reco_interactions(event_ts);
+
+CREATE TABLE IF NOT EXISTS reco_model (
+  version TEXT PRIMARY KEY,
+  created_at_ms INTEGER NOT NULL,
+  manifest_json TEXT NOT NULL,
+  bundle_key TEXT NOT NULL
+);

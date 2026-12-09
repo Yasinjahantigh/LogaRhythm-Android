@@ -1,6 +1,12 @@
 # Changelog
 
-## 3.0.0 - 2026-12-08
+## 3.0.0 - 2026-12-10
+
+### Recommendations
+- Android and desktop now share one listening model (`PlaySession`): it counts only the time you actually listened (pauses and buffering don't count), marks a track finished when you reach the end, and remembers why it stopped and where the play started. Your existing play/skip stats are untouched.
+- The app learns up to four sides of your taste from what you finish and skip — just one until there's enough history — and uses them for Smart Mixes, the self-extending queue and the download discovery feed.
+- A shared layer (on by default, one switch in **Settings → Privacy → Help improve recommendations**) sends anonymous sessions under a random install token — no audio, no file paths — kept on the server for at most a year. Turning it off clears the local queue and deletes the server rows. Listeners with similar taste only nudge your local score, never replace it.
+- Desktop gets the same tracking, the same opt-in switch, an outbox and cohort-aware Smart Mixes.
 
 ### Desktop App (Windows & Linux)
 - New native desktop player built with Compose Multiplatform, sharing a new `shared-core` module with Android (lyrics engine, tag writers, sync client, download routing, smart mixes)

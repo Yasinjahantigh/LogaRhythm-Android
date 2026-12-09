@@ -539,20 +539,20 @@ class SyncApiClient @Inject constructor(
 
         fun obj(block: () -> Unit) {
             sink.writeByte('{'.code)
-            val prev = needComma
             needComma = false
             block()
             sink.writeByte('}'.code)
-            needComma = prev
+            // An object is a complete value; the next sibling key needs a comma.
+            needComma = true
         }
 
         fun arr(block: () -> Unit) {
             sink.writeByte('['.code)
-            val prev = needComma
             needComma = false
             block()
             sink.writeByte(']'.code)
-            needComma = prev
+            // An array is a complete value too; without this the next key produced invalid JSON.
+            needComma = true
         }
 
         fun nextElement() {

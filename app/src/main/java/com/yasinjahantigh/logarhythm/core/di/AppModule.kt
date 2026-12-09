@@ -10,6 +10,7 @@ import com.yasinjahantigh.logarhythm.data.room.DownloadDao
 import com.yasinjahantigh.logarhythm.data.room.LyricsDao
 import com.yasinjahantigh.logarhythm.data.room.MusicDao
 import com.yasinjahantigh.logarhythm.data.room.MusicDatabase
+import com.yasinjahantigh.logarhythm.data.room.PlaySessionDao
 import com.yasinjahantigh.logarhythm.data.room.PlaylistDao
 import dagger.Module
 import dagger.Provides
@@ -83,6 +84,16 @@ object AppModule {
     fun provideSongMomentDao(database: MusicDatabase): com.yasinjahantigh.logarhythm.data.room.SongMomentDao {
         return database.songMomentDao()
     }
+
+    @Provides
+    fun providePlaySessionDao(database: MusicDatabase): PlaySessionDao {
+        return database.playSessionDao()
+    }
+
+    @Provides
+    @Singleton
+    fun provideRecoApiClient(): com.yasinjahantigh.logarhythm.domain.reco.RecoApiClient =
+        com.yasinjahantigh.logarhythm.domain.reco.RecoApiClient()
 
     @Provides
     @Singleton

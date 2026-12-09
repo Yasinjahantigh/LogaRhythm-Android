@@ -1752,6 +1752,8 @@
     <string name="lyric_video_single_line">Single Line</string>
     <string name="settings_lyrics_crowdsource_title">Community Lyrics Sharing</string>
     <string name="settings_lyrics_crowdsource_desc">Anonymously share manual/edited lyrics and look up community lyrics when online sources miss</string>
+    <string name="settings_reco_consent_title">Help improve recommendations</string>
+    <string name="settings_reco_consent_desc">Listening data (what you play and how you react) is shared anonymously to improve suggestions. Audio files and file paths are never sent. Turn it off anytime.</string>
 
     <string name="settings_folder_visible_badge">Visible in library</string>
     <string name="settings_folder_action_hide">Hide</string>
@@ -1792,4 +1794,3 @@
     <string name="error_load_album_tracks">Could not load album tracks.</string>
     <string name="web_track_fallback_title">Web Track</string>
 </resources>
-

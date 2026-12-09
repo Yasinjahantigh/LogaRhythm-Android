@@ -59,3 +59,9 @@ settings.local.json
 project-id
 *.html
 *.zip
+
+# Local caches & diagnostics
+.pcache/
+.acl-reports-dsh/
+build_output.txt
+wsl-diag.txt

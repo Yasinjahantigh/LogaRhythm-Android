@@ -20,9 +20,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ArtistReleaseEntity::class,
         SavedQueueEntity::class,
         DeviceEqProfileEntity::class,
-        SongMomentEntity::class
+        SongMomentEntity::class,
+        PlaySessionEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = true
 )
 abstract class MusicDatabase : RoomDatabase() {
@@ -35,6 +36,7 @@ abstract class MusicDatabase : RoomDatabase() {
     abstract fun savedQueueDao(): SavedQueueDao
     abstract fun deviceEqDao(): DeviceEqDao
     abstract fun songMomentDao(): SongMomentDao
+    abstract fun playSessionDao(): PlaySessionDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -230,6 +232,27 @@ abstract class MusicDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Recommendation listening sessions. Additive only: `play_events` keeps feeding statistics
+         * exactly as before, so existing numbers do not change after the update.
+         */
+        val MIGRATION_15_16: Migration = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS play_sessions (" +
+                        "eventId TEXT NOT NULL, revision INTEGER NOT NULL, localTrackId TEXT NOT NULL, " +
+                        "trackKey TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, " +
+                        "durationMs INTEGER NOT NULL, startedAtMs INTEGER NOT NULL, updatedAtMs INTEGER NOT NULL, " +
+                        "activePlayMs INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0, " +
+                        "endReason TEXT NOT NULL, source TEXT NOT NULL, recommendationId TEXT, " +
+                        "isLocalOrigin INTEGER NOT NULL DEFAULT 1, uploadedAtMs INTEGER NOT NULL DEFAULT 0, " +
+                        "PRIMARY KEY(eventId))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_play_sessions_startedAtMs ON play_sessions (startedAtMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_play_sessions_uploadedAtMs ON play_sessions (uploadedAtMs)")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
@@ -244,7 +267,8 @@ abstract class MusicDatabase : RoomDatabase() {
             MIGRATION_11_12,
             MIGRATION_12_13,
             MIGRATION_13_14,
-            MIGRATION_14_15
+            MIGRATION_14_15,
+            MIGRATION_15_16
         )
     }
 }

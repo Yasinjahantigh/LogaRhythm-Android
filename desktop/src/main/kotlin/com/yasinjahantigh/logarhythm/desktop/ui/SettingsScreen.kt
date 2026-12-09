@@ -722,6 +722,12 @@ fun SettingsScreen(
                         checked = settings.lyricsCrowdsourceEnabled,
                         onCheckedChange = { v -> container.updateSettings { it.copy(lyricsCrowdsourceEnabled = v) } }
                     )
+                    SyncSettingToggleRow(
+                        label = strings.recoConsentToggle,
+                        subtitle = strings.recoConsentDesc,
+                        checked = settings.recoContributionEnabled,
+                        onCheckedChange = { v -> container.setRecoContributionEnabled(v) }
+                    )
                 }
             }
         }

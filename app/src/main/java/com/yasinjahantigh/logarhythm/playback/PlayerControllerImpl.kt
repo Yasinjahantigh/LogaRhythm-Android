@@ -14,7 +14,10 @@ import com.yasinjahantigh.logarhythm.data.analytics.AppLog
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.domain.curation.TrackCuration
 import com.yasinjahantigh.logarhythm.domain.model.Track
+import com.yasinjahantigh.logarhythm.domain.library.TrackIdentity
+import com.yasinjahantigh.logarhythm.domain.playback.PlaySource
 import com.yasinjahantigh.logarhythm.domain.playback.QueueOrder
+import com.yasinjahantigh.logarhythm.domain.reco.CohortSignals
 import com.yasinjahantigh.logarhythm.domain.repository.PlaylistRepository
 import com.yasinjahantigh.logarhythm.domain.repository.StatsRepository
 import com.yasinjahantigh.logarhythm.domain.repository.TrackRepository
@@ -47,7 +50,9 @@ class PlayerControllerImpl @Inject constructor(
     private val preferencesManager: PreferencesManager,
     private val trackRepositoryLazy: Lazy<TrackRepository>,
     private val playlistRepositoryLazy: Lazy<PlaylistRepository>,
-    private val statsRepositoryLazy: Lazy<StatsRepository>
+    private val statsRepositoryLazy: Lazy<StatsRepository>,
+    private val playOriginTracker: PlayOriginTracker,
+    private val recoNeighborsStoreLazy: Lazy<com.yasinjahantigh.logarhythm.data.reco.RecoNeighborsStore>
 ) : PlayerController {
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -464,6 +469,7 @@ class PlayerControllerImpl @Inject constructor(
 
     override fun play(list: List<Track>, startIndex: Int) {
         if (list.isEmpty()) return
+        playOriginTracker.set(PlaySource.MANUAL)
         restoreJob?.cancel()
         playPrepJob?.cancel()
         val validIndex = startIndex.coerceIn(0, list.lastIndex)
@@ -540,6 +546,7 @@ class PlayerControllerImpl @Inject constructor(
     }
 
     override fun playRadio(seedTrack: Track, similarTracks: List<Track>) {
+        playOriginTracker.set(PlaySource.RECOMMENDATION)
         val existingPosition = if (_currentTrack.value?.id == seedTrack.id) _position.value else 0L
         val radioTracks = (listOf(seedTrack) + similarTracks)
             .distinctBy { it.id }
@@ -621,12 +628,26 @@ class PlayerControllerImpl @Inject constructor(
                     val profile = TasteProfile.build(events, favIds, library = library)
 
                     // 1) Prefer similar tracks not yet in the current queue.
+                    val cohort = runCatching { recoNeighborsStoreLazy.get().signals() }
+                        .getOrDefault(CohortSignals.EMPTY)
+                    val seedKeys = if (cohort.isEmpty) emptyList() else {
+                        (currentQueue.takeLast(3) + seedTrack)
+                            .distinctBy { it.id }
+                            .mapNotNull { t -> TrackIdentity.trackKey(t.artist, t.title).takeIf { k -> k.isNotEmpty() } }
+                            .distinct()
+                    }
+                    val keyCache = HashMap<String, String>()
+                    val cohortAffinity: ((Track) -> Double)? = if (seedKeys.isEmpty()) null else { t ->
+                        val k = keyCache.getOrPut(t.id) { TrackIdentity.trackKey(t.artist, t.title) }
+                        if (k.isEmpty()) 0.0 else cohort.scoreFor(seedKeys, k)
+                    }
                     val freshSimilar = TrackCuration.recommendNextTracks(
                         currentTrack = seedTrack,
                         allTracks = library,
                         limit = ENDLESS_BATCH_SIZE,
                         excludedTrackIds = allQueuedIds,
-                        profile = profile
+                        profile = profile,
+                        externalAffinity = cohortAffinity
                     )
                     if (freshSimilar.isNotEmpty()) return@withContext freshSimilar
 
@@ -636,7 +657,8 @@ class PlayerControllerImpl @Inject constructor(
                         allTracks = library,
                         limit = ENDLESS_BATCH_SIZE,
                         excludedTrackIds = recentTailIds,
-                        profile = profile
+                        profile = profile,
+                        externalAffinity = cohortAffinity
                     )
                     if (cycledSimilar.isNotEmpty()) return@withContext cycledSimilar
 
@@ -652,6 +674,7 @@ class PlayerControllerImpl @Inject constructor(
 
             if (nextBatch.isEmpty()) return@launch
             val liveController = mediaController ?: return@launch
+            playOriginTracker.set(PlaySource.AUTO_QUEUE)
             val insertAt = _queue.value.size
             val updatedQueue = _queue.value + nextBatch
             originalQueue = originalQueue + nextBatch

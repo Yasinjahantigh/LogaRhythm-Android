@@ -41,6 +41,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -153,6 +155,21 @@ class DesktopAppContainer : Closeable {
         )
     }
 
+    val recoApiClient = com.yasinjahantigh.logarhythm.domain.reco.RecoApiClient(httpClient)
+
+    val recoNeighborsStore by lazy {
+        com.yasinjahantigh.logarhythm.desktop.reco.DesktopRecoNeighborsStore(paths, recoApiClient, settingsStore)
+    }
+
+    private val recoManager by lazy {
+        com.yasinjahantigh.logarhythm.desktop.reco.DesktopRecoManager(
+            database = database,
+            settingsStore = settingsStore,
+            api = recoApiClient,
+            scope = scope
+        )
+    }
+
     private val dailyMixGenerator by lazy { DailyMixGenerator() }
 
     private val _isScanning = MutableStateFlow(false)
@@ -224,8 +241,9 @@ class DesktopAppContainer : Closeable {
         val lyricsIds = values[5] as Set<String>
 
         if (tracks.isEmpty()) return@combine emptyList()
-        val now = System.currentTimeMillis()
+val now = System.currentTimeMillis()
         val tasteModel = UserTasteModel.build(tracks, playEvents, favoriteIds, nowMs = now)
+        val cohort = recoNeighborsStore.signals()
         SmartMixType.entries.mapNotNull { type ->
             val mixTracks = SmartMixBuilder.build(
                 type = type,
@@ -236,7 +254,8 @@ class DesktopAppContainer : Closeable {
                 lyricsTrackIds = lyricsIds,
                 now = now,
                 playEvents = playEvents,
-                tasteModel = tasteModel
+tasteModel = tasteModel,
+                cohort = cohort
             )
             if (mixTracks.isEmpty()) null
             else DesktopSmartMixEntry(
@@ -266,6 +285,18 @@ class DesktopAppContainer : Closeable {
                 }
         }
         rescanMusicFolders(completionMessage = null)
+        recoManager.start()
+scope.launch {
+            // Warm the small collective slice for the library we actually own (wait for the first scan).
+            val tracks = database.tracks.first { it.isNotEmpty() }
+            val events = database.playEvents.value
+            val keys = com.yasinjahantigh.logarhythm.domain.reco.CohortRanker.seedKeys(events, tracks, limit = 60)
+            if (keys.isNotEmpty()) runCatching { recoNeighborsStore.refresh(keys) }
+        }
+    }
+
+    fun setRecoContributionEnabled(enabled: Boolean) {
+        scope.launch { recoManager.setEnabled(enabled) }
     }
 
     fun showSnack(

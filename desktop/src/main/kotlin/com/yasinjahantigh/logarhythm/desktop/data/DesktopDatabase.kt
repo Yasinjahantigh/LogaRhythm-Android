@@ -8,6 +8,9 @@ import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
 import com.yasinjahantigh.logarhythm.domain.model.DownloadStatus
 import com.yasinjahantigh.logarhythm.domain.model.Lyrics
 import com.yasinjahantigh.logarhythm.domain.model.PlayEvent
+import com.yasinjahantigh.logarhythm.domain.playback.PlayEndReason
+import com.yasinjahantigh.logarhythm.domain.playback.PlaySession
+import com.yasinjahantigh.logarhythm.domain.playback.PlaySource
 import com.yasinjahantigh.logarhythm.domain.model.Playlist
 import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.model.Track
@@ -133,6 +136,32 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
                         skipped INTEGER NOT NULL DEFAULT 0
                     );
                     """.trimIndent()
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS play_sessions (
+                        event_id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL DEFAULT 1,
+                        track_id TEXT NOT NULL,
+                        track_key TEXT NOT NULL DEFAULT '',
+                        title TEXT NOT NULL DEFAULT '',
+                        artist TEXT NOT NULL DEFAULT '',
+                        album TEXT NOT NULL DEFAULT '',
+                        duration_ms INTEGER NOT NULL DEFAULT 0,
+                        started_at_ms INTEGER NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        active_play_ms INTEGER NOT NULL DEFAULT 0,
+                        completed INTEGER NOT NULL DEFAULT 0,
+                        end_reason TEXT NOT NULL DEFAULT 'unknown',
+                        source TEXT NOT NULL DEFAULT 'unknown',
+                        recommendation_id TEXT,
+                        is_local_origin INTEGER NOT NULL DEFAULT 1,
+                        uploaded_at_ms INTEGER NOT NULL DEFAULT 0
+                    );
+                    """.trimIndent()
+                )
+                st.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_play_sessions_pending ON play_sessions(uploaded_at_ms, started_at_ms)"
                 )
                 st.execute(
                     """
@@ -518,6 +547,136 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
             refreshPlayEventsLocked()
         }
     }
+
+    // ---- Recommendation listening sessions (additive; stats keep using play_events) ----------
+
+    fun upsertPlaySession(session: PlaySession) {
+        synchronized(lock) {
+            connection.prepareStatement(
+                """
+                INSERT INTO play_sessions (
+                    event_id, revision, track_id, track_key, title, artist, album, duration_ms,
+                    started_at_ms, updated_at_ms, active_play_ms, completed, end_reason, source,
+                    recommendation_id, is_local_origin, uploaded_at_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                ON CONFLICT(event_id) DO UPDATE SET
+                    revision = excluded.revision,
+                    track_key = excluded.track_key,
+                    title = excluded.title,
+                    artist = excluded.artist,
+                    album = excluded.album,
+                    duration_ms = excluded.duration_ms,
+                    updated_at_ms = excluded.updated_at_ms,
+                    active_play_ms = excluded.active_play_ms,
+                    completed = excluded.completed,
+                    end_reason = excluded.end_reason,
+                    source = excluded.source,
+                    recommendation_id = excluded.recommendation_id
+                """.trimIndent()
+            ).use { ps ->
+                ps.setString(1, session.eventId)
+                ps.setInt(2, session.revision)
+                ps.setString(3, session.localTrackId)
+                ps.setString(4, session.trackKey)
+                ps.setString(5, session.title)
+                ps.setString(6, session.artist)
+                ps.setString(7, session.album)
+                ps.setLong(8, session.durationMs.coerceAtLeast(0L))
+                ps.setLong(9, session.startedAtMs)
+                ps.setLong(10, session.updatedAtMs)
+                ps.setLong(11, session.activePlayMs.coerceAtLeast(0L))
+                ps.setInt(12, if (session.completed) 1 else 0)
+                ps.setString(13, session.endReason.raw)
+                ps.setString(14, session.source.raw)
+                ps.setString(15, session.recommendationId)
+                ps.setInt(16, if (session.isLocalOrigin) 1 else 0)
+                ps.executeUpdate()
+            }
+        }
+    }
+
+    fun pendingPlaySessions(sinceMs: Long, limit: Int = 200): List<PlaySession> {
+        val out = ArrayList<PlaySession>(limit)
+        synchronized(lock) {
+            connection.prepareStatement(
+                """
+                SELECT event_id, revision, track_id, track_key, title, artist, album, duration_ms,
+                       started_at_ms, updated_at_ms, active_play_ms, completed, end_reason, source,
+                       recommendation_id, is_local_origin
+                FROM play_sessions
+                WHERE uploaded_at_ms = 0 AND is_local_origin = 1 AND started_at_ms >= ? AND end_reason != 'ongoing'
+                ORDER BY started_at_ms ASC LIMIT ?
+                """.trimIndent()
+            ).use { ps ->
+                ps.setLong(1, sinceMs)
+                ps.setInt(2, limit)
+                ps.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        out += PlaySession(
+                            eventId = rs.getString("event_id"),
+                            revision = rs.getInt("revision"),
+                            localTrackId = rs.getString("track_id"),
+                            trackKey = rs.getString("track_key").orEmpty(),
+                            title = rs.getString("title").orEmpty(),
+                            artist = rs.getString("artist").orEmpty(),
+                            album = rs.getString("album").orEmpty(),
+                            durationMs = rs.getLong("duration_ms"),
+                            startedAtMs = rs.getLong("started_at_ms"),
+                            updatedAtMs = rs.getLong("updated_at_ms"),
+                            activePlayMs = rs.getLong("active_play_ms"),
+                            completed = rs.getInt("completed") == 1,
+                            endReason = PlayEndReason.fromRaw(rs.getString("end_reason")),
+                            source = PlaySource.fromRaw(rs.getString("source")),
+                            recommendationId = rs.getString("recommendation_id"),
+                            isLocalOrigin = rs.getInt("is_local_origin") == 1
+                        )
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    fun markPlaySessionsUploaded(eventIds: Collection<String>, uploadedAtMs: Long = System.currentTimeMillis()) {
+        if (eventIds.isEmpty()) return
+        synchronized(lock) {
+            val prevAutoCommit = connection.autoCommit
+            connection.autoCommit = false
+            try {
+                connection.prepareStatement("UPDATE play_sessions SET uploaded_at_ms = ? WHERE event_id = ?").use { ps ->
+                    for (id in eventIds) {
+                        ps.setLong(1, uploadedAtMs)
+                        ps.setString(2, id)
+                        ps.addBatch()
+                    }
+                    ps.executeBatch()
+                }
+                connection.commit()
+            } catch (_: Exception) {
+                runCatching { connection.rollback() }
+            } finally {
+                connection.autoCommit = prevAutoCommit
+            }
+        }
+    }
+
+    fun deletePendingPlaySessions() {
+        synchronized(lock) {
+            connection.createStatement().use { st -> st.execute("DELETE FROM play_sessions WHERE uploaded_at_ms = 0") }
+        }
+    }
+
+    fun pruneUploadedPlaySessions(cutoffMs: Long): Int {
+        synchronized(lock) {
+            return connection.prepareStatement(
+                "DELETE FROM play_sessions WHERE uploaded_at_ms > 0 AND updated_at_ms < ?"
+            ).use { ps ->
+                ps.setLong(1, cutoffMs)
+                ps.executeUpdate()
+            }
+        }
+    }
+
 
     data class CachedLyricsRecord(
         val lyrics: Lyrics?,

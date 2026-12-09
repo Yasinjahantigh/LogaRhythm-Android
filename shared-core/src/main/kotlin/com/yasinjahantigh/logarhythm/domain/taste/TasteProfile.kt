@@ -28,7 +28,10 @@ class TasteProfile private constructor(
     private val lastPlayedAt: Map<String, Long>,
     private val sessionArtistSkips: Map<String, Int>,
     private val sessionGenreSkips: Map<String, Int>,
+    private val completionSum: Map<String, Double>,
+    private val completionCount: Map<String, Int>,
     val preferredDna: TrackCuration.TrackDna?,
+    val interestClusters: InterestClusterModel,
     private val builtAtMs: Long,
     val hasHistory: Boolean
 ) {
@@ -48,6 +51,29 @@ class TasteProfile private constructor(
     fun playCount(trackId: String): Int = playCounts[trackId] ?: 0
 
     fun skipCount(trackId: String): Int = skipCounts[trackId] ?: 0
+
+    /** Average real listen-through ratio for a track, or null until a duration-backed play exists. */
+    fun avgCompletion(trackId: String): Double? {
+        val count = completionCount[trackId] ?: return null
+        if (count <= 0) return null
+        return ((completionSum[trackId] ?: 0.0) / count).coerceIn(0.0, 1.0)
+    }
+
+    /**
+     * Reward for tracks the listener reliably hears to the end, penalty for tracks that are always
+     * abandoned halfway. This is the payoff of the detailed session contract and is separate from
+     * a plain skip: a 45% listen is not a skip by the old rules, but it is weak evidence.
+     */
+    fun completionReliability(trackId: String): Double {
+        val count = completionCount[trackId] ?: 0
+        if (count < 2) return 0.0
+        val avg = avgCompletion(trackId) ?: return 0.0
+        return when {
+            avg >= 0.85 -> 0.45
+            avg <= 0.45 -> -0.9
+            else -> (avg - 0.65) * 2.4
+        }
+    }
 
     /** Passed over repeatedly and rarely finished: safe to keep out of suggestions. */
     fun isDisliked(trackId: String): Boolean {
@@ -160,6 +186,15 @@ class TasteProfile private constructor(
         return computeTasteMatchScore(track, aKeys, genreKey, precomputedDna = dna, sessionPen = sessionPen)
     }
 
+    /** 0..1 fit of a track to the listener's closest stable interest cluster. */
+    fun clusterFit(track: Track, hour: Int = 12): Double = interestClusters.fitScore(track, hour)
+
+    /**
+     * Small boost for tracks that match a strong interest area. Zero for listeners with a single
+     * area of taste, so nothing changes for small libraries.
+     */
+    fun clusterBoost(track: Track, hour: Int = 12): Double = interestClusters.clusterBoost(track, hour)
+
     private fun computeTasteMatchScore(
         track: Track,
         aKeys: List<Pair<String, String>>,
@@ -194,7 +229,10 @@ class TasteProfile private constructor(
         } ?: 0.0
         val dislikedPenalty = if (isDisliked(track.id)) 3.0 else 0.0
         val activeSkipPenalty = sessionPen * 2.0
-        return trackScore + artistScore + genreScore + eraScore + dnaScore - dislikedPenalty - activeSkipPenalty
+        val reliability = completionReliability(track.id)
+        val clusterBonus = if (interestClusters.isMultiInterest) clusterFit(track) * 0.4 else 0.0
+        return trackScore + artistScore + genreScore + eraScore + dnaScore + reliability + clusterBonus -
+            dislikedPenalty - activeSkipPenalty
     }
 
     fun topArtists(limit: Int = 5): List<String> {
@@ -268,6 +306,8 @@ class TasteProfile private constructor(
         private const val SESSION_ARTIST_SKIP_THRESHOLD = 2
         private const val SESSION_GENRE_SKIP_THRESHOLD = 3
         private const val ARTIST_KEYS_CACHE_LIMIT = 4096
+        private const val CLUSTER_SAMPLE_CAP = 400
+        private const val CLUSTER_MIN_SAMPLES = 12
 
         private val artistKeysCache = java.util.concurrent.ConcurrentHashMap<String, List<Pair<String, String>>>()
 
@@ -285,7 +325,10 @@ class TasteProfile private constructor(
             lastPlayedAt = emptyMap(),
             sessionArtistSkips = emptyMap(),
             sessionGenreSkips = emptyMap(),
+            completionSum = emptyMap(),
+            completionCount = emptyMap(),
             preferredDna = null,
+            interestClusters = InterestClusterModel.EMPTY,
             builtAtMs = 0L,
             hasHistory = false
         )
@@ -316,6 +359,9 @@ class TasteProfile private constructor(
             val lastPlayedAt = HashMap<String, Long>()
             val sessionArtistSkips = HashMap<String, Int>()
             val sessionGenreSkips = HashMap<String, Int>()
+            val completionSum = HashMap<String, Double>()
+            val completionCounts = HashMap<String, Int>()
+            val clusterSamples = ArrayList<InterestSample>(minOf(events.size, CLUSTER_SAMPLE_CAP))
 
             var dnaWeightSum = 0.0
             var dnaEnergySum = 0.0
@@ -398,15 +444,20 @@ class TasteProfile private constructor(
                     }
                 } else {
                     plays[event.trackId] = (plays[event.trackId] ?: 0) + 1
-                    val completionMult = if (track != null && track.durationMs > 0L && event.listenedMs > 0L) {
-                        val ratio = event.listenedMs.toDouble() / track.durationMs.toDouble()
-                        when {
-                            ratio >= 0.85 -> 1.25
-                            ratio >= 0.50 -> 1.0
-                            else -> 0.65
-                        }
+                    val ratio = if (track != null && track.durationMs > 0L && event.listenedMs > 0L) {
+                        (event.listenedMs.toDouble() / track.durationMs.toDouble()).coerceIn(0.0, 1.0)
                     } else {
-                        1.0
+                        null
+                    }
+                    if (ratio != null) {
+                        completionSum[event.trackId] = (completionSum[event.trackId] ?: 0.0) + ratio
+                        completionCounts[event.trackId] = (completionCounts[event.trackId] ?: 0) + 1
+                    }
+                    val completionMult = when {
+                        ratio == null -> 1.0
+                        ratio >= 0.85 -> 1.25
+                        ratio >= 0.50 -> 1.0
+                        else -> 0.65
                     }
                     val w = recency * completionMult
                     affinities[event.trackId] = (affinities[event.trackId] ?: 0.0) + w
@@ -420,7 +471,22 @@ class TasteProfile private constructor(
                     buckets[(h + 1) % 24] += w * 0.5
                     buckets[(h + 23) % 24] += w * 0.5
                     if (track != null) {
-                        addTransferWeights(track, featuresFor(track), w, positiveForDna = w)
+                        val features = featuresFor(track)
+                        addTransferWeights(track, features, w, positiveForDna = w)
+                        if (clusterSamples.size < CLUSTER_SAMPLE_CAP) {
+                            val vector = InterestClusterModel.featuresOf(track, h)
+                            if (vector != null) {
+                                clusterSamples.add(
+                                    InterestSample(
+                                        trackId = track.id,
+                                        artistKey = features.artistKeys.firstOrNull()?.first.orEmpty(),
+                                        genreKey = features.genreKey,
+                                        features = vector,
+                                        weight = w
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -471,7 +537,14 @@ class TasteProfile private constructor(
                 lastPlayedAt = lastPlayedAt,
                 sessionArtistSkips = sessionArtistSkips,
                 sessionGenreSkips = sessionGenreSkips,
+                completionSum = completionSum,
+                completionCount = completionCounts,
                 preferredDna = centroid,
+                interestClusters = if (clusterSamples.size >= CLUSTER_MIN_SAMPLES) {
+                    InterestClusterModel.build(clusterSamples)
+                } else {
+                    InterestClusterModel.EMPTY
+                },
                 builtAtMs = nowMs,
                 hasHistory = events.isNotEmpty()
             )

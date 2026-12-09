@@ -1,5 +1,6 @@
 package com.yasinjahantigh.logarhythm.data.repository
 
+import com.yasinjahantigh.logarhythm.data.reco.RecoNeighborsStore
 import com.yasinjahantigh.logarhythm.data.room.LyricsDao
 import com.yasinjahantigh.logarhythm.domain.model.PlayEvent
 import com.yasinjahantigh.logarhythm.domain.model.Track
@@ -29,7 +30,8 @@ import javax.inject.Singleton
 class SmartMixRepositoryImpl @Inject constructor(
     private val trackRepository: TrackRepository,
     private val lyricsDao: LyricsDao,
-    private val statsRepository: StatsRepository
+    private val statsRepository: StatsRepository,
+    private val recoNeighborsStore: RecoNeighborsStore
 ) : SmartMixRepository {
 
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -40,8 +42,9 @@ class SmartMixRepositoryImpl @Inject constructor(
         val favoriteIds: Set<String>,
         val downloadedUris: Set<String>,
         val lyricsTrackIds: Set<String>,
-        val playEvents: List<PlayEvent>,
-        val tasteModel: UserTasteModel
+val playEvents: List<PlayEvent>,
+        val tasteModel: UserTasteModel,
+        val cohort: com.yasinjahantigh.logarhythm.domain.reco.CohortSignals
     )
 
     private val sharedSnapshot: Flow<Snapshot> = combine(
@@ -67,8 +70,10 @@ class SmartMixRepositoryImpl @Inject constructor(
             favoriteIds = base.favoriteIds,
             downloadedUris = base.downloadedUris,
             lyricsTrackIds = base.lyricsTrackIds,
-            playEvents = events,
-            tasteModel = model
+playEvents = events,
+            tasteModel = model,
+            cohort = runCatching { recoNeighborsStore.signals() }
+                .getOrDefault(com.yasinjahantigh.logarhythm.domain.reco.CohortSignals.EMPTY)
         )
     }
         .flowOn(Dispatchers.Default)
@@ -93,7 +98,8 @@ class SmartMixRepositoryImpl @Inject constructor(
             downloadedUris = snapshot.downloadedUris,
             lyricsTrackIds = snapshot.lyricsTrackIds,
             playEvents = snapshot.playEvents,
-            tasteModel = snapshot.tasteModel
+tasteModel = snapshot.tasteModel,
+            cohort = snapshot.cohort
         )
 
     override fun getSmartMixes(): Flow<List<SmartMix>> = snapshot().map { snapshot ->

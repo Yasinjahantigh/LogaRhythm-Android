@@ -193,6 +193,7 @@ fun SettingsScreen(
     val crashReportsEnabled by viewModel.crashReportsEnabled.collectAsStateWithLifecycle()
     val weeklyStatsEnabled by viewModel.weeklyStatsEnabled.collectAsStateWithLifecycle()
     val lyricsCrowdsourceEnabled by viewModel.lyricsCrowdsourceEnabled.collectAsStateWithLifecycle()
+    val recoContributionEnabled by viewModel.recoContributionEnabled.collectAsStateWithLifecycle()
     val totalDeviceInstalls by viewModel.totalDeviceInstalls.collectAsStateWithLifecycle()
     val uiVisibility by viewModel.uiVisibility.collectAsStateWithLifecycle()
     val isFloatingModeActive by viewModel.isFloatingModeActive.collectAsStateWithLifecycle()
@@ -1391,6 +1392,15 @@ fun SettingsScreen(
                                 onCheckedChange = viewModel::setLyricsCrowdsourceEnabled,
                                 rowTag = "settings_lyrics_crowdsource_item",
                                 switchTag = "settings_lyrics_crowdsource_switch"
+                            )
+                            SettingsSwitchItem(
+                                title = stringResource(R.string.settings_reco_consent_title),
+                                subtitle = stringResource(R.string.settings_reco_consent_desc),
+                                icon = Icons.Filled.AutoAwesome,
+                                checked = recoContributionEnabled,
+                                onCheckedChange = viewModel::setRecoContributionEnabled,
+                                rowTag = "settings_reco_consent_item",
+                                switchTag = "settings_reco_consent_switch"
                             )
                         }
                     }

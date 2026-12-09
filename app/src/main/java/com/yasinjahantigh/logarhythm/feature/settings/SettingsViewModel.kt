@@ -62,7 +62,8 @@ class SettingsViewModel @Inject constructor(
     private val appLogBuffer: AppLogBuffer,
     private val diagnosticSnapshotCollector: DiagnosticSnapshotCollector,
     private val floatingLyricsManager: com.yasinjahantigh.logarhythm.feature.floating.FloatingLyricsManager,
-    private val syncManager: SyncManager
+    private val syncManager: SyncManager,
+    private val recoParticipationManager: com.yasinjahantigh.logarhythm.data.reco.RecoParticipationManager
 ) : ViewModel() {
 
     val syncPreferences: StateFlow<SyncPreferences> = preferencesManager.syncPreferences
@@ -209,6 +210,13 @@ class SettingsViewModel @Inject constructor(
     }
     fun setLyricsCrowdsourceEnabled(enabled: Boolean) {
         viewModelScope.launch { preferencesManager.setLyricsCrowdsourceEnabled(enabled) }
+    }
+
+    val recoContributionEnabled: StateFlow<Boolean> = preferencesManager.recoContributionEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setRecoContributionEnabled(enabled: Boolean) {
+        viewModelScope.launch { recoParticipationManager.setEnabled(enabled) }
     }
     fun recentLogLineCount(): Int = appLogBuffer.lineCount()
     fun diagnosticLogSizeBytes(): Long = appLogBuffer.totalLogSizeBytes()

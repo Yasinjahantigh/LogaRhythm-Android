@@ -2,7 +2,12 @@ package com.yasinjahantigh.logarhythm.desktop.playback
 
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopDatabase
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopSettingsStore
+import com.yasinjahantigh.logarhythm.domain.library.TrackIdentity
 import com.yasinjahantigh.logarhythm.domain.model.Track
+import com.yasinjahantigh.logarhythm.domain.playback.PlayEndReason
+import com.yasinjahantigh.logarhythm.domain.playback.PlaySession
+import com.yasinjahantigh.logarhythm.domain.playback.PlaySessionTracker
+import com.yasinjahantigh.logarhythm.domain.playback.PlaySource
 import com.yasinjahantigh.logarhythm.domain.playback.QueueOrder
 import com.yasinjahantigh.logarhythm.domain.stats.ListenPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,9 +95,14 @@ class DesktopPlaybackController(
 
     private var activeTrackId: String? = null
     private var activeTrackDurationMs: Long = 0L
-    private var accumulatedListenMs: Long = 0L
-    private var playSegmentStartedAtMs: Long = 0L
     private var recordedActiveListen: Boolean = false
+
+    /** Recommendation contract tracker; shares its rules with Android through shared-core. */
+    private val sessionTracker = PlaySessionTracker()
+    private var lastSessionFlushAtMs = 0L
+    private val sessionWriter = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "desktop-reco-sessions").apply { isDaemon = true }
+    }
 
     fun play(tracks: List<Track>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
@@ -250,9 +260,9 @@ class DesktopPlaybackController(
         if (_isPlaying.value) pause() else resume()
     }
 
-    fun pause() {
+fun pause() {
         if (!_isPlaying.value) return
-        accumulateListenSegment()
+        sessionTracker.onPosition(_positionMs.value, _durationMs.value, isPlaying = false)
         _isPlaying.value = false
         backend.pause()
     }
@@ -264,10 +274,9 @@ class DesktopPlaybackController(
             // Track was already flushed (e.g., at end of queue with repeat OFF); start a fresh listen session.
             activeTrackId = track.id
             activeTrackDurationMs = track.durationMs
-            accumulatedListenMs = 0L
             recordedActiveListen = false
+            beginSession(track)
         }
-        playSegmentStartedAtMs = System.currentTimeMillis()
         _isPlaying.value = true
         backend.resume()
     }
@@ -278,6 +287,7 @@ class DesktopPlaybackController(
         seekLatchUntilMs.set(System.currentTimeMillis() + 450L)
         _positionMs.value = clamped
         _seekRevision.value = _seekRevision.value + 1L
+        sessionTracker.onSeek(clamped)
         backend.seekTo(clamped)
     }
 
@@ -393,6 +403,7 @@ class DesktopPlaybackController(
         sleepTimerExecutor?.shutdownNow()
         sleepTimerExecutor = null
         flushCurrentPlayEvent(completedNaturally = false)
+        sessionWriter.shutdownNow()
         backend.release()
     }
 
@@ -447,11 +458,10 @@ class DesktopPlaybackController(
         _durationMs.value = track.durationMs
         _lastError.value = null
 
-        activeTrackId = track.id
+activeTrackId = track.id
         activeTrackDurationMs = track.durationMs
-        accumulatedListenMs = 0L
-        playSegmentStartedAtMs = System.currentTimeMillis()
         recordedActiveListen = false
+        beginSession(track)
         _isPlaying.value = true
 
         val fadeSec = settingsStore.current.crossfadeSec.coerceIn(0, 8)
@@ -464,13 +474,21 @@ class DesktopPlaybackController(
             knownDurationMs = track.durationMs,
             volume = initialVol,
             speed = _playbackSpeed.value,
-            onProgress = { pos, dur ->
+onProgress = { pos, dur ->
                 if (System.currentTimeMillis() >= seekLatchUntilMs.get()) {
                     _positionMs.value = pos
                 }
                 if (dur > 0L) {
                     _durationMs.value = dur
                     activeTrackDurationMs = dur
+                }
+                if (_isPlaying.value) {
+                    sessionTracker.onPosition(pos, activeTrackDurationMs, isPlaying = true)
+                    val flushNow = System.currentTimeMillis()
+                    if (flushNow - lastSessionFlushAtMs >= SESSION_FLUSH_INTERVAL_MS) {
+                        lastSessionFlushAtMs = flushNow
+                        sessionTracker.snapshot(flushNow)?.let(::persistSession)
+                    }
                 }
                 val activeFadeMs = settingsStore.current.crossfadeSec.coerceIn(0, 8) * 1000L
                 if (activeFadeMs > 0L) {
@@ -500,20 +518,31 @@ class DesktopPlaybackController(
         _supportsSpeedControl.value = backend.supportsSpeedControl
     }
 
-    private fun accumulateListenSegment() {
-        if (playSegmentStartedAtMs > 0L) {
-            val delta = (System.currentTimeMillis() - playSegmentStartedAtMs).coerceAtLeast(0L)
-            accumulatedListenMs += delta
-            playSegmentStartedAtMs = 0L
+private fun beginSession(track: Track) {
+        sessionTracker.finish(PlayEndReason.SKIPPED)?.let(::persistSession)
+        val source = if (_shuffleEnabled.value) PlaySource.SHUFFLE else PlaySource.MANUAL
+        sessionTracker.begin(
+            track = track,
+            trackKey = TrackIdentity.trackKey(track.artist, track.title),
+            source = source
+        )
+        lastSessionFlushAtMs = System.currentTimeMillis()
+    }
+
+    private fun persistSession(session: PlaySession) {
+        runCatching {
+            sessionWriter.execute { runCatching { database.upsertPlaySession(session) } }
         }
     }
 
     private fun flushCurrentPlayEvent(completedNaturally: Boolean) {
         val tid = activeTrackId ?: return
         if (recordedActiveListen) return
-        accumulateListenSegment()
-        val listened = accumulatedListenMs.coerceAtLeast(0L)
-        if (!completedNaturally && listened < ListenPolicy.MIN_SKIP_SIGNAL_MS) return
+        val listened = sessionTracker.liveActivePlayMs.coerceAtLeast(0L)
+        if (!completedNaturally && listened < ListenPolicy.MIN_SKIP_SIGNAL_MS) {
+            sessionTracker.finish(PlayEndReason.SKIPPED)?.let(::persistSession)
+            return
+        }
         val countsAsPlay = completedNaturally || ListenPolicy.classify(listened, activeTrackDurationMs) == ListenPolicy.Outcome.PLAY
         recordedActiveListen = true
         val track = _currentTrack.value?.takeIf { it.id == tid }
@@ -528,5 +557,11 @@ class DesktopPlaybackController(
                 durationMs = activeTrackDurationMs
             )
         }
+        val reason = if (completedNaturally) PlayEndReason.COMPLETED else PlayEndReason.SKIPPED
+        sessionTracker.finish(reason)?.let(::persistSession)
+    }
+
+    private companion object {
+        const val SESSION_FLUSH_INTERVAL_MS = 20_000L
     }
 }

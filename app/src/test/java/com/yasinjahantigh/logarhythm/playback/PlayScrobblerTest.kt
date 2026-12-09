@@ -11,6 +11,8 @@ import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.model.StatsSortBy
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.model.TrackStat
+import com.yasinjahantigh.logarhythm.domain.playback.PlaySession
+import com.yasinjahantigh.logarhythm.domain.repository.PlaySessionRepository
 import com.yasinjahantigh.logarhythm.domain.repository.StatsRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -54,7 +56,12 @@ class PlayScrobblerTest {
         val dataStore = PreferenceDataStoreFactory.create { testFile }
         preferencesManager = PreferencesManager(dataStore, context)
         statsRepository = FakeStatsRepository()
-        scrobbler = PlayScrobbler(statsRepository, preferencesManager)
+        scrobbler = PlayScrobbler(
+            statsRepository = statsRepository,
+            preferencesManager = preferencesManager,
+            playSessionRepository = FakePlaySessionRepository(),
+            playOriginTracker = PlayOriginTracker()
+        )
     }
 
     private fun awaitEvents(timeoutMs: Long = 1500L, condition: () -> Boolean) {
@@ -241,7 +248,30 @@ class PlayScrobblerTest {
         override fun getTopTracks(sinceTimestamp: Long, limit: Int, untilTimestamp: Long, sortBy: StatsSortBy): Flow<List<TrackStat>> = emptyFlow()
         override fun getTopArtists(sinceTimestamp: Long, limit: Int, untilTimestamp: Long, sortBy: StatsSortBy): Flow<List<ArtistStat>> = emptyFlow()
         override fun getTopAlbums(sinceTimestamp: Long, limit: Int, untilTimestamp: Long, sortBy: StatsSortBy): Flow<List<AlbumStat>> = emptyFlow()
-        override fun getRecentlyPlayedTracks(limit: Int): Flow<List<Track>> = emptyFlow()
+override fun getRecentlyPlayedTracks(limit: Int): Flow<List<Track>> = emptyFlow()
         override fun getMostPlayedTracks(limit: Int): Flow<List<Track>> = emptyFlow()
+    }
+
+    private class FakePlaySessionRepository : PlaySessionRepository {
+        val sessions = mutableListOf<PlaySession>()
+
+        override suspend fun upsert(session: PlaySession) {
+            synchronized(sessions) {
+                sessions.removeAll { it.eventId == session.eventId }
+                sessions.add(session)
+            }
+        }
+
+        override suspend fun pendingUploads(sinceMs: Long, limit: Int): List<PlaySession> =
+            synchronized(sessions) { sessions.filter { it.startedAtMs >= sinceMs }.take(limit) }
+
+        override suspend fun markUploaded(eventIds: List<String>, uploadedAtMs: Long) = Unit
+
+        override suspend fun clearPending() {
+            synchronized(sessions) { sessions.clear() }
+        }
+
+        override suspend fun pruneUploadedBefore(cutoffMs: Long): Int = 0
+
     }
 }

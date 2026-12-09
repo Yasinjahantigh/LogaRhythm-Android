@@ -36,6 +36,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const TTL_30_DAYS = 30 * 24 * 60 * 60;
 const TTL_90_DAYS = 90 * 24 * 60 * 60;
 
+const MAX_BODY_RECO = 262144;
+const RECO_MAX_EVENTS = 200;
+const RECO_RATE_LIMIT_PER_HOUR = 120;
+const RECO_RETENTION_DAYS = 365;
+const RECO_MIN_TRACK_CONTRIBUTORS = 5;
+
 const CORS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, OPTIONS",
@@ -71,6 +77,12 @@ export default {
     if (url.pathname === "/account/recover" && request.method === "POST") return handleAccountRecover(request, env);
     if (url.pathname === "/account/sync" && request.method === "POST") return handleAccountSync(request, env);
 
+    // Collective learning: anonymous, consent-gated, never routed through Sync.
+    if (url.pathname === "/reco/enroll" && request.method === "POST") return handleRecoEnroll(request, env);
+    if (url.pathname === "/reco/contribute" && request.method === "POST") return handleRecoContribute(request, env);
+    if (url.pathname === "/reco/optout" && request.method === "POST") return handleRecoOptOut(request, env);
+    if (url.pathname === "/reco/neighbors" && request.method === "GET") return handleRecoNeighbors(url, env);
+
     if ((url.pathname === "/admin" || url.pathname === "/admin/") && request.method === "GET") {
       return adminDashboard();
     }
@@ -80,6 +92,22 @@ export default {
 
     if (url.pathname === "/" && request.method === "GET") return dashboard(env);
     return json({ error: "not found" }, 404);
+  },
+
+  /**
+   * Daily retention job. Recommendation interactions are deleted after one year so the table
+   * cannot grow without bound. Account and lyrics data are untouched.
+   */
+  async scheduled(event, env, ctx) {
+    if (!env.DB) return;
+    ctx.waitUntil((async () => {
+      await ensureD1Schema(env.DB);
+      const cutoff = Date.now() - RECO_RETENTION_DAYS * DAY_MS;
+      await env.DB.prepare(`DELETE FROM reco_interactions WHERE event_ts < ?1`).bind(cutoff).run();
+      if (env.INSTALLS) {
+        await env.INSTALLS.put("reco:last_cleanup", String(Date.now()), { expirationTtl: 7 * 24 * 3600 });
+      }
+    })());
   }
 };
 
@@ -574,6 +602,11 @@ async function handleAdmin(url, request, env) {
   if (url.pathname === "/admin/reports") return json({ items: await listPrefix(env, "report:", limit) });
   if (url.pathname === "/admin/feedback") return json({ items: await listPrefix(env, "feedback:", limit) });
   if (url.pathname === "/admin/weekly") return json({ items: await listPrefix(env, "weekly:", limit) });
+  if (url.pathname === "/admin/reco/export" && env.DB) {
+    await ensureD1Schema(env.DB);
+    return recoExport(url, env);
+  }
+  if (url.pathname === "/admin/reco/publish" && request.method === "POST") return recoPublish(request, env);
 
   return json({ error: "not found" }, 404);
 }
@@ -1283,7 +1316,14 @@ async function ensureD1Schema(db) {
     `CREATE TABLE IF NOT EXISTS account_favorites (account_id TEXT NOT NULL, track_key TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (account_id, track_key))`,
     `CREATE TABLE IF NOT EXISTS account_play_events (account_id TEXT NOT NULL, source_device_id TEXT NOT NULL, event_ts INTEGER NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, listened_ms INTEGER NOT NULL, skipped INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, source_device_id, event_ts))`,
     `CREATE TABLE IF NOT EXISTS account_track_tags (account_id TEXT NOT NULL, track_key TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, mood TEXT NOT NULL DEFAULT '', vibe TEXT NOT NULL DEFAULT '', updated_at_ms INTEGER NOT NULL, PRIMARY KEY (account_id, track_key))`,
-    `CREATE TABLE IF NOT EXISTS crowdsourced_lyrics (track_key TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, lrc_content TEXT NOT NULL, synced INTEGER NOT NULL DEFAULT 1, contributor_count INTEGER NOT NULL DEFAULT 1, updated_at_ms INTEGER NOT NULL)`
+    `CREATE TABLE IF NOT EXISTS crowdsourced_lyrics (track_key TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, lrc_content TEXT NOT NULL, synced INTEGER NOT NULL DEFAULT 1, contributor_count INTEGER NOT NULL DEFAULT 1, updated_at_ms INTEGER NOT NULL)`,
+    `CREATE INDEX IF NOT EXISTS idx_account_events_ts ON account_play_events(account_id, event_ts)`,
+    `CREATE TABLE IF NOT EXISTS reco_contributors (token_hash TEXT PRIMARY KEY, platform TEXT NOT NULL DEFAULT 'unknown', consent_version TEXT NOT NULL DEFAULT '', consented_at_ms INTEGER NOT NULL, revoked_at_ms INTEGER NOT NULL DEFAULT 0, last_seen_ms INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS reco_tracks (track_key TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, alias_of TEXT, confidence REAL NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS reco_interactions (contributor_hash TEXT NOT NULL, event_id TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, track_key TEXT NOT NULL, event_ts INTEGER NOT NULL, active_play_ms INTEGER NOT NULL DEFAULT 0, completed INTEGER NOT NULL DEFAULT 0, end_reason TEXT NOT NULL DEFAULT 'unknown', source TEXT NOT NULL DEFAULT 'unknown', weight REAL NOT NULL DEFAULT 0, PRIMARY KEY (contributor_hash, event_id))`,
+    `CREATE INDEX IF NOT EXISTS idx_reco_interactions_key ON reco_interactions(track_key, event_ts)`,
+    `CREATE INDEX IF NOT EXISTS idx_reco_interactions_ts ON reco_interactions(event_ts)`,
+    `CREATE TABLE IF NOT EXISTS reco_model (version TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL, manifest_json TEXT NOT NULL, bundle_key TEXT NOT NULL)`
   ];
   await db.batch(stmts.map((s) => db.prepare(s)));
   d1SchemaReady = true;
@@ -1701,6 +1741,304 @@ async function handleAccountSync(request, env) {
       updatedAtMs: r.updated_at_ms
     }))
   });
+}
+
+// ---------------- Collective learning (anonymous, consent-gated) ----------------
+
+async function recoContributor(request, env) {
+  const token = extractBearer(request);
+  if (!token || token.length < 16) return null;
+  const tokenHash = await sha256Hex(token);
+  const row = await env.DB.prepare(
+    `SELECT token_hash, platform, consent_version, consented_at_ms, revoked_at_ms FROM reco_contributors WHERE token_hash = ?1 LIMIT 1`
+  ).bind(tokenHash).first();
+  if (!row || (row.revoked_at_ms || 0) > 0) return null;
+  return { tokenHash, row };
+}
+
+function recoWeight(ev) {
+  if (ev.endReason === "error") return 0;
+  const ratio = ev.durationMs > 0 ? Math.min(1, Math.max(0, ev.activePlayMs / ev.durationMs)) : 0;
+  let base;
+  if (ev.completed) base = 1.0;
+  else if (durationKnown(ev) && ratio < 0.15) base = -0.4;
+  else base = 0.3;
+  // Auto-filled and jam playback are weaker evidence than an explicit pick.
+  const multiplier = ev.source === "auto_queue" || ev.source === "jam" || ev.source === "unknown" ? 0.6 : 1.0;
+  return base * multiplier;
+}
+
+function durationKnown(ev) {
+  return Number(ev.durationMs) > 0;
+}
+
+function sanitizeRecoEvents(arr, limit) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (let i = 0; i < arr.length && out.length < limit; i++) {
+    const raw = arr[i];
+    if (!raw || typeof raw !== "object") continue;
+    if (raw.isLocalOrigin === false) continue;
+    const eventId = field(raw.eventId, 64);
+    const title = field(raw.title, 120);
+    const trackKey = field(raw.trackKey, 200);
+    const eventTs = Number(raw.startedAtMs) || 0;
+    const activePlayMs = Math.max(0, Number(raw.activePlayMs) || 0);
+    if (!/^[A-Za-z0-9:_-]{8,64}$/.test(eventId)) continue;
+    if (!title || !trackKey.startsWith("rk:") || trackKey.length < 8) continue;
+    if (eventTs <= 0 || activePlayMs <= 0) continue;
+    const ev = {
+      eventId,
+      revision: Math.max(1, Math.min(1000, Number(raw.revision) || 1)),
+      trackKey,
+      title,
+      artist: field(raw.artist, 120),
+      album: field(raw.album, 120),
+      durationMs: Math.max(0, Number(raw.durationMs) || 0),
+      eventTs,
+      activePlayMs,
+      completed: Boolean(raw.completed),
+      endReason: field(raw.endReason, 24) || "unknown",
+      source: field(raw.source, 24) || "unknown"
+    };
+    ev.weight = recoWeight(ev);
+    if (ev.weight === 0) continue;
+    out.push(ev);
+  }
+  return out;
+}
+
+async function handleRecoEnroll(request, env) {
+  if (!env.DB) return json({ error: "D1 database (DB) is not bound on worker" }, 503);
+  await ensureD1Schema(env.DB);
+  const parsed = await parseBody(request, MAX_BODY_SMALL);
+  if (parsed.error) return parsed.error;
+  const body = parsed.data || {};
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  if (env.INSTALLS) {
+    const rlKey = `rl:reco_enroll:${await sha256Hex(`${ip}:${Math.floor(Date.now() / 3600000)}`)}`;
+    const cur = Number(await env.INSTALLS.get(rlKey)) || 0;
+    if (cur >= 10) return json({ error: "rate limit exceeded" }, 429);
+    await env.INSTALLS.put(rlKey, String(cur + 1), { expirationTtl: 3700 });
+  }
+  const token = randomHex(24);
+  const tokenHash = await sha256Hex(token);
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO reco_contributors (token_hash, platform, consent_version, consented_at_ms, revoked_at_ms, last_seen_ms)
+     VALUES (?1, ?2, ?3, ?4, 0, ?4)`
+  ).bind(
+    tokenHash,
+    field(body.platform, 24) || "unknown",
+    field(body.consentVersion, 32) || "",
+    now
+  ).run();
+  return json({ contributorToken: token, enrolledAtMs: now, serverTimeMs: now });
+}
+
+async function handleRecoContribute(request, env) {
+  if (!env.DB) return json({ error: "D1 database (DB) is not bound on worker" }, 503);
+  await ensureD1Schema(env.DB);
+  const contributor = await recoContributor(request, env);
+  if (!contributor) return json({ error: "unauthorized" }, 401);
+
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  const hourBucket = Math.floor(Date.now() / 3600000);
+  if (env.INSTALLS) {
+    const rlKey = `rl:reco:${await sha256Hex(`${ip}:${hourBucket}`)}`;
+    const cur = Number(await env.INSTALLS.get(rlKey)) || 0;
+    if (cur >= RECO_RATE_LIMIT_PER_HOUR) return json({ error: "rate limit exceeded" }, 429);
+    await env.INSTALLS.put(rlKey, String(cur + 1), { expirationTtl: 3700 });
+  }
+
+  const parsed = await parseBody(request, MAX_BODY_RECO);
+  if (parsed.error) return parsed.error;
+  const body = parsed.data || {};
+  const events = sanitizeRecoEvents(body.events, RECO_MAX_EVENTS);
+  if (events.length === 0) return json({ ok: true, accepted: 0 });
+
+  const now = Date.now();
+  const writes = [
+    env.DB.prepare(
+      `UPDATE reco_contributors SET last_seen_ms = ?1, consent_version = ?2 WHERE token_hash = ?3`
+    ).bind(now, field(body.consentVersion, 32) || contributor.row.consent_version || "", contributor.tokenHash)
+  ];
+  const seenTrack = new Set();
+  for (const ev of events) {
+    if (!seenTrack.has(ev.trackKey)) {
+      seenTrack.add(ev.trackKey);
+      writes.push(
+        env.DB.prepare(
+          `INSERT INTO reco_tracks (track_key, title, artist, album, duration_ms, alias_of, confidence, updated_at_ms)
+           VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0.5, ?6)
+           ON CONFLICT(track_key) DO NOTHING`
+        ).bind(ev.trackKey, ev.title, ev.artist, ev.album, ev.durationMs, now)
+      );
+    }
+    writes.push(
+      env.DB.prepare(
+        `INSERT INTO reco_interactions (contributor_hash, event_id, revision, track_key, event_ts, active_play_ms, completed, end_reason, source, weight)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(contributor_hash, event_id) DO UPDATE SET
+           revision = excluded.revision,
+           active_play_ms = excluded.active_play_ms,
+           completed = excluded.completed,
+           end_reason = excluded.end_reason,
+           source = excluded.source,
+           weight = excluded.weight
+         WHERE excluded.revision > reco_interactions.revision`
+      ).bind(
+        contributor.tokenHash,
+        ev.eventId,
+        ev.revision,
+        ev.trackKey,
+        ev.eventTs,
+        ev.activePlayMs,
+        ev.completed ? 1 : 0,
+        ev.endReason,
+        ev.source,
+        ev.weight
+      )
+    );
+  }
+  for (let i = 0; i < writes.length; i += 80) {
+    await env.DB.batch(writes.slice(i, i + 80));
+  }
+
+  await maybeRecoCleanup(env, now);
+  return json({ ok: true, accepted: events.length, serverTimeMs: now });
+}
+
+async function handleRecoOptOut(request, env) {
+  if (!env.DB) return json({ error: "D1 database (DB) is not bound on worker" }, 503);
+  await ensureD1Schema(env.DB);
+  const contributor = await recoContributor(request, env);
+  if (!contributor) return json({ error: "unauthorized" }, 401);
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE reco_contributors SET revoked_at_ms = ?1, last_seen_ms = ?1 WHERE token_hash = ?2`)
+      .bind(now, contributor.tokenHash),
+    env.DB.prepare(`DELETE FROM reco_interactions WHERE contributor_hash = ?1`).bind(contributor.tokenHash)
+  ]);
+  return json({ ok: true, serverTimeMs: now });
+}
+
+async function handleRecoNeighbors(url, env) {
+  if (!env.INSTALLS) return json({ version: "", items: {}, popularity: {}, artists: {} });
+  const keys = String(url.searchParams.get("keys") || "")
+    .split(",")
+    .map((k) => k.trim())
+    .filter((k) => k.startsWith("rk:") && k.length >= 8 && k.length <= 200)
+    .slice(0, 60);
+  if (keys.length === 0) return json({ version: "", items: {}, popularity: {}, artists: {} });
+  const version = field(url.searchParams.get("v") || "latest", 32) || "latest";
+  const bundle = await env.INSTALLS.get(`reco:bundle:${version}`, { type: "json" });
+  if (!bundle || typeof bundle !== "object") return json({ version: "", items: {}, popularity: {}, artists: {} });
+
+  const items = {};
+  const popularity = {};
+  const artists = {};
+  const wanted = new Set(keys);
+  for (const key of keys) {
+    const list = Array.isArray(bundle.items?.[key]) ? bundle.items[key].slice(0, 20) : [];
+    if (list.length > 0) items[key] = list;
+    if (bundle.popularity && bundle.popularity[key] != null) popularity[key] = bundle.popularity[key];
+    for (const pair of list) {
+      if (Array.isArray(pair) && typeof pair[0] === "string") wanted.add(pair[0]);
+    }
+  }
+  if (bundle.artists) {
+    // Track keys look like rk:<artist>::<title>[::<version>]; only send artists for the rows requested.
+    const artistKeys = new Set();
+    for (const key of wanted) {
+      const parts = key.split("::");
+      if (parts.length >= 3 && parts[1]) artistKeys.add(parts[1]);
+    }
+    for (const artist of artistKeys) {
+      if (bundle.artists[artist] != null) artists[artist] = bundle.artists[artist];
+    }
+  }
+  return json({
+    version: field(bundle.version, 32) || version,
+    generatedAtMs: Number(bundle.generatedAtMs) || 0,
+    items,
+    popularity,
+    artists
+  });
+}
+
+async function maybeRecoCleanup(env, now) {
+  if (!env.DB || !env.INSTALLS) return;
+  try {
+    const key = "reco:last_cleanup";
+    const last = Number(await env.INSTALLS.get(key)) || 0;
+    if (now - last < DAY_MS) return;
+    await env.INSTALLS.put(key, String(now), { expirationTtl: 7 * 24 * 3600 });
+    const cutoff = now - RECO_RETENTION_DAYS * DAY_MS;
+    await env.DB.prepare(`DELETE FROM reco_interactions WHERE event_ts < ?1`).bind(cutoff).run();
+  } catch {
+    // Cleanup is best-effort; never fail a contribution because of it.
+  }
+}
+
+async function recoExport(url, env) {
+  const since = Math.max(0, Number(url.searchParams.get("since")) || 0);
+  const until = Math.max(0, Number(url.searchParams.get("until")) || Date.now());
+  const limit = Math.min(5000, Math.max(1, Number(url.searchParams.get("limit")) || 2000));
+  const rows = await env.DB.prepare(
+    `SELECT i.contributor_hash, i.track_key, i.event_ts, i.active_play_ms, i.completed, i.end_reason, i.source, i.weight,
+            t.title, t.artist, t.album, t.duration_ms
+     FROM reco_interactions i
+     JOIN reco_tracks t ON t.track_key = i.track_key
+     JOIN reco_contributors c ON c.token_hash = i.contributor_hash AND c.revoked_at_ms = 0
+     WHERE i.event_ts >= ?1 AND i.event_ts <= ?2 AND i.weight != 0
+       AND i.track_key IN (
+         SELECT track_key FROM reco_interactions GROUP BY track_key
+         HAVING COUNT(DISTINCT contributor_hash) >= ?3
+       )
+     ORDER BY i.event_ts ASC
+     LIMIT ?4`
+  ).bind(since, until, RECO_MIN_TRACK_CONTRIBUTORS, limit).all();
+  return json({
+    since,
+    until,
+    minContributors: RECO_MIN_TRACK_CONTRIBUTORS,
+    rows: rows.results || []
+  });
+}
+
+async function recoPublish(request, env) {
+  if (!env.INSTALLS) return json({ error: "KV namespace (INSTALLS) is not bound on worker" }, 503);
+  const parsed = await parseBody(request, 9 * 1024 * 1024);
+  if (parsed.error) return parsed.error;
+  const body = parsed.data || {};
+  const version = field(body.version, 32);
+  if (!/^[A-Za-z0-9._-]{1,32}$/.test(version)) return json({ error: "invalid version" }, 400);
+  const items = body.items;
+  if (!items || typeof items !== "object" || Array.isArray(items)) return json({ error: "invalid items" }, 400);
+  const payload = {
+    version,
+    generatedAtMs: Number(body.generatedAtMs) || Date.now(),
+    items,
+    popularity: body.popularity && typeof body.popularity === "object" ? body.popularity : {},
+    artists: body.artists && typeof body.artists === "object" ? body.artists : {}
+  };
+  const serialized = JSON.stringify(payload);
+  if (serialized.length > 8 * 1024 * 1024) return json({ error: "bundle too large" }, 413);
+  await env.INSTALLS.put(`reco:bundle:${version}`, serialized);
+  await env.INSTALLS.put("reco:bundle:latest", serialized);
+  if (env.DB) {
+    await ensureD1Schema(env.DB);
+    await env.DB.prepare(
+      `INSERT INTO reco_model (version, created_at_ms, manifest_json, bundle_key)
+       VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT(version) DO UPDATE SET created_at_ms = excluded.created_at_ms, manifest_json = excluded.manifest_json, bundle_key = excluded.bundle_key`
+    ).bind(version, payload.generatedAtMs, JSON.stringify({
+      itemCount: Object.keys(items).length,
+      bytes: serialized.length
+    }), `reco:bundle:${version}`).run();
+  }
+  return json({ ok: true, version, bytes: serialized.length, itemCount: Object.keys(items).length });
 }
 
 export class SyncRoomDO {

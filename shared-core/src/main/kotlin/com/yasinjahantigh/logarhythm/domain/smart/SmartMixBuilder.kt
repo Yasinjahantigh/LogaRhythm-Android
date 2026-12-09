@@ -3,6 +3,8 @@ package com.yasinjahantigh.logarhythm.domain.smart
 import com.yasinjahantigh.logarhythm.domain.model.PlayEvent
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.model.TrackPlayStat
+import com.yasinjahantigh.logarhythm.domain.reco.CohortRanker
+import com.yasinjahantigh.logarhythm.domain.reco.CohortSignals
 import java.util.concurrent.TimeUnit
 
 /**
@@ -27,11 +29,12 @@ object SmartMixBuilder {
         lyricsTrackIds: Set<String>,
         now: Long = System.currentTimeMillis(),
         playEvents: List<PlayEvent> = emptyList(),
-        tasteModel: UserTasteModel? = null
+        tasteModel: UserTasteModel? = null,
+        cohort: CohortSignals = CohortSignals.EMPTY
     ): List<Track> = when (type) {
         SmartMixType.FOR_YOU -> {
             val model = tasteModel ?: UserTasteModel.build(tracks, playEvents, favoriteIds, nowMs = now)
-            UserTasteEngine.buildForYou(tracks, model, limit = 35)
+            applyCohort(UserTasteEngine.buildForYou(tracks, model, limit = 35), tracks, playEvents, cohort)
         }
 
         SmartMixType.TIME_OF_DAY_VIBE -> {
@@ -41,7 +44,7 @@ object SmartMixBuilder {
 
         SmartMixType.HIDDEN_GEMS -> {
             val model = tasteModel ?: UserTasteModel.build(tracks, playEvents, favoriteIds, nowMs = now)
-            UserTasteEngine.buildHiddenGems(tracks, model, limit = 35)
+            applyCohort(UserTasteEngine.buildHiddenGems(tracks, model, limit = 35), tracks, playEvents, cohort)
         }
 
         SmartMixType.UNPLAYED_FRESH -> {
@@ -112,6 +115,22 @@ object SmartMixBuilder {
                     .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
             )
             .take(MAX_TRACKS)
+    }
+
+    /**
+     * Collective edges are an optional nudge on top of the local ranking. With no bundle (offline,
+     * not opted in, or not trained yet) the local list is returned untouched.
+     */
+    private fun applyCohort(
+        list: List<Track>,
+        library: List<Track>,
+        events: List<PlayEvent>,
+        cohort: CohortSignals
+    ): List<Track> {
+        if (cohort.isEmpty || list.size < 2) return list
+        val seeds = CohortRanker.seedKeys(events, library, limit = 5)
+        if (seeds.isEmpty()) return list
+        return CohortRanker.rerank(list, seeds, cohort)
     }
 
     fun artworkOf(tracks: List<Track>, limit: Int = 4): List<String> =

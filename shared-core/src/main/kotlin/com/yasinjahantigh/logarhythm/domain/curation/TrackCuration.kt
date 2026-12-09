@@ -146,7 +146,8 @@ object TrackCuration {
         allTracks: List<Track>,
         limit: Int = 10,
         excludedTrackIds: Set<String> = emptySet(),
-        profile: TasteProfile? = null
+        profile: TasteProfile? = null,
+        externalAffinity: ((Track) -> Double)? = null
     ): List<Track> {
         if (limit <= 0 || allTracks.isEmpty()) return emptyList()
         val seedDna = analyzeTrackDna(currentTrack)
@@ -181,6 +182,11 @@ object TrackCuration {
                 distance -= tasteMatch.coerceIn(-1.5, 3.0).toFloat() * 0.045f
                 distance += sessionPen.toFloat() * 0.35f
                 if (profile.isDisliked(id)) distance += 0.5f
+            }
+            if (externalAffinity != null) {
+                // Collective edges are a nudge, never the main signal.
+                val bonus = externalAffinity(candidate).coerceIn(0.0, 1.5)
+                if (bonus > 0.0) distance -= bonus.toFloat() * 0.30f
             }
             scored.add(candidate to distance)
         }

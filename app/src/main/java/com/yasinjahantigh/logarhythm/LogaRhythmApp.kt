@@ -17,6 +17,8 @@ import com.yasinjahantigh.logarhythm.data.analytics.CrashReportHandler
 import com.yasinjahantigh.logarhythm.data.analytics.CrashUploadWorker
 import com.yasinjahantigh.logarhythm.data.analytics.InstallReporter
 import com.yasinjahantigh.logarhythm.data.analytics.WeeklyListeningStatsWorker
+import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
+import com.yasinjahantigh.logarhythm.data.reco.RecoUploadWorker
 import com.yasinjahantigh.logarhythm.data.download.DownloadNotifications
 import com.yasinjahantigh.logarhythm.data.radar.ReleaseRadarNotifications
 import com.yasinjahantigh.logarhythm.data.radar.ReleaseRadarWorker
@@ -41,6 +43,9 @@ class LogaRhythmApp : Application(), ImageLoaderFactory, Configuration.Provider 
 
     @Inject
     lateinit var appLogBuffer: AppLogBuffer
+
+    @Inject
+    lateinit var preferencesManager: PreferencesManager
 
     private val appInitScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -74,6 +79,8 @@ class LogaRhythmApp : Application(), ImageLoaderFactory, Configuration.Provider 
             ReleaseRadarWorker.schedule(this@LogaRhythmApp)
             CrashUploadWorker.enqueueIfPending(this@LogaRhythmApp)
             WeeklyListeningStatsWorker.schedule(this@LogaRhythmApp)
+            RecoUploadWorker.schedule(this@LogaRhythmApp)
+            preferencesManager.ensureRecoConsentTimestamp()
             installReporter.get().reportOnce()
         }
     }

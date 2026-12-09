@@ -59,7 +59,12 @@ data class DesktopSettings(
     val syncAccountRecoveryCode: String? = null,
     val syncAccountEmail: String? = null,
     val syncLastAccountSyncAtMs: Long = 0L,
-    val lyricsCrowdsourceEnabled: Boolean = true
+    val lyricsCrowdsourceEnabled: Boolean = true,
+    val recoContributionEnabled: Boolean = true,
+    val recoConsentVersion: String = "",
+    val recoConsentAtMs: Long = 0L,
+    val recoContributorToken: String? = null,
+    val recoLastUploadAtMs: Long = 0L
 ) {
     fun toSyncPreferences(): SyncPreferences = SyncPreferences(
         roomId = syncRoomId,
@@ -186,7 +191,12 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
                 syncAccountRecoveryCode = json.optString("syncAccountRecoveryCode").trim().takeIf { it.isNotBlank() },
                 syncAccountEmail = json.optString("syncAccountEmail").trim().takeIf { it.isNotBlank() },
                 syncLastAccountSyncAtMs = json.optLong("syncLastAccountSyncAtMs", 0L),
-                lyricsCrowdsourceEnabled = json.optBoolean("lyricsCrowdsourceEnabled", true)
+                lyricsCrowdsourceEnabled = json.optBoolean("lyricsCrowdsourceEnabled", true),
+                recoContributionEnabled = json.optBoolean("recoContributionEnabled", true),
+                recoConsentVersion = json.optString("recoConsentVersion").trim(),
+                recoConsentAtMs = json.optLong("recoConsentAtMs", 0L),
+                recoContributorToken = json.optString("recoContributorToken").trim().takeIf { it.isNotBlank() },
+                recoLastUploadAtMs = json.optLong("recoLastUploadAtMs", 0L)
             )
         }.getOrElse {
             DesktopSettings(
@@ -250,6 +260,11 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
                 put("syncAccountEmail", state.syncAccountEmail.orEmpty())
                 put("syncLastAccountSyncAtMs", state.syncLastAccountSyncAtMs)
                 put("lyricsCrowdsourceEnabled", state.lyricsCrowdsourceEnabled)
+                put("recoContributionEnabled", state.recoContributionEnabled)
+                put("recoConsentVersion", state.recoConsentVersion)
+                put("recoConsentAtMs", state.recoConsentAtMs)
+                put("recoContributorToken", state.recoContributorToken.orEmpty())
+                put("recoLastUploadAtMs", state.recoLastUploadAtMs)
             }
             val tmp = File(paths.dataDir, "settings.json.tmp")
             tmp.writeText(obj.toString(2), Charsets.UTF_8)

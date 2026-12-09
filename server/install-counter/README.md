@@ -36,6 +36,15 @@ Rooms live in a SQLite Durable Object (one instance per room), so state is stron
 - `POST /account/recover` — exchange a recovery code for a new device token.
 - `POST /account/sync` — delta sync of playlists, favorites, play events, and Mood/Vibe track tags.
 
+### Collective recommendations (D1 + KV, opt-in)
+- `POST /reco/enroll` — issues a random anonymous contributor token (only its SHA-256 hash is stored). No account, device ID, or hardware fingerprint.
+- `POST /reco/contribute` — up to 200 listening sessions per batch, idempotent on `(contributor, eventId)` with revision-aware updates, 120 batches/hour per hashed IP, 256 KB body cap. Playback errors are dropped, early skips get a small negative weight, auto-queued/jam plays count less.
+- `POST /reco/optout` — marks the contributor revoked and deletes their interaction rows.
+- `GET /reco/neighbors?keys=rk:...&v=latest` — returns only the requested neighbour rows from the versioned bundle (max 60 keys, 20 neighbours each).
+- `GET /admin/reco/export?since=&until=&limit=` — admin-only export for the offline trainer; tracks need at least 5 distinct contributors and revoked contributors are excluded.
+- `POST /admin/reco/publish` — admin-only upload of a trained bundle (≤ 8 MB) into KV, mirrored as `latest` and recorded in `reco_model`.
+- `reco_interactions` has a one-year retention: a daily cron (`[triggers] crons` in `wrangler.toml`) deletes older rows, plus a best-effort lazy cleanup on write.
+
 ## Data Minimality & Privacy
 
 - `/hit` receives only a random UUID, version, code, and channel — no hardware or device model IDs, no accounts, no recurring pings from the client.
@@ -43,6 +52,7 @@ Rooms live in a SQLite Durable Object (one instance per room), so state is stron
 - Sync rooms store only capped metadata, protected by the random room secret. Data persists until the last device leaves the room, then it is deleted. Payloads are plaintext JSON over HTTPS (no end-to-end encryption) — self-host the worker if you want full control.
 - Account data in D1 (hashed recovery code, token hashes, playlists/favorites/play events/tags) has no TTL; signing out removes the device token.
 - Community lyrics contributions are anonymous; rate-limit keys use a hashed IP (~1 h TTL).
+- Collective learning rows are keyed by a hash of a random installation token and never joined to accounts, Sync rooms, or emails. Audio files and file paths are never accepted. Rows expire after 365 days, and `POST /reco/optout` deletes them immediately. Export is admin-only and requires a track to have at least 5 contributors.
 
 ## Setup & Secrets
 
@@ -52,7 +62,7 @@ Rooms live in a SQLite Durable Object (one instance per room), so state is stron
    npx wrangler login
    npx wrangler kv namespace create INSTALLS
    ```
-2. Create the D1 database and apply the schema (accounts + community lyrics):
+2. Create the D1 database and apply the schema (accounts, community lyrics, collective recommendations):
    ```bash
    npx wrangler d1 create logarhythm-db
    # put the returned database_id into wrangler.toml (binding DB)

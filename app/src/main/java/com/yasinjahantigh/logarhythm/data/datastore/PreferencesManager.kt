@@ -1514,6 +1514,71 @@ class PreferencesManager @Inject constructor(
         dataStore.edit { it[keyLyricsCrowdsourceEnabled] = enabled }
     }
 
+    // ---- Collective-learning consent (anonymous, never tied to Sync or an account) ----------
+
+    private val keyRecoConsentAnswered = booleanPreferencesKey("key_reco_consent_answered")
+    private val keyRecoContributionEnabled = booleanPreferencesKey("key_reco_contribution_enabled")
+    private val keyRecoConsentVersion = stringPreferencesKey("key_reco_consent_version")
+    private val keyRecoConsentAtMs = longPreferencesKey("key_reco_consent_at_ms")
+    private val keyRecoContributorToken = stringPreferencesKey("key_reco_contributor_token")
+
+    val recoConsentAnswered: Flow<Boolean> = dataStore.data
+        .map { it[keyRecoConsentAnswered] ?: false }
+        .distinctUntilChanged()
+
+    /** On by default; the listener can turn it off at any time in Settings > Privacy. */
+    val recoContributionEnabled: Flow<Boolean> = dataStore.data
+        .map { it[keyRecoContributionEnabled] ?: true }
+        .distinctUntilChanged()
+
+    val recoConsentVersion: Flow<String> = dataStore.data
+        .map { it[keyRecoConsentVersion].orEmpty() }
+        .distinctUntilChanged()
+
+    val recoConsentAtMs: Flow<Long> = dataStore.data
+        .map { it[keyRecoConsentAtMs] ?: 0L }
+        .distinctUntilChanged()
+
+    val recoContributorToken: Flow<String?> = dataStore.data
+        .map { it[keyRecoContributorToken]?.takeIf { token -> token.isNotBlank() } }
+        .distinctUntilChanged()
+
+    /**
+     * Records consent together with the exact copy version and time. Enabling starts contribution
+     * from "now"; older sessions are never uploaded automatically.
+     */
+    suspend fun setRecoContributionEnabled(enabled: Boolean, consentVersion: String) {
+        dataStore.edit { prefs ->
+            prefs[keyRecoConsentAnswered] = true
+            prefs[keyRecoContributionEnabled] = enabled
+            prefs[keyRecoConsentVersion] = consentVersion
+            if (enabled) prefs[keyRecoConsentAtMs] = System.currentTimeMillis()
+        }
+    }
+
+    /**
+     * Grants the participation window from first start when the default-on switch was never touched,
+     * so sessions recorded before the first upload are still covered.
+     */
+    suspend fun ensureRecoConsentTimestamp() {
+        dataStore.edit { prefs ->
+            val enabled = prefs[keyRecoContributionEnabled] ?: true
+            val at = prefs[keyRecoConsentAtMs] ?: 0L
+            if (enabled && at <= 0L) {
+                prefs[keyRecoConsentAtMs] = System.currentTimeMillis()
+                prefs[keyRecoConsentAnswered] = true
+                prefs[keyRecoConsentVersion] = com.yasinjahantigh.logarhythm.domain.reco.RecoSessionCodec.CONSENT_VERSION
+            }
+        }
+    }
+
+    suspend fun setRecoContributorToken(token: String?) {
+        dataStore.edit { prefs ->
+            if (token.isNullOrBlank()) prefs.remove(keyRecoContributorToken)
+            else prefs[keyRecoContributorToken] = token
+        }
+    }
+
     suspend fun setSyncAccountInfo(
         accountId: String?,
         recoveryCodePreview: String?,
@@ -1571,5 +1636,3 @@ data class FloatingLyricsPreferences(
     val fontScale: Float = 1.0f,
     val hideWhenPaused: Boolean = true
 )
-
-

@@ -22,6 +22,10 @@ binding = "DB"
 database_name = "logarhythm-db"
 database_id = "32b94066-8858-4c42-b89f-8d502ccb10ec"
 
+# Daily retention job (recommendation interactions kept at most 365 days)
+[triggers]
+crons = ["23 3 * * *"]
+
 # Required Cloudflare Secrets (configure via `wrangler secret put <NAME>`):
 #   TELEGRAM_BOT_TOKEN  - Bot token from @BotFather for crash, shake, feedback & weekly alerts
 #   TELEGRAM_CHAT_ID    - Target chat/user/channel ID for receiving notifications

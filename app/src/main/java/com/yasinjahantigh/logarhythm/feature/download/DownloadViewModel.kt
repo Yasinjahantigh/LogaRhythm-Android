@@ -26,6 +26,8 @@ import com.yasinjahantigh.logarhythm.data.download.saavn.SaavnClient
 import com.yasinjahantigh.logarhythm.data.radar.ArtistFollowRepository
 import com.yasinjahantigh.logarhythm.data.radar.ReleaseRadarService
 import com.yasinjahantigh.logarhythm.domain.download.ArtistMerger
+import com.yasinjahantigh.logarhythm.domain.reco.CohortRanker
+import com.yasinjahantigh.logarhythm.domain.reco.CohortSignals
 import com.yasinjahantigh.logarhythm.domain.download.DownloadTitleParser
 import com.yasinjahantigh.logarhythm.domain.download.PersonalizedDiscoveryFeed
 import com.yasinjahantigh.logarhythm.domain.model.DownloadErrorKind
@@ -87,6 +89,7 @@ class DownloadViewModel @Inject constructor(
     private val statsRepository: StatsRepository,
     private val spotifyPlaylistClient: SpotifyPlaylistClient,
     private val playlistRepository: PlaylistRepository,
+    private val recoNeighborsStore: com.yasinjahantigh.logarhythm.data.reco.RecoNeighborsStore,
     savedStateHandle: androidx.lifecycle.SavedStateHandle
 ) : ViewModel() {
 
@@ -994,6 +997,12 @@ class DownloadViewModel @Inject constructor(
             val rankedArtists = PersonalizedDiscoveryFeed.rankLibraryArtists(tracks, events, limit = 6)
             _topPersonalArtists.value = rankedArtists
 
+            // Refresh the small collective slice in the background; the feed below works without it.
+            val seedKeys = CohortRanker.seedKeys(events, tracks, limit = 60)
+            if (seedKeys.isNotEmpty()) {
+                launch(Dispatchers.IO) { runCatching { recoNeighborsStore.refresh(seedKeys) } }
+            }
+
             coroutineScope {
                 val personalJob = launch {
                     if (rankedArtists.isEmpty()) return@launch
@@ -1019,7 +1028,9 @@ class DownloadViewModel @Inject constructor(
                         limit = 24
                     )
                     if (feed.isNotEmpty()) {
-                        _rawFreshResults.value = feed
+                        val signals = runCatching { recoNeighborsStore.signals() }
+                            .getOrDefault(CohortSignals.EMPTY)
+                        _rawFreshResults.value = CohortRanker.boostExternalResults(feed, signals)
                     }
                 }
 

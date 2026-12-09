@@ -309,7 +309,7 @@
     <string name="onboarding_feature_clean_desc">فایل‌های صوتی زیر ۶۰ ثانیه و وویس‌های پیام‌رسان به‌صورت خودکار فیلتر می‌شوند. در تنظیمات قابل تغییر است.</string>
     <string name="onboarding_permission_info">برای شروع، دسترسی به فایل‌های صوتی برای اسکن کتابخانه و دسترسی به اعلان‌ها برای کنترل پخش لازم است.</string>
     <string name="onboarding_btn_start">شروع کنید</string>
- 
+
     <!-- Genres, sorting and player controls -->
     <string name="tab_genres">سبک‌ها</string>
     <string name="empty_genres">هیچ سبکی یافت نشد</string>
@@ -347,7 +347,7 @@
     <string name="audio_effects_title">افکت‌های صوتی</string>
     <string name="bass_boost_label">تقویت بیس (Bass Boost)</string>
     <string name="virtualizer_label">صدای فراگیر (Virtualizer)</string>
- 
+
     <!-- Lyrics manual entry and editing -->
     <string name="lyrics_empty_prompt_desc">متن آهنگی یافت نشد. می‌توانید فایل .lrc وارد کنید، آنلاین جستجو کنید، یا متن را دستی بنویسید.</string>
     <string name="lyrics_enter_manually_btn">افزودن دستی متن آهنگ</string>
@@ -1753,6 +1753,8 @@
     <string name="lyric_video_single_line">تک‌خط</string>
     <string name="settings_lyrics_crowdsource_title">اشتراک‌گذاری ناشناس لیریک</string>
     <string name="settings_lyrics_crowdsource_desc">ارسال ناشناس متن آهنگ‌های واردشده/ویرایش‌شده و استفاده از آرشیو لیریک کاربران</string>
+    <string name="settings_reco_consent_title">به بهتر شدن پیشنهادها کمک کن</string>
+    <string name="settings_reco_consent_desc">اطلاعات شنیدن (چی می‌گذاری و چه واکنشی داری) به‌صورت ناشناس برای بهترشدن پیشنهادها فرستاده می‌شه. فایل موسیقی و مسیر فایل‌ها ارسال نمی‌شن. هر وقت بخوای می‌تونی خاموشش کنی.</string>
 
     <string name="settings_folder_visible_badge">نمایش در کتابخانه</string>
     <string name="settings_folder_action_hide">مخفی کن</string>
@@ -1793,4 +1795,3 @@
     <string name="error_load_album_tracks">بارگذاری آهنگ‌های آلبوم ناموفق بود.</string>
     <string name="web_track_fallback_title">آهنگ وب</string>
 </resources>
-
