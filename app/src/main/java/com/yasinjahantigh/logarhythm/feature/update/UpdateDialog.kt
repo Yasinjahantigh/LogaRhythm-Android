@@ -267,11 +267,15 @@ internal fun formatReleaseNotes(raw: String, preferPersian: Boolean = false): St
     return chosen
         .filter { it.isNotBlank() && !isPromoOrMetaLine(it) }
         .map { line ->
-            when {
-                line.startsWith("* ") || line.startsWith("- ") -> "•  " + line.substring(2).trim()
-                line.startsWith("• ") || line.startsWith("•") -> "•  " + line.removePrefix("•").trim()
+            val isBullet = line.startsWith("* ") || line.startsWith("- ") || line.startsWith("•")
+            val text = when {
+                line.startsWith("* ") || line.startsWith("- ") -> line.substring(2).trim()
+                line.startsWith("•") -> line.removePrefix("•").trim()
                 else -> line
             }
+            // The dialog is plain text, so drop Markdown bold markers instead of showing asterisks.
+            val plain = text.replace("**", "")
+            if (isBullet) "•  $plain" else plain
         }
         .joinToString("\n")
 }

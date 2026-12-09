@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,6 +26,8 @@ import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.SpeakerGroup
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.outlined.Devices
+import com.yasinjahantigh.logarhythm.domain.sync.SyncConnectionState
 import com.yasinjahantigh.logarhythm.domain.sync.SyncDeviceSnapshot
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -79,9 +83,13 @@ fun AudioOutputPickerSheet(
     onVolumeChange: (Float) -> Unit,
     onOpenSystemSwitcher: () -> Unit,
     onDismiss: () -> Unit,
-    remotePeers: List<SyncDeviceSnapshot> = emptyList(),
+    roomDevices: List<SyncDeviceSnapshot> = emptyList(),
+    selfDeviceId: String = "",
+    isPaired: Boolean = false,
+    connectionState: SyncConnectionState = SyncConnectionState.UNPAIRED,
     controlledRemoteDeviceId: String? = null,
-    onSelectRemoteDevice: (String?) -> Unit = {}
+    onSelectRemoteDevice: (String?) -> Unit = {},
+    onManageDevices: (() -> Unit)? = null
 ) {
     LaunchedEffect(Unit) { onRefresh() }
 
@@ -94,6 +102,7 @@ fun AudioOutputPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -265,14 +274,42 @@ fun AudioOutputPickerSheet(
                 Text(text = stringResource(R.string.audio_output_system_switcher))
             }
 
-            if (remotePeers.isNotEmpty() || controlledRemoteDeviceId != null) {
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Devices,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
                 Text(
-                    text = stringResource(R.string.sync_remote_devices_header),
-                    style = MaterialTheme.typography.labelLarge,
+                    text = stringResource(R.string.sync_tab_devices),
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                ConnectionPill(connectionState)
+            }
+
+            if (!isPaired) {
+                Text(
+                    text = stringResource(R.string.player_devices_not_paired),
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            } else {
+                if (roomDevices.none { it.deviceId != selfDeviceId }) {
+                    Text(
+                        text = stringResource(R.string.player_devices_no_peers),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (controlledRemoteDeviceId != null) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -295,49 +332,150 @@ fun AudioOutputPickerSheet(
                         }
                     }
                 }
-                remotePeers.forEach { peer ->
-                    val isRemoteSelected = controlledRemoteDeviceId == peer.deviceId
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isRemoteSelected) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
-                        else MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                onSelectRemoteDevice(peer.deviceId)
+                roomDevices.forEach { device ->
+                    val isSelf = device.deviceId == selfDeviceId
+                    SyncDeviceRow(
+                        device = device,
+                        isSelf = isSelf,
+                        isSelected = !isSelf && controlledRemoteDeviceId == device.deviceId,
+                        onClick = if (isSelf || device.listeningState == null) null else {
+                            {
+                                onSelectRemoteDevice(device.deviceId)
                                 onDismiss()
                             }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (peer.platform.isDesktop) Icons.Filled.Laptop else Icons.Filled.PhoneAndroid,
-                                contentDescription = null,
-                                tint = if (isRemoteSelected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(peer.deviceName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                peer.listeningState?.let { ls ->
-                                    Text(
-                                        text = "${ls.title} · ${ls.artist}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            if (isRemoteSelected) {
-                                Icon(Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
-                            }
                         }
-                    }
+                    )
                 }
-                Spacer(Modifier.height(10.dp))
+            }
+
+            if (onManageDevices != null) {
+                FilledTonalButton(
+                    onClick = onManageDevices,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("audio_output_manage_devices_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Devices,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(text = stringResource(R.string.player_devices_manage))
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun ConnectionPill(state: SyncConnectionState) {
+    val labelRes = when (state) {
+        SyncConnectionState.CONNECTED -> R.string.sync_conn_connected
+        SyncConnectionState.CONNECTING -> R.string.sync_conn_connecting
+        SyncConnectionState.DEGRADED -> R.string.sync_conn_degraded
+        SyncConnectionState.DISCONNECTED -> R.string.sync_conn_disconnected
+        SyncConnectionState.UNPAIRED -> R.string.sync_conn_unpaired
+    }
+    val tint = when (state) {
+        SyncConnectionState.CONNECTED -> MaterialTheme.colorScheme.primary
+        SyncConnectionState.CONNECTING, SyncConnectionState.DEGRADED -> MaterialTheme.colorScheme.tertiary
+        SyncConnectionState.DISCONNECTED, SyncConnectionState.UNPAIRED -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(shape = CircleShape, color = tint.copy(alpha = 0.12f)) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .background(tint, CircleShape)
+            )
+            Text(
+                text = stringResource(labelRes),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = tint
+            )
+        }
+    }
+}
+
+@Composable
+private fun SyncDeviceRow(
+    device: SyncDeviceSnapshot,
+    isSelf: Boolean,
+    isSelected: Boolean,
+    onClick: (() -> Unit)?
+) {
+    val containerColor = when {
+        isSelected -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+        isSelf -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val name = if (isSelf) {
+        stringResource(R.string.sync_device_you_suffix, device.deviceName)
+    } else {
+        device.deviceName
+    }
+    val clickModifier = if (onClick != null) {
+        Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    } else {
+        Modifier
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(clickModifier)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = if (device.platform.isDesktop) Icons.Filled.Laptop else Icons.Filled.PhoneAndroid,
+                contentDescription = null,
+                tint = when {
+                    isSelected -> MaterialTheme.colorScheme.tertiary
+                    isSelf -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                device.listeningState?.let { ls ->
+                    Text(
+                        text = "${ls.title} · ${ls.artist}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (isSelected) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

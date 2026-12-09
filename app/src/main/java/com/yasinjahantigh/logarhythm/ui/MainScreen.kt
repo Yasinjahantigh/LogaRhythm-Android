@@ -310,6 +310,12 @@ fun MainScreen(
                     onNavigateToArtist = { artistName ->
                         playerViewModel.collapse()
                         navController.navigate(NavDestination.createArtistDetailRoute(artistName))
+                    },
+                    onNavigateToSync = {
+                        playerViewModel.collapse()
+                        navController.navigate(NavDestination.ROUTE_SYNC) {
+                            launchSingleTop = true
+                        }
                     }
                 )
             }

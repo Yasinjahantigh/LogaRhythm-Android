@@ -46,6 +46,26 @@ class UpdateReleaseNotesParserTest {
     }
 
     @Test
+    fun formatReleaseNotes_stripsMarkdownBoldMarkers() {
+        val notes = """
+            ## What's New
+            - **Desktop app**: native Windows and Linux player
+
+            ## فارسی
+            - **نسخهٔ دسکتاپ**: پخش‌کنندهٔ بومی ویندوز و لینوکس
+        """.trimIndent()
+
+        assertEquals(
+            "•  Desktop app: native Windows and Linux player",
+            formatReleaseNotes(notes, preferPersian = false)
+        )
+        assertEquals(
+            "•  نسخهٔ دسکتاپ: پخش‌کنندهٔ بومی ویندوز و لینوکس",
+            formatReleaseNotes(notes, preferPersian = true)
+        )
+    }
+
+    @Test
     fun formatReleaseNotes_cleansLegacyTelegramFooterAndBullets() {
         val legacy = """
             🎵 LogaRhythm v2.1.0

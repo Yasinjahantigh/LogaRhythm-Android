@@ -60,7 +60,7 @@ fun getVersionInfo(): Pair<Int, String> {
     val name = "$major.$minor.$patch"
     Pair(code, name)
   } else {
-    Pair(20200, "2.2.0")
+    Pair(30000, "3.0.0")
   }
 }
 

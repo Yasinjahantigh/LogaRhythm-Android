@@ -63,6 +63,7 @@ object FeatureHintIds {
     const val HOME_RADAR = "tip_home_radar"
     const val EQUALIZER_AUTO = "tip_equalizer_auto"
     const val DOWNLOAD_PREVIEW = "tip_download_preview"
+    const val HOME_FEATURE_GUIDE = "tip_home_feature_guide"
 }
 
 @HiltViewModel

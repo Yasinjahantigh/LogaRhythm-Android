@@ -103,7 +103,7 @@ class DesktopSyncManager(
     private val playbackController: DesktopPlaybackController,
     private val downloadManager: DesktopDownloadManager,
     private val scope: CoroutineScope,
-    private val appVersion: String = "2.2.6",
+    private val appVersion: String = "3.0.0",
     private val metadataResolver: MetadataResolver? = null,
     private val lrclibLyricsSource: LrclibLyricsSource? = null
 ) {

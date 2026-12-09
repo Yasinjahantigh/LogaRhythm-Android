@@ -65,7 +65,7 @@ compose.desktop {
             packageName = "LogaRhythm"
             packageVersion = (System.getenv("GIT_TAG")?.removePrefix("v")?.substringBefore("-"))
                 ?.takeIf { Regex("""\d+\.\d+\.\d+""").matches(it) }
-                ?: "2.2.6"
+                ?: "3.0.0"
             description = "LogaRhythm — Modern Offline-First Music Player, Lyrics, Smart Mixes & Sync"
             vendor = "LogaRhythm"
 

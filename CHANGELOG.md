@@ -1,5 +1,50 @@
 # Changelog
 
+## 3.0.0 - 2026-12-08
+
+### Desktop App (Windows & Linux)
+- New native desktop player built with Compose Multiplatform, sharing a new `shared-core` module with Android (lyrics engine, tag writers, sync client, download routing, smart mixes)
+- Plays MP3, FLAC, M4A, AAC, OGG, Opus, and WAV with crossfade, 0.5–2.0× speed, sleep timer, and a waveform seek bar
+- Sidebar navigation (Home, Library, Smart Mixes, Stats, Downloads, Sync & Jam, Settings), full player with lyrics/queue panel, Ambient Karaoke full-screen mode, and a tag editor
+- Floating always-on-top mini player and a separate floating lyrics window, system tray controls, keyboard shortcuts, and Windows taskbar media buttons with progress
+- Built-in downloader (Radio Javan, Deezer, Saavn, iTunes previews, YouTube/SoundCloud/Bandcamp via auto-managed `yt-dlp`, direct URLs) with automatic tags and artwork
+- Full English and Persian (RTL) UI, 10 theme presets, album-art dynamic colors, OLED black, and 7 font pairings
+- Windows `.msi`/`.exe` installers attached to GitHub Releases; Linux `.deb` via `:desktop:packageDeb`
+
+### Devices, Sync & Live Jam
+- Pair up to 6 devices (Android + desktop) into a sync room with a QR code or 8-character code — no account, no audio files uploaded, metadata only
+- New **Devices** tab on Android and **Sync & Jam** screen on desktop: listening state, remote control, and **Continue Here** playback handoff at the exact position
+- **Live Jam**: synchronized group listening with server-clock drift correction, shared DJ control, and a cover + synced-lyrics fallback with one-tap download for listeners missing the track
+- Library comparison with bulk download of missing tracks from iTunes/Deezer, peer playlist import, auto-synced Liked Songs, and merged cross-device listening stats
+- Optional passwordless cloud account with a recovery code (`LG-XXXX-XXXX-XXXX`) that delta-syncs playlists, favorites, stats, and Mood/Vibe tags across devices
+- Sync engine overhaul: streaming JSON uploads for large libraries, multi-artist track matching, and non-destructive Mood/Vibe tag merges (newer edit wins)
+- Per-category sync toggles, custom self-hosted server URL, and room data wiped when the last device leaves
+
+### Lyrics
+- Faster, smarter lookup: providers raced in parallel, first confident synced match wins, wrong-duration lyrics rejected, failing sources temporarily skipped (shared engine on Android and desktop)
+- Zero-regex LRC fast path plus enhanced word-level karaoke timing that survives parse/export round-trips
+- **Community lyrics**: anonymous crowdsourced lyrics pool with opt-out contribution when the usual providers come up empty
+- **Floating lyrics** on Android: edge orb with controls and a frameless synced-lyrics overlay over other apps
+- **Story Clip export** on Android: selected lyric lines become a real MP4 (9:16 or 1:1, 720p, 24 fps, H.264 + AAC of the actual song) with three themes, animated lines, and gallery save or direct share
+
+### Downloads & Discovery
+- Personalized **For You** feed on the Download screen ranked from your own library artists and listening history (iTunes + Deezer), plus a Top Charts shelf; owned tracks filtered out
+- **Spotify playlist import**: paste a public playlist/album link (no login), pick missing tracks, batch-download into a matching local playlist
+- In-app web music browser with quick search chips; direct audio files on a page are detected and queued as downloads
+- Clearer download errors (VPN switch, YouTube bot-check/cookies, yt-dlp update) and a no-VPN banner; download history regrouped with status filter chips and retry-all
+- Removed the MusicMan source entirely; iTunes takes its place in the source filter
+
+### Player, Home & Library
+- **Song Moments**: pin notes and photos to a timestamp inside a song and see them again when playback reaches that moment
+- Smart sleep timer option: gentle 60-second fade-out, shake near the end to add 10 minutes
+- New smart mixes: Unplayed & Fresh, Rediscover, and No-Skip Flow
+- Optional Favorite Songs and Playlists shelves on Home with per-section hide/collapse, undo, and reset-to-defaults; follow-artist picker directly in the Home Release Radar section
+- Mood/Vibe tag fields in the tag editor
+- Confirmation dialogs for destructive actions (clear queue, clear finished downloads, restore backup, reset appearance, and more)
+
+### Backend
+- The Cloudflare Worker now also hosts sync rooms (Durable Objects), accounts and community lyrics (D1), Spotify playlist extraction, and a password-protected admin web UI at `/admin` for logs and stats
+
 ## 2.2.5 - 2026-11-26
 
 ### Player UI/UX & Interface Customization

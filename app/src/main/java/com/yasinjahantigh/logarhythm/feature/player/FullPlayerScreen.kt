@@ -160,6 +160,7 @@ fun FullPlayerScreen(
     modifier: Modifier = Modifier,
     onNavigateToTagEditor: (String) -> Unit = {},
     onNavigateToArtist: ((String) -> Unit)? = null,
+    onNavigateToSync: () -> Unit = {},
     lyricsViewModel: LyricsViewModel = hiltViewModel(),
     playlistViewModel: PlaylistViewModel = hiltViewModel(),
     artistSplitViewModel: com.yasinjahantigh.logarhythm.feature.artist.ArtistSplitViewModel = hiltViewModel()
@@ -205,6 +206,7 @@ fun FullPlayerScreen(
                 modifier = modifier,
                 onNavigateToTagEditor = onNavigateToTagEditor,
                 onNavigateToArtist = onNavigateToArtist,
+                onNavigateToSync = onNavigateToSync,
                 lyricsViewModel = lyricsViewModel,
                 playlistViewModel = playlistViewModel,
                 artistSplitViewModel = artistSplitViewModel
@@ -221,6 +223,7 @@ private fun FullPlayerBody(
     modifier: Modifier = Modifier,
     onNavigateToTagEditor: (String) -> Unit = {},
     onNavigateToArtist: ((String) -> Unit)? = null,
+    onNavigateToSync: () -> Unit = {},
     lyricsViewModel: LyricsViewModel,
     playlistViewModel: PlaylistViewModel,
     artistSplitViewModel: com.yasinjahantigh.logarhythm.feature.artist.ArtistSplitViewModel
@@ -236,6 +239,7 @@ private fun FullPlayerBody(
     val controlledRemoteDeviceId by viewModel.controlledRemoteDeviceId.collectAsStateWithLifecycle()
     val remotePeers by viewModel.remotePeers.collectAsStateWithLifecycle()
     val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+    val isSyncPaired by viewModel.isSyncPaired.collectAsStateWithLifecycle()
     val allLocalTracks by viewModel.allLocalTracks.collectAsStateWithLifecycle()
     val activeRemotePeer = remember(controlledRemoteDeviceId, remotePeers) {
         controlledRemoteDeviceId?.let { id -> remotePeers.firstOrNull { it.deviceId == id } }
@@ -490,10 +494,17 @@ private fun FullPlayerBody(
                 showAudioOutputSheet = false
                 viewModel.openSystemAudioOutputSwitcher(context)
             },
-            remotePeers = remotePeers,
+            roomDevices = syncState.room?.devices.orEmpty(),
+            selfDeviceId = viewModel.syncDeviceId,
+            isPaired = isSyncPaired,
+            connectionState = syncState.connectionState,
             controlledRemoteDeviceId = controlledRemoteDeviceId,
             onSelectRemoteDevice = { deviceId ->
                 viewModel.selectRemoteDevice(deviceId)
+            },
+            onManageDevices = {
+                showAudioOutputSheet = false
+                onNavigateToSync()
             },
             onDismiss = { showAudioOutputSheet = false }
         )

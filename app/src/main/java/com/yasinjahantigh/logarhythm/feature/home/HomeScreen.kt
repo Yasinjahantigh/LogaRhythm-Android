@@ -135,6 +135,7 @@ fun HomeScreen(
     var selectedMixTitleOverride by remember { mutableStateOf<String?>(null) }
     var selectedMixDescOverride by remember { mutableStateOf<String?>(null) }
     var showMagicPlaylist by remember { mutableStateOf(false) }
+    var showFeatureGuide by remember { mutableStateOf(false) }
     var aiMixBase by remember { mutableStateOf<DailyMix?>(null) }
     var inspectedRadarRelease by remember { mutableStateOf<com.yasinjahantigh.logarhythm.data.room.ArtistReleaseEntity?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -281,6 +282,12 @@ fun HomeScreen(
                             onSyncClick = onNavigateToSync,
                             isJamActive = activeLiveJam != null,
                             modifier = Modifier.staggeredEntrance(0)
+                        )
+                    }
+
+                    item(key = "feature_guide_banner") {
+                        com.yasinjahantigh.logarhythm.ui.components.FeatureSpotlightBanner(
+                            onOpenGuide = { showFeatureGuide = true }
                         )
                     }
 
@@ -706,6 +713,12 @@ fun HomeScreen(
                     snackbarHostState.showSnackbar(context.getString(R.string.playlist_created_toast, name))
                 }
             }
+        )
+    }
+
+    if (showFeatureGuide) {
+        com.yasinjahantigh.logarhythm.ui.components.FeatureGuideSheet(
+            onDismiss = { showFeatureGuide = false }
         )
     }
 

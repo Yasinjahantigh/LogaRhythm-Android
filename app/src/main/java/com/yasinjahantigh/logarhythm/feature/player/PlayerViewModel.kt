@@ -68,6 +68,8 @@ class PlayerViewModel @Inject constructor(
 ) : ViewModel() {
 
     val syncState: StateFlow<SyncRuntimeState> = syncManager.state
+    /** Stable id of this device inside the sync room, used to mark "this device" rows. */
+    val syncDeviceId: String get() = syncManager.deviceId
     // Eagerly collected: this value gates the Jam button, which reads `.value` directly
     // instead of subscribing. With WhileSubscribed the flow never starts, so `.value`
     // would stay at the initial `false` and every paired device would be told to pair first.

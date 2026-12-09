@@ -37,6 +37,9 @@ interface SongMomentDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(moment: SongMomentEntity): Long
 
+    @Query("SELECT * FROM song_moments ORDER BY createdAt ASC")
+    suspend fun getAllOnce(): List<SongMomentEntity>
+
     @Query("DELETE FROM song_moments WHERE id = :id")
     suspend fun deleteById(id: Long)
 }
