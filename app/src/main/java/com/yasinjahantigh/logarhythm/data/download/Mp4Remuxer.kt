@@ -1,5 +1,6 @@
 package com.yasinjahantigh.logarhythm.data.download
 
+import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
@@ -109,7 +110,16 @@ class Mp4Remuxer @Inject constructor() {
                 buffer.clear()
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) break
-                info.set(0, size, extractor.sampleTime, extractor.sampleFlags)
+                // MediaExtractor sample flags are not MediaCodec buffer flags; map the ones
+                // that have a codec equivalent (sync -> key frame, partial -> partial).
+                var codecFlags = 0
+                if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                    codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                }
+                if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME != 0) {
+                    codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+                }
+                info.set(0, size, extractor.sampleTime, codecFlags)
                 muxer.writeSampleData(outputTrack, buffer, info)
                 if (!extractor.advance()) break
             }

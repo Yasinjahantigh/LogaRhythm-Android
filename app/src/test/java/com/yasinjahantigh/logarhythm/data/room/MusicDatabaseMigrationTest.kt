@@ -16,12 +16,12 @@ import org.robolectric.annotation.Config
 class MusicDatabaseMigrationTest {
 
     @Test
-    fun testAllMigrationsArray_hasFourteenMigrations() {
-        assertEquals(14, MusicDatabase.ALL_MIGRATIONS.size)
+    fun testAllMigrationsArray_hasFifteenMigrations() {
+        assertEquals(15, MusicDatabase.ALL_MIGRATIONS.size)
         assertEquals(1, MusicDatabase.ALL_MIGRATIONS[0].startVersion)
         assertEquals(2, MusicDatabase.ALL_MIGRATIONS[0].endVersion)
-        assertEquals(14, MusicDatabase.ALL_MIGRATIONS[13].startVersion)
-        assertEquals(15, MusicDatabase.ALL_MIGRATIONS[13].endVersion)
+        assertEquals(15, MusicDatabase.ALL_MIGRATIONS[14].startVersion)
+        assertEquals(16, MusicDatabase.ALL_MIGRATIONS[14].endVersion)
     }
 
     @Test

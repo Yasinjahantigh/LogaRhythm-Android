@@ -152,6 +152,14 @@ android {
     abortOnError = true
     checkReleaseBuilds = true
     warningsAsErrors = false
+    // androidx.compose.ui.lint.ModifierDeclarationDetector crashes with an NPE on the
+    // Modifier.Node factories in MotionModifiers.kt (lint bug, not a code issue).
+    // These three checks are style-only; the rest of lint stays enabled.
+    disable += setOf(
+      "ModifierFactoryExtensionFunction",
+      "ModifierFactoryReturnType",
+      "ModifierFactoryUnreferencedReceiver"
+    )
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11

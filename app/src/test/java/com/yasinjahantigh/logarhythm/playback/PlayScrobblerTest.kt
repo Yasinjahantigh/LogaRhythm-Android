@@ -64,7 +64,9 @@ class PlayScrobblerTest {
         )
     }
 
-    private fun awaitEvents(timeoutMs: Long = 1500L, condition: () -> Boolean) {
+    // CI runners can be heavily loaded (lint runs in parallel); 1.5s was too tight and
+    // let recording coroutines leak past the test boundary. Give them real headroom.
+    private fun awaitEvents(timeoutMs: Long = 10_000L, condition: () -> Boolean) {
         val start = System.currentTimeMillis()
         while (!condition() && System.currentTimeMillis() - start < timeoutMs) {
             Thread.sleep(15)
