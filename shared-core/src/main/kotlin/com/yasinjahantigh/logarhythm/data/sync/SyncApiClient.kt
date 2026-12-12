@@ -687,6 +687,8 @@ class SyncApiClient @Inject constructor(
                 if (t.isFavorite) fieldBool("isFavorite", true)
                 if (t.mood.isNotBlank()) field("mood", t.mood.take(40))
                 if (t.vibe.isNotBlank()) field("vibe", t.vibe.take(40))
+                if (!t.entityId.isNullOrBlank()) field("entityId", t.entityId)
+                t.revision?.let { fieldLong("revision", it) }
             }
         }
     }
@@ -713,6 +715,8 @@ class SyncApiClient @Inject constructor(
             nextElement()
             obj {
                 field("name", pl.name.take(80))
+                if (!pl.entityId.isNullOrBlank()) field("entityId", pl.entityId)
+                pl.revision?.let { fieldLong("revision", it) }
                 key("tracks")
                 writeTrackRefs(pl.tracks)
             }
@@ -779,13 +783,13 @@ class SyncApiClient @Inject constructor(
         val out = ArrayList<SyncRemoteCommand>(arr.length())
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            val id = obj.optString("id").trim()
+            val id = obj.optString("commandId").trim().ifBlank { obj.optString("id").trim() }
             val cmd = obj.optString("command").trim()
             if (id.isBlank() || cmd.isBlank()) continue
             val trackObj = obj.optJSONObject("track")
             val trackTitle = trackObj?.optString("title")?.trim().orEmpty()
             out += SyncRemoteCommand(
-                id = id,
+                commandId = id,
                 fromDeviceId = obj.optString("fromDeviceId").trim(),
                 fromDeviceName = obj.optString("fromDeviceName").ifBlank { "LogaRhythm Device" },
                 targetDeviceId = obj.optString("targetDeviceId").trim(),
@@ -800,7 +804,8 @@ class SyncApiClient @Inject constructor(
                         artworkUrl = trackObj.optString("artworkUrl").trim().takeIf { it.startsWith("https://") }.orEmpty()
                     )
                 } else null,
-                createdAtMs = obj.optLong("createdAtMs", 0L)
+                createdAtMs = obj.optLong("createdAtMs", 0L),
+                attemptCount = obj.optInt("attemptCount", 0).coerceAtLeast(0)
             )
         }
         return out
@@ -879,7 +884,10 @@ class SyncApiClient @Inject constructor(
                 durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
                 isFavorite = obj.optBoolean("isFavorite", false),
                 mood = obj.optString("mood").trim(),
-                vibe = obj.optString("vibe").trim()
+                vibe = obj.optString("vibe").trim(),
+                entityId = obj.optString("entityId").trim().takeIf { it.isNotBlank() },
+                revision = obj.optLong("revision", -1L).takeIf { it >= 0L },
+                cursor = obj.optLong("cursor", -1L).takeIf { it >= 0L }
             )
         }
         return out
@@ -894,7 +902,10 @@ class SyncApiClient @Inject constructor(
             if (name.isBlank()) continue
             out += SyncedPlaylistRef(
                 name = name,
-                tracks = parseTrackRefs(obj.optJSONArray("tracks"))
+                tracks = parseTrackRefs(obj.optJSONArray("tracks")),
+                entityId = obj.optString("entityId").trim().takeIf { it.isNotBlank() },
+                revision = obj.optLong("revision", -1L).takeIf { it >= 0L },
+                cursor = obj.optLong("cursor", -1L).takeIf { it >= 0L }
             )
         }
         return out
