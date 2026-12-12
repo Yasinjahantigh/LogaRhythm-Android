@@ -101,28 +101,42 @@ object SyncProtocolJsonCodec {
         )
     }
 
-    fun encode(value: SyncCommandAckRequest): JSONObject = JSONObject()
-        .put("roomId", value.roomId)
-        .put("commandId", value.commandId)
-        .put("targetDeviceId", value.targetDeviceId)
-        .put("outcome", value.outcome.wireValue)
+    fun encode(value: SyncCommandAckRequest): JSONObject = JSONObject().apply {
+        put("roomId", value.roomId)
+        put("commandId", value.commandId)
+        put("targetDeviceId", value.targetDeviceId)
+        put("outcome", value.outcome.wireValue)
+        value.detail?.let { put("detail", it) }
+        put("protocolVersion", value.protocolVersion)
+        put("capabilities", JSONArray(value.capabilities))
+    }
 
     fun decodeCommandAckRequest(json: JSONObject): SyncCommandAckRequest = SyncCommandAckRequest(
         roomId = json.getString("roomId"),
         commandId = json.getString("commandId"),
         targetDeviceId = json.getString("targetDeviceId"),
-        outcome = SyncCommandAckOutcome.fromWire(json.getString("outcome"))
+        outcome = SyncCommandAckOutcome.fromWire(json.getString("outcome")),
+        detail = json.optNullableString("detail"),
+        protocolVersion = json.optInt("protocolVersion", SyncProtocol.PROTOCOL_VERSION),
+        capabilities = json.optJSONArray("capabilities")?.toStringList()
+            ?: listOf(SyncProtocol.CAPABILITY_COMMAND_ACK)
     )
 
-    fun encode(value: SyncCursorAckRequest): JSONObject = JSONObject()
-        .put("roomId", value.roomId)
-        .put("deviceId", value.deviceId)
-        .put("cursor", value.cursor)
+    fun encode(value: SyncCursorAckRequest): JSONObject = JSONObject().apply {
+        put("roomId", value.roomId)
+        put("deviceId", value.deviceId)
+        put("cursor", value.cursor)
+        put("protocolVersion", value.protocolVersion)
+        put("capabilities", JSONArray(value.capabilities))
+    }
 
     fun decodeCursorAckRequest(json: JSONObject): SyncCursorAckRequest = SyncCursorAckRequest(
         roomId = json.getString("roomId"),
         deviceId = json.getString("deviceId"),
-        cursor = json.getLong("cursor")
+        cursor = json.getLong("cursor"),
+        protocolVersion = json.optInt("protocolVersion", SyncProtocol.PROTOCOL_VERSION),
+        capabilities = json.optJSONArray("capabilities")?.toStringList()
+            ?: listOf(SyncProtocol.CAPABILITY_ROOM_CURSOR, SyncProtocol.CAPABILITY_TOMBSTONES)
     )
 
     fun encode(value: SyncTombstone): JSONObject = JSONObject()
@@ -144,24 +158,34 @@ object SyncProtocolJsonCodec {
 
     fun decodeTombstones(array: JSONArray?): List<SyncTombstone> = array.toTombstones()
 
-    fun encode(value: SyncIncrementalPullRequest): JSONObject =
-        JSONObject().put("afterCursor", value.afterCursor)
+    fun encode(value: SyncIncrementalPullRequest): JSONObject = JSONObject().apply {
+        put("afterCursor", value.afterCursor)
+        put("protocolVersion", value.protocolVersion)
+        put("capabilities", JSONArray(value.capabilities))
+    }
 
     fun decodeIncrementalPullRequest(json: JSONObject): SyncIncrementalPullRequest =
-        SyncIncrementalPullRequest(afterCursor = json.getLong("afterCursor"))
+        SyncIncrementalPullRequest(
+            afterCursor = json.getLong("afterCursor"),
+            protocolVersion = json.optInt("protocolVersion", SyncProtocol.PROTOCOL_VERSION),
+            capabilities = json.optJSONArray("capabilities")?.toStringList()
+                ?: listOf(SyncProtocol.CAPABILITY_ROOM_CURSOR, SyncProtocol.CAPABILITY_TOMBSTONES)
+        )
 
     fun encode(value: SyncIncrementalPullResponse): JSONObject = JSONObject().apply {
         put("nextCursor", value.nextCursor)
         put("tombstones", JSONArray().apply {
             value.tombstones.forEach { put(encode(it)) }
         })
+        put("fullSnapshotRequired", value.fullSnapshotRequired)
     }
 
     fun decodeIncrementalPullResponse(json: JSONObject): SyncIncrementalPullResponse {
         val tombstones = json.optJSONArray("tombstones")
         return SyncIncrementalPullResponse(
             nextCursor = json.getLong("nextCursor"),
-            tombstones = tombstones.toTombstones()
+            tombstones = tombstones.toTombstones(),
+            fullSnapshotRequired = json.optBoolean("fullSnapshotRequired", false)
         )
     }
 

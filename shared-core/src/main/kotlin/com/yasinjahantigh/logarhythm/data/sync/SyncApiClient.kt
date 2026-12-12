@@ -3,8 +3,11 @@ package com.yasinjahantigh.logarhythm.data.sync
 import com.yasinjahantigh.logarhythm.domain.sync.CrowdsourcedLyricsEntry
 import com.yasinjahantigh.logarhythm.domain.sync.SyncAccountDelta
 import com.yasinjahantigh.logarhythm.domain.sync.SyncAccountSession
+import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckRequest
+import com.yasinjahantigh.logarhythm.domain.sync.SyncCursorAckRequest
 import com.yasinjahantigh.logarhythm.domain.sync.SyncDeviceSnapshot
 import com.yasinjahantigh.logarhythm.domain.sync.SyncErrorKind
+import com.yasinjahantigh.logarhythm.domain.sync.SyncIncrementalPullResponse
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamSession
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamTrack
 import com.yasinjahantigh.logarhythm.domain.sync.SyncListeningHistoryEntry
@@ -12,6 +15,7 @@ import com.yasinjahantigh.logarhythm.domain.sync.SyncListeningState
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPairingPayload
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPlatform
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPlayEventDto
+import com.yasinjahantigh.logarhythm.domain.sync.SyncProtocol
 import com.yasinjahantigh.logarhythm.domain.sync.SyncRemoteCommand
 import com.yasinjahantigh.logarhythm.domain.sync.SyncRoomSnapshot
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTombstone
@@ -67,9 +71,12 @@ data class SyncSnapshotResponse(
     val serverTimeMs: Long,
     val room: SyncRoomSnapshot,
     val pendingCommands: List<SyncRemoteCommand> = emptyList(),
-    val nextCursor: Long? = null,
-    val tombstones: List<SyncTombstone> = emptyList()
-)
+    val incrementalPull: SyncIncrementalPullResponse? = null
+) {
+    val nextCursor: Long? get() = incrementalPull?.nextCursor
+    val tombstones: List<SyncTombstone> get() = incrementalPull?.tombstones.orEmpty()
+    val fullSnapshotRequired: Boolean get() = incrementalPull?.fullSnapshotRequired ?: false
+}
 
 data class SyncJamResponse(
     val serverTimeMs: Long,
@@ -310,7 +317,8 @@ class SyncApiClient @Inject constructor(
             SyncSnapshotResponse(
                 serverTimeMs = json.optLong("serverTimeMs", System.currentTimeMillis()),
                 room = parseRoom(roomObj),
-                pendingCommands = parseCommands(json.optJSONArray("pendingCommands"))
+                pendingCommands = parseCommands(json.optJSONArray("pendingCommands")),
+                incrementalPull = parseIncrementalPull(json)
             )
         }
     }
@@ -319,15 +327,26 @@ class SyncApiClient @Inject constructor(
         baseUrl: String,
         roomId: String,
         roomSecret: String,
-        deviceId: String? = null
+        deviceId: String? = null,
+        protocolVersion: Int? = null,
+        capabilities: List<String> = emptyList(),
+        afterCursor: Long? = null
     ): SyncApiResult<SyncSnapshotResponse> = withContext(Dispatchers.IO) {
-        val encodedRoom = URLEncoder.encode(roomId, "UTF-8")
-        val devQuery = deviceId?.takeIf { it.isNotBlank() }?.let {
-            "&deviceId=${URLEncoder.encode(it, "UTF-8")}"
-        }.orEmpty()
+        require(afterCursor == null || afterCursor in 0..SyncProtocol.MAX_SAFE_INTEGER)
+        val query = buildList {
+            add("room=${URLEncoder.encode(roomId, "UTF-8")}")
+            deviceId?.takeIf { it.isNotBlank() }?.let {
+                add("deviceId=${URLEncoder.encode(it, "UTF-8")}")
+            }
+            protocolVersion?.let { add("protocolVersion=$it") }
+            capabilities.takeIf { it.isNotEmpty() }?.let {
+                add("capabilities=${URLEncoder.encode(it.joinToString(","), "UTF-8")}")
+            }
+            afterCursor?.let { add("afterCursor=$it") }
+        }.joinToString("&")
         executeJsonRequest(
             request = Request.Builder()
-                .url("${baseUrl.trimEnd('/')}/sync/pull?room=$encodedRoom$devQuery")
+                .url("${baseUrl.trimEnd('/')}/sync/pull?$query")
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer $roomSecret")
                 .get()
@@ -335,12 +354,13 @@ class SyncApiClient @Inject constructor(
             isPairEndpoint = false
         ) { json ->
             val roomObj = json.optJSONObject("room") ?: return@executeJsonRequest null
+            val incrementalPull = parseIncrementalPull(json)
+            if (protocolVersion != null && incrementalPull == null) return@executeJsonRequest null
             SyncSnapshotResponse(
                 serverTimeMs = json.optLong("serverTimeMs", System.currentTimeMillis()),
                 room = parseRoom(roomObj),
                 pendingCommands = parseCommands(json.optJSONArray("pendingCommands")),
-                nextCursor = json.optLong("nextCursor", -1L).takeIf { it >= 0L },
-                tombstones = SyncProtocolJsonCodec.decodeTombstones(json.optJSONArray("tombstones"))
+                incrementalPull = incrementalPull
             )
         }
     }
@@ -383,6 +403,41 @@ class SyncApiClient @Inject constructor(
                 .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
                 .build(),
             isPairEndpoint = false
+        ) { Unit }
+    }
+
+    suspend fun acknowledgeRemoteCommand(
+        baseUrl: String,
+        roomSecret: String,
+        acknowledgment: SyncCommandAckRequest
+    ): SyncApiResult<Unit> = withContext(Dispatchers.IO) {
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/sync/command/ack")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer $roomSecret")
+                .post(SyncProtocolJsonCodec.encode(acknowledgment).toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = false,
+            allowEmptySuccessResponse = true
+        ) { Unit }
+    }
+
+    suspend fun acknowledgeSyncCursor(
+        baseUrl: String,
+        roomSecret: String,
+        acknowledgment: SyncCursorAckRequest
+    ): SyncApiResult<Unit> = withContext(Dispatchers.IO) {
+        require(acknowledgment.cursor in 0..SyncProtocol.MAX_SAFE_INTEGER)
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/sync/cursor/ack")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer $roomSecret")
+                .post(SyncProtocolJsonCodec.encode(acknowledgment).toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = false,
+            allowEmptySuccessResponse = true
         ) { Unit }
     }
 
@@ -487,12 +542,17 @@ class SyncApiClient @Inject constructor(
     private fun <T> executeJsonRequest(
         request: Request,
         isPairEndpoint: Boolean,
+        allowEmptySuccessResponse: Boolean = false,
         parser: (JSONObject) -> T?
     ): SyncApiResult<T> {
         return try {
             client.newCall(request).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
-                val json = runCatching { JSONObject(rawBody) }.getOrNull()
+                val json = if (allowEmptySuccessResponse && response.isSuccessful && rawBody.isBlank()) {
+                    JSONObject()
+                } else {
+                    runCatching { JSONObject(rawBody) }.getOrNull()
+                }
                 if (!response.isSuccessful) {
                     val errText = json?.optString("error").orEmpty().ifBlank { rawBody.take(120) }
                     return SyncApiResult.Failure(
@@ -874,6 +934,9 @@ class SyncApiClient @Inject constructor(
             queueOffset = obj.optInt("queueOffset", 0).coerceAtLeast(0)
         )
     }
+
+    private fun parseIncrementalPull(json: JSONObject): SyncIncrementalPullResponse? =
+        if (json.has("nextCursor")) SyncProtocolJsonCodec.decodeIncrementalPullResponse(json) else null
 
     private fun parseTrackRefs(arr: JSONArray?): List<SyncedTrackRef> {
         if (arr == null || arr.length() == 0) return emptyList()

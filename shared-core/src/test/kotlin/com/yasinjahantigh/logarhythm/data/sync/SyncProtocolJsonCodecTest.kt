@@ -71,7 +71,8 @@ class SyncProtocolJsonCodecTest {
             roomId = "room",
             commandId = "cmd-1",
             targetDeviceId = "device-b",
-            outcome = SyncCommandAckOutcome.ACCEPTED
+            outcome = SyncCommandAckOutcome.ACCEPTED,
+            detail = "queued"
         )
         val cursorAck = SyncCursorAckRequest(roomId = "room", deviceId = "device-b", cursor = 17L)
 
@@ -97,7 +98,8 @@ class SyncProtocolJsonCodecTest {
                     tombstoneId = "tombstone-1",
                     cursor = 22L
                 )
-            )
+            ),
+            fullSnapshotRequired = true
         )
 
         assertEquals(request, roundTrip(request, SyncProtocolJsonCodec::encode, SyncProtocolJsonCodec::decodeIncrementalPullRequest))
