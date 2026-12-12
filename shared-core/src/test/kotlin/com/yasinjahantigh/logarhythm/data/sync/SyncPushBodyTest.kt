@@ -105,4 +105,72 @@ class SyncPushBodyTest {
         assertEquals(0, json.getJSONArray("tracks").length())
         assertEquals(1, json.getJSONArray("favorites").length())
     }
+
+    @Test
+    fun `push sends server entity identity and parses command delivery metadata`() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "serverTimeMs": 1,
+                  "room": {
+                    "roomId": "r1",
+                    "devices": [{
+                      "deviceId": "d2",
+                      "deviceName": "Peer",
+                      "platform": "windows",
+                      "tracks": [{
+                        "title": "Shared",
+                        "artist": "Artist",
+                        "entityId": "track-server-1",
+                        "revision": 7,
+                        "cursor": 11
+                      }]
+                    }]
+                  },
+                  "pendingCommands": [{
+                    "commandId": "cmd-1",
+                    "fromDeviceId": "d1",
+                    "fromDeviceName": "Desktop",
+                    "targetDeviceId": "d2",
+                    "command": "play",
+                    "attemptCount": 2
+                  }]
+                }
+                """.trimIndent()
+            )
+        )
+        val result = client.push(
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            roomId = "r1",
+            roomSecret = "secret",
+            deviceId = "d1",
+            deviceName = "Desktop",
+            appVersion = "3.0.0",
+            tracks = listOf(
+                SyncedTrackRef(
+                    title = "Shared",
+                    artist = "Artist",
+                    entityId = "track-server-1",
+                    revision = 6L,
+                    cursor = 10L
+                )
+            )
+        )
+
+        val body = JSONObject(server.takeRequest().body.readUtf8())
+        val pushedTrack = body.getJSONArray("tracks").getJSONObject(0)
+        assertEquals("track-server-1", pushedTrack.getString("entityId"))
+        assertEquals(6L, pushedTrack.getLong("revision"))
+        assertTrue(!pushedTrack.has("cursor"))
+
+        val data = (result as SyncApiResult.Success).data
+        val pulledTrack = data.room.devices.single().tracks.single()
+        assertEquals("track-server-1", pulledTrack.entityId)
+        assertEquals(7L, pulledTrack.revision)
+        assertEquals(11L, pulledTrack.cursor)
+        assertEquals("cmd-1", data.pendingCommands.single().commandId)
+        assertEquals(2, data.pendingCommands.single().attemptCount)
+        assertEquals("cmd-1", data.pendingCommands.single().id)
+    }
 }

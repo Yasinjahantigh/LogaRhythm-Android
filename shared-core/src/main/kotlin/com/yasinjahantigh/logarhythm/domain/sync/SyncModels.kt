@@ -85,15 +85,18 @@ data class SyncPlayEventDto(
 )
 
 data class SyncRemoteCommand(
-    val id: String,
+    val commandId: String,
     val fromDeviceId: String,
     val fromDeviceName: String,
     val targetDeviceId: String,
     val command: String,
     val positionMs: Long = 0L,
     val track: SyncJamTrack? = null,
-    val createdAtMs: Long = 0L
-)
+    val createdAtMs: Long = 0L,
+    val attemptCount: Int = 0
+) {
+    val id: String get() = commandId
+}
 
 data class SyncedTrackRef(
     val title: String,
@@ -102,12 +105,18 @@ data class SyncedTrackRef(
     val durationMs: Long = 0L,
     val isFavorite: Boolean = false,
     val mood: String = "",
-    val vibe: String = ""
+    val vibe: String = "",
+    val entityId: String? = null,
+    val revision: Long? = null,
+    val cursor: Long? = null
 )
 
 data class SyncedPlaylistRef(
     val name: String,
-    val tracks: List<SyncedTrackRef> = emptyList()
+    val tracks: List<SyncedTrackRef> = emptyList(),
+    val entityId: String? = null,
+    val revision: Long? = null,
+    val cursor: Long? = null
 )
 
 data class SyncDeviceSnapshot(
