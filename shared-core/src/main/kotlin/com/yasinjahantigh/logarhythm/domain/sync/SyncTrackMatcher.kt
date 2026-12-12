@@ -27,7 +27,7 @@ object SyncTrackMatcher {
         """\s*[\(\[](?:official|audio|video|lyric|lyrics|hq|hd|320|128|mp3|remaster(?:ed)?|explicit).*?[\)\]]""",
         RegexOption.IGNORE_CASE
     )
-    private val TOKEN_SPLIT_REGEX = Regex("""\s*(?:,|&|/|feat\.?|ft\.?|x|×|و)\s*""", RegexOption.IGNORE_CASE)
+    private val TOKEN_SPLIT_REGEX = Regex("""\s*(?:,|&|/|feat\.?|ft\.?|\bx\b|×|و)\s*""", RegexOption.IGNORE_CASE)
     private val SEPARATORS = listOf(" - ", " – ", " — ", " _ ")
 
     private fun normalizeHalfSpaces(value: String): String =
@@ -181,7 +181,7 @@ object SyncTrackMatcher {
         return null
     }
 
-    private fun splitArtistTokens(raw: String): Set<String> {
+    internal fun splitArtistTokens(raw: String): Set<String> {
         if (raw.isBlank()) return emptySet()
         val parts = raw.split(TOKEN_SPLIT_REGEX)
         if (parts.size == 1) {

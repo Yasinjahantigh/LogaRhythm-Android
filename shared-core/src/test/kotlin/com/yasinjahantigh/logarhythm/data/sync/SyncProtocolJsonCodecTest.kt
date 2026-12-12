@@ -2,6 +2,7 @@ package com.yasinjahantigh.logarhythm.data.sync
 
 import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckOutcome
 import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckRequest
+import com.yasinjahantigh.logarhythm.domain.sync.SyncCursorAckRequest
 import com.yasinjahantigh.logarhythm.domain.sync.SyncIncrementalPullRequest
 import com.yasinjahantigh.logarhythm.domain.sync.SyncIncrementalPullResponse
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamTrack
@@ -70,11 +71,17 @@ class SyncProtocolJsonCodecTest {
             roomId = "room",
             commandId = "cmd-1",
             targetDeviceId = "device-b",
-            outcome = SyncCommandAckOutcome.ACCEPTED
+            outcome = SyncCommandAckOutcome.ACCEPTED,
+            detail = "queued"
         )
+        val cursorAck = SyncCursorAckRequest(roomId = "room", deviceId = "device-b", cursor = 17L)
 
         assertEquals(command, roundTrip(command, SyncProtocolJsonCodec::encode, SyncProtocolJsonCodec::decodeRemoteCommand))
         assertEquals(ack, roundTrip(ack, SyncProtocolJsonCodec::encode, SyncProtocolJsonCodec::decodeCommandAckRequest))
+        assertEquals(
+            cursorAck,
+            roundTrip(cursorAck, SyncProtocolJsonCodec::encode, SyncProtocolJsonCodec::decodeCursorAckRequest)
+        )
     }
 
     @Test
@@ -91,7 +98,8 @@ class SyncProtocolJsonCodecTest {
                     tombstoneId = "tombstone-1",
                     cursor = 22L
                 )
-            )
+            ),
+            fullSnapshotRequired = true
         )
 
         assertEquals(request, roundTrip(request, SyncProtocolJsonCodec::encode, SyncProtocolJsonCodec::decodeIncrementalPullRequest))

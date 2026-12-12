@@ -111,6 +111,7 @@ object DuplicateFinder {
 
         val n = tracks.size
         val parent = IntArray(n) { it }
+        val componentMembers = Array(n) { mutableListOf(it) }
         val edgeReasons = HashMap<Int, MutableSet<DuplicateMatchReason>>()
 
         fun findRoot(x: Int): Int {
@@ -129,7 +130,20 @@ object DuplicateFinder {
             val ra = findRoot(a)
             val rb = findRoot(b)
             if (ra != rb) {
+                val left = componentMembers[ra]
+                val right = componentMembers[rb]
+                val minDuration = minOf(
+                    left.minOf { tracks[it].durationMs },
+                    right.minOf { tracks[it].durationMs }
+                )
+                val maxDuration = maxOf(
+                    left.maxOf { tracks[it].durationMs },
+                    right.maxOf { tracks[it].durationMs }
+                )
+                if (maxDuration - minDuration > METADATA_DURATION_TOLERANCE_MS) return
                 parent[rb] = ra
+                left.addAll(right)
+                right.clear()
                 val merged = edgeReasons.getOrPut(ra) { mutableSetOf() }
                 edgeReasons.remove(rb)?.let { merged.addAll(it) }
                 merged.add(reason)
@@ -225,9 +239,9 @@ object DuplicateFinder {
                     val a2 = cleanArtists[j]
                     val artistInOtherContext = (a1.length >= 3 && (rawTitlesNorm[j].contains(a1) || fileNamesNorm[j].contains(a1))) ||
                         (a2.length >= 3 && (rawTitlesNorm[i].contains(a2) || fileNamesNorm[i].contains(a2)))
-                    val compatibleArtist = a1.isEmpty() || a2.isEmpty() ||
-                        a1 == a2 || a1.contains(a2) || a2.contains(a1) ||
-                        artistInOtherContext
+                    val compatibleArtist = artistInOtherContext ||
+                        (a1.isNotEmpty() && a2.isNotEmpty() &&
+                            (a1 == a2 || a1.contains(a2) || a2.contains(a1)))
                     if (compatibleArtist) {
                         union(i, j, DuplicateMatchReason.MULTI_SOURCE)
                     }

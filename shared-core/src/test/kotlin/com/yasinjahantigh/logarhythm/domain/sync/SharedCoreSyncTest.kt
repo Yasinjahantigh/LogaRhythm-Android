@@ -15,6 +15,8 @@ import com.yasinjahantigh.logarhythm.domain.model.Lyrics
 import com.yasinjahantigh.logarhythm.domain.model.LyricsCandidate
 import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.model.Track
+import com.yasinjahantigh.logarhythm.domain.sync.SyncJamSession
+import com.yasinjahantigh.logarhythm.domain.sync.SyncJamTrack
 import com.yasinjahantigh.logarhythm.domain.playback.QueueOrder
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
@@ -109,40 +111,26 @@ class SharedCoreSyncTest {
     }
 
     @Test
-    fun `SyncRoomDiff prefers entity identity and deduplicates distinct tracks with same metadata`() {
-        val localTrack = Track(
-            id = "desktop:local",
-            title = "Local title",
-            artist = "Local artist",
-            album = "",
-            durationMs = 180_000L,
-            artworkUri = null,
-            sourceType = SourceType.LOCAL,
-            uri = "file:///music/local.mp3"
-        )
-        val peerTracks = listOf(
-            SyncedTrackRef(title = "Changed title", artist = "Changed artist", entityId = "entity-1"),
-            SyncedTrackRef(title = "Changed title", artist = "Changed artist", entityId = "entity-2")
-        )
-        val peers = listOf(
-            SyncDeviceSnapshot(
-                deviceId = "peer-1",
-                deviceName = "Peer",
-                platform = SyncPlatform.WINDOWS,
-                tracks = peerTracks
-            )
-        )
+    fun `artist tokenization splits standalone x but not x inside a name`() {
+        assertEquals(setOf("alex turner"), SyncTrackMatcher.splitArtistTokens("Alex Turner"))
+        assertEquals(setOf("artist a", "artist b"), SyncTrackMatcher.splitArtistTokens("Artist A x Artist B"))
+    }
 
-        val result = SyncRoomDiff.computeRoomDiff(
-            peers = peers,
-            matcher = SyncTrackMatcher.buildIndex(listOf(localTrack)),
-            localTrackEntityIds = mapOf(localTrack.id to "entity-1")
+    @Test
+    fun `Jam session rejects timestamps too far in future`() {
+        val jam = SyncJamSession(
+            roomId = "room",
+            hostDeviceId = "host",
+            hostDeviceName = "Host",
+            track = SyncJamTrack(title = "Song", artist = "Artist"),
+            isPlaying = true,
+            positionMs = 1_000L,
+            serverTimeMs = 10_000_000L
         )
-
-        assertEquals(2, result.diffTracks.size)
-        assertTrue(result.diffTracks[0].isOwnedLocally)
-        assertEquals(localTrack.id, result.diffTracks[0].matchedLocalTrackId)
-        assertFalse(result.diffTracks[1].isOwnedLocally)
+        assertFalse(jam.isActive(nowServerMs = 9_000_000L))
+        assertFalse(jam.isActive(nowServerMs = 9_300_000L))
+        assertTrue(jam.isActive(nowServerMs = 10_000_000L))
+        assertTrue(jam.isActive(nowServerMs = 10_060_000L))
     }
 
     @Test

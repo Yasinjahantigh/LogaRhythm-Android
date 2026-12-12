@@ -156,6 +156,8 @@ object SyncProtocolJsonCodec {
         cursor = json.getLong("cursor")
     )
 
+    fun decodeTombstones(array: JSONArray?): List<SyncTombstone> = array.toTombstones()
+
     fun encode(value: SyncIncrementalPullRequest): JSONObject = JSONObject().apply {
         put("afterCursor", value.afterCursor)
         put("protocolVersion", value.protocolVersion)
@@ -175,6 +177,7 @@ object SyncProtocolJsonCodec {
         put("tombstones", JSONArray().apply {
             value.tombstones.forEach { put(encode(it)) }
         })
+        put("fullSnapshotRequired", value.fullSnapshotRequired)
     }
 
     fun decodeIncrementalPullResponse(json: JSONObject): SyncIncrementalPullResponse {

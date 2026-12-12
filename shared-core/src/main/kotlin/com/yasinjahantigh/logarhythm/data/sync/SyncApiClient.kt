@@ -15,8 +15,10 @@ import com.yasinjahantigh.logarhythm.domain.sync.SyncListeningState
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPairingPayload
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPlatform
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPlayEventDto
+import com.yasinjahantigh.logarhythm.domain.sync.SyncProtocol
 import com.yasinjahantigh.logarhythm.domain.sync.SyncRemoteCommand
 import com.yasinjahantigh.logarhythm.domain.sync.SyncRoomSnapshot
+import com.yasinjahantigh.logarhythm.domain.sync.SyncTombstone
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackTagRef
 import com.yasinjahantigh.logarhythm.domain.sync.SyncedPlaylistRef
 import com.yasinjahantigh.logarhythm.domain.sync.SyncedTrackRef
@@ -70,7 +72,11 @@ data class SyncSnapshotResponse(
     val room: SyncRoomSnapshot,
     val pendingCommands: List<SyncRemoteCommand> = emptyList(),
     val incrementalPull: SyncIncrementalPullResponse? = null
-)
+) {
+    val nextCursor: Long? get() = incrementalPull?.nextCursor
+    val tombstones: List<SyncTombstone> get() = incrementalPull?.tombstones.orEmpty()
+    val fullSnapshotRequired: Boolean get() = incrementalPull?.fullSnapshotRequired ?: false
+}
 
 data class SyncJamResponse(
     val serverTimeMs: Long,
@@ -326,7 +332,7 @@ class SyncApiClient @Inject constructor(
         capabilities: List<String> = emptyList(),
         afterCursor: Long? = null
     ): SyncApiResult<SyncSnapshotResponse> = withContext(Dispatchers.IO) {
-        require(afterCursor == null || afterCursor in 0..com.yasinjahantigh.logarhythm.domain.sync.SyncProtocol.MAX_SAFE_INTEGER)
+        require(afterCursor == null || afterCursor in 0..SyncProtocol.MAX_SAFE_INTEGER)
         val query = buildList {
             add("room=${URLEncoder.encode(roomId, "UTF-8")}")
             deviceId?.takeIf { it.isNotBlank() }?.let {
@@ -348,13 +354,13 @@ class SyncApiClient @Inject constructor(
             isPairEndpoint = false
         ) { json ->
             val roomObj = json.optJSONObject("room") ?: return@executeJsonRequest null
-            val delta = parseIncrementalPull(json)
-            if (protocolVersion != null && delta == null) return@executeJsonRequest null
+            val incrementalPull = parseIncrementalPull(json)
+            if (protocolVersion != null && incrementalPull == null) return@executeJsonRequest null
             SyncSnapshotResponse(
                 serverTimeMs = json.optLong("serverTimeMs", System.currentTimeMillis()),
                 room = parseRoom(roomObj),
                 pendingCommands = parseCommands(json.optJSONArray("pendingCommands")),
-                incrementalPull = delta
+                incrementalPull = incrementalPull
             )
         }
     }
@@ -422,7 +428,7 @@ class SyncApiClient @Inject constructor(
         roomSecret: String,
         acknowledgment: SyncCursorAckRequest
     ): SyncApiResult<Unit> = withContext(Dispatchers.IO) {
-        require(acknowledgment.cursor in 0..com.yasinjahantigh.logarhythm.domain.sync.SyncProtocol.MAX_SAFE_INTEGER)
+        require(acknowledgment.cursor in 0..SyncProtocol.MAX_SAFE_INTEGER)
         executeJsonRequest(
             request = Request.Builder()
                 .url("${baseUrl.trimEnd('/')}/sync/cursor/ack")
