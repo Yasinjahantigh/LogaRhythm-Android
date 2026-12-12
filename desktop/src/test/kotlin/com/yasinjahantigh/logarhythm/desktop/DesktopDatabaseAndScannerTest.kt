@@ -60,8 +60,8 @@ class DesktopDatabaseAndScannerTest {
         writePcmWav(dlWav, sampleRate = 8000, durationMs = 1000)
 
         val scanned = scanner.scanFolders(listOf(musicDir.absolutePath), downloadDir.absolutePath)
-        assertEquals(2, scanned.size)
-        database.replaceScannedTracks(scanned)
+        assertEquals(2, scanned.records.size)
+        database.replaceScannedTracks(scanned.records)
 
         val tracks = database.tracks.value
         assertEquals(2, tracks.size)
@@ -81,6 +81,35 @@ class DesktopDatabaseAndScannerTest {
 
         database.updateLyricsOffset(echo.id, 500L)
         assertEquals(500L, database.getLyrics(echo.id)?.offsetMs)
+    }
+
+    @Test
+    fun unavailable_music_root_preserves_previously_scanned_tracks() = runBlocking {
+        val wavFile = File(musicDir, "Artist - Existing Song.wav")
+        writePcmWav(wavFile, sampleRate = 8000, durationMs = 1500)
+        database.replaceScannedTracks(scanner.scanFolders(listOf(musicDir.absolutePath)).records)
+        val existingTrack = database.tracks.value.single()
+
+        musicDir.deleteRecursively()
+        val partialScan = scanner.scanFolders(listOf(musicDir.absolutePath))
+        assertEquals(setOf(musicDir.canonicalPath), partialScan.unavailableRoots)
+        database.replaceScannedTracks(partialScan.records, partialScan.unavailableRoots)
+
+        assertEquals(listOf(existingTrack.id), database.tracks.value.map { it.id })
+    }
+
+    @Test
+    fun empty_whitelist_excludes_all_tracks_when_whitelist_mode_is_enabled() = runBlocking {
+        val wavFile = File(musicDir, "Artist - Not Allowed.wav")
+        writePcmWav(wavFile, sampleRate = 8000, durationMs = 1500)
+
+        val scanned = scanner.scanFolders(
+            folders = listOf(musicDir.absolutePath),
+            folderWhitelistMode = true,
+            whitelistedFolders = emptySet()
+        )
+
+        assertTrue(scanned.records.isEmpty())
     }
 
     @Test

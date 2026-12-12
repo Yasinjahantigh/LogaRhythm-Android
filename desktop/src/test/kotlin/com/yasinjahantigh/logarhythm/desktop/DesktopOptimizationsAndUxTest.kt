@@ -9,6 +9,7 @@ import com.yasinjahantigh.logarhythm.desktop.playback.DesktopActivePlaybackTarge
 import com.yasinjahantigh.logarhythm.desktop.playback.DesktopAudioBackend
 import com.yasinjahantigh.logarhythm.desktop.playback.DesktopPlaybackController
 import com.yasinjahantigh.logarhythm.desktop.sync.DesktopSyncHelpers
+import com.yasinjahantigh.logarhythm.desktop.sync.desktopPeerDiffSignature
 import com.yasinjahantigh.logarhythm.domain.model.LyricLine
 import com.yasinjahantigh.logarhythm.domain.model.Lyrics
 import com.yasinjahantigh.logarhythm.domain.model.SourceType
@@ -21,7 +22,9 @@ import com.yasinjahantigh.logarhythm.domain.sync.SyncedTrackRef
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.awt.image.BufferedImage
@@ -169,6 +172,26 @@ class DesktopOptimizationsAndUxTest {
     }
 
     @Test
+    fun settingsStore_reportsPersistenceFailureWithoutPublishingUnsavedState() {
+        val dir = Files.createTempDirectory("lr_settings_failure_test").toFile()
+        try {
+            val paths = DesktopPaths(File(dir, "AppData"), File(dir, "Music"))
+            val store = DesktopSettingsStore(paths)
+            val original = store.current
+            assertTrue(paths.dataDir.deleteRecursively())
+            paths.dataDir.writeText("not a directory")
+
+            val saved = store.update { it.copy(windowWidth = original.windowWidth + 100f) }
+
+            assertFalse(saved)
+            assertEquals(original, store.current)
+            assertNotNull(store.persistenceError.value)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun lyricsManager_preservesSyncedLrcTimestampsOnEditableText() {
         val lyr = Lyrics(
             lines = listOf(
@@ -194,5 +217,22 @@ class DesktopOptimizationsAndUxTest {
 
         val keys = DesktopSyncHelpers.buildPeerTrackKeys(listOf(SyncedTrackRef("Time", "Pink Floyd")))
         assertTrue(SyncTrackMatcher.trackKey("Pink Floyd", "Time") in keys)
+    }
+
+    @Test
+    fun peerDiffSignatureChangesWhenTrackContentChangesWithoutCountChange() {
+        val first = SyncDeviceSnapshot(
+            "peer",
+            "Phone",
+            SyncPlatform.ANDROID,
+            "3.0.0",
+            tracks = listOf(SyncedTrackRef("Old Song", "Artist"))
+        )
+        val changed = first.copy(tracks = listOf(SyncedTrackRef("New Song", "Artist")))
+
+        assertNotEquals(
+            desktopPeerDiffSignature(listOf(first), "self"),
+            desktopPeerDiffSignature(listOf(changed), "self")
+        )
     }
 }

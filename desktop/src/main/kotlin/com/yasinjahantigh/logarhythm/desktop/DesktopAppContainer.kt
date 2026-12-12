@@ -42,11 +42,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.Closeable
@@ -174,6 +177,7 @@ class DesktopAppContainer : Closeable {
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+    private val rescanMutex = Mutex()
 
     private val _seedArtworkColor = MutableStateFlow<Color?>(null)
     val seedArtworkColor: StateFlow<Color?> = _seedArtworkColor.asStateFlow()
@@ -269,6 +273,12 @@ tasteModel = tasteModel,
 
     init {
         scope.launch {
+            settingsStore.persistenceError
+                .filterNotNull()
+                .distinctUntilChanged()
+                .collect { showSnack(it) }
+        }
+        scope.launch {
             playbackController.currentTrack
                 .map { it?.id to it?.artworkUri }
                 .distinctUntilChanged()
@@ -316,27 +326,28 @@ scope.launch {
     }
 
     fun rescanMusicFolders(completionMessage: ((Int) -> String)? = null) {
-        if (_isScanning.value) return
         scope.launch {
-            _isScanning.value = true
-            try {
-                val cfg = settingsStore.current
-                val records = scanner.scanFolders(
-                    folders = cfg.musicFolders,
-                    downloadDirectory = cfg.downloadDirectory,
-                    excludedFolders = cfg.excludedFolders.toSet(),
-                    folderWhitelistMode = cfg.folderWhitelistMode,
-                    whitelistedFolders = cfg.whitelistedFolders.toSet(),
-                    minTrackDurationSec = cfg.minTrackDurationSec
-                )
-                withContext(Dispatchers.IO) {
-                    database.replaceScannedTracks(records)
+            rescanMutex.withLock {
+                _isScanning.value = true
+                try {
+                    val cfg = settingsStore.current
+                    val result = scanner.scanFolders(
+                        folders = cfg.musicFolders,
+                        downloadDirectory = cfg.downloadDirectory,
+                        excludedFolders = cfg.excludedFolders.toSet(),
+                        folderWhitelistMode = cfg.folderWhitelistMode,
+                        whitelistedFolders = cfg.whitelistedFolders.toSet(),
+                        minTrackDurationSec = cfg.minTrackDurationSec
+                    )
+                    withContext(Dispatchers.IO) {
+                        database.replaceScannedTracks(result.records, result.unavailableRoots)
+                    }
+                    completionMessage?.let { msgBuilder ->
+                        showSnack(msgBuilder(result.records.size))
+                    }
+                } finally {
+                    _isScanning.value = false
                 }
-                completionMessage?.let { msgBuilder ->
-                    showSnack(msgBuilder(records.size))
-                }
-            } finally {
-                _isScanning.value = false
             }
         }
     }
@@ -347,19 +358,19 @@ scope.launch {
         val dir = File(clean)
         if (!dir.isDirectory) return
         val abs = dir.absolutePath
-        settingsStore.update { st ->
+        if (!saveSettings { st ->
             st.copy(
                 musicFolders = (st.musicFolders + abs).distinct(),
                 excludedFolders = st.excludedFolders.filterNot { it.equals(abs, ignoreCase = DesktopPaths.isWindows()) }
             )
-        }
+        }) return
         rescanMusicFolders(completionMessage = completionMessage)
     }
 
     fun removeMusicFolder(path: String) {
-        settingsStore.update { st ->
+        if (!saveSettings { st ->
             st.copy(musicFolders = st.musicFolders.filterNot { it == path })
-        }
+        }) return
         rescanMusicFolders()
     }
 
@@ -367,28 +378,28 @@ scope.launch {
         val clean = path.trim()
         if (clean.isBlank()) return
         val abs = File(clean).let { f -> if (f.exists()) runCatching { f.canonicalPath }.getOrElse { f.absolutePath } else clean }
-        settingsStore.update { st ->
+        if (!saveSettings { st ->
             st.copy(excludedFolders = (st.excludedFolders + abs).distinct())
-        }
+        }) return
         rescanMusicFolders()
     }
 
     fun unexcludeFolder(path: String) {
-        settingsStore.update { st ->
+        if (!saveSettings { st ->
             st.copy(excludedFolders = st.excludedFolders.filterNot { it.equals(path, ignoreCase = DesktopPaths.isWindows()) })
-        }
+        }) return
         rescanMusicFolders()
     }
 
     fun setFolderWhitelistMode(enabled: Boolean) {
-        settingsStore.update { st -> st.copy(folderWhitelistMode = enabled) }
+        if (!saveSettings { st -> st.copy(folderWhitelistMode = enabled) }) return
         rescanMusicFolders()
     }
 
     fun toggleWhitelistedFolder(path: String) {
         val clean = path.trim()
         if (clean.isBlank()) return
-        settingsStore.update { st ->
+        if (!saveSettings { st ->
             val exists = st.whitelistedFolders.any { it.equals(clean, ignoreCase = DesktopPaths.isWindows()) }
             val next = if (exists) {
                 st.whitelistedFolders.filterNot { it.equals(clean, ignoreCase = DesktopPaths.isWindows()) }
@@ -396,24 +407,24 @@ scope.launch {
                 st.whitelistedFolders + clean
             }
             st.copy(whitelistedFolders = next.distinct())
-        }
+        }) return
         rescanMusicFolders()
     }
 
     fun hideTrack(trackId: String) {
-        settingsStore.update { st ->
+        saveSettings { st ->
             st.copy(hiddenTrackIds = (st.hiddenTrackIds + trackId).distinct())
         }
     }
 
     fun unhideTrack(trackId: String) {
-        settingsStore.update { st ->
+        saveSettings { st ->
             st.copy(hiddenTrackIds = st.hiddenTrackIds.filterNot { it == trackId })
         }
     }
 
     fun setMinTrackDurationSec(seconds: Int) {
-        settingsStore.update { st -> st.copy(minTrackDurationSec = seconds.coerceAtLeast(0)) }
+        if (!saveSettings { st -> st.copy(minTrackDurationSec = seconds.coerceAtLeast(0)) }) return
         rescanMusicFolders()
     }
 
@@ -421,18 +432,21 @@ scope.launch {
         val clean = path.trim()
         if (clean.isBlank()) return
         val dir = File(clean).apply { mkdirs() }
-        settingsStore.update { st ->
+        if (!saveSettings { st ->
             st.copy(
                 downloadDirectory = dir.absolutePath,
                 musicFolders = (st.musicFolders + dir.absolutePath).distinct()
             )
-        }
+        }) return
         rescanMusicFolders()
     }
 
     fun updateSettings(transform: (DesktopSettings) -> DesktopSettings) {
-        settingsStore.update(transform)
+        saveSettings(transform)
     }
+
+    private fun saveSettings(transform: (DesktopSettings) -> DesktopSettings): Boolean =
+        settingsStore.update(transform)
 
     suspend fun loadArtworkBitmap(
         uriOrPath: String?,

@@ -24,6 +24,7 @@ import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.sync.JamFallbackDisplay
 import com.yasinjahantigh.logarhythm.domain.sync.SyncCatalogSource
 import com.yasinjahantigh.logarhythm.domain.sync.SyncConnectionState
+import com.yasinjahantigh.logarhythm.domain.sync.SyncDeviceSnapshot
 import com.yasinjahantigh.logarhythm.domain.sync.SyncErrorKind
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackTagRef
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole
@@ -95,6 +96,21 @@ data class DesktopSyncState(
     val peerPlaylists: List<SyncedPlaylistRef> = emptyList(),
     val peerHistory: List<DesktopPeerHistoryItem> = emptyList()
 )
+
+internal fun desktopPeerDiffSignature(
+    devices: List<SyncDeviceSnapshot>,
+    selfDeviceId: String
+): List<List<Any?>> = devices
+    .filter { it.deviceId != selfDeviceId }
+    .map { peer ->
+        listOf(
+            peer.deviceId,
+            peer.tracks.hashCode(),
+            peer.playlists.hashCode(),
+            peer.favorites.hashCode(),
+            peer.recentHistory.hashCode()
+        )
+    }
 
 class DesktopSyncManager(
     private val apiClient: SyncApiClient,
@@ -203,9 +219,7 @@ class DesktopSyncManager(
             ) { st, localTracks, downloads ->
                 val room = st.room
                 val activeJam = st.activeJam
-                val peerDiffSig = room?.devices
-                    ?.filter { it.deviceId != selfId }
-                    ?.map { p -> listOf(p.deviceId, p.tracks.size, p.playlists.size, p.recentHistory.size, p.recentHistory.firstOrNull()?.playedAtMs) }
+                val peerDiffSig = desktopPeerDiffSignature(room?.devices.orEmpty(), selfId)
                 val activeDlKeys = downloads.filter { it.isActive }.map { "${it.id}:${it.artist}:${it.title}" }
                 val jamSig = activeJam?.let { "${it.rev}:${it.track.artist}:${it.track.title}:${it.queueIndex}:${it.queue.size}" }
                 Triple(room to activeJam, localTracks to downloads, Triple(peerDiffSig, activeDlKeys, jamSig))
@@ -225,6 +239,7 @@ class DesktopSyncManager(
                             jamMissingOnPeers = emptyList()
                         )
                     }
+
                     return@collect
                 }
                 val peers = room.devices.filter { it.deviceId != selfId }
@@ -1476,6 +1491,7 @@ class DesktopSyncManager(
                             }
                         }
                     }
+
                     if (delta.playlists.isNotEmpty()) {
                         val existingByName = database.playlists.value.associateBy { it.name.trim().lowercase() }
                         val existingTracksMap = database.playlistTracks.value

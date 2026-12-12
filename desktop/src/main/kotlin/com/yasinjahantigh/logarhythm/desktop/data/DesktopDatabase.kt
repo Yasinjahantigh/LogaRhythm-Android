@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.Closeable
+import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.Statement
@@ -233,11 +234,27 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
         }
     }
 
-    fun replaceScannedTracks(records: List<ScannedTrackRecord>) {
+    fun replaceScannedTracks(
+        records: List<ScannedTrackRecord>,
+        preserveExistingUnderRoots: Set<String> = emptySet()
+    ) {
         synchronized(lock) {
             val prevAutoCommit = connection.autoCommit
             connection.autoCommit = false
             try {
+                val preservedRecords = _tracks.value
+                    .filter { track -> preserveExistingUnderRoots.any { root -> isUnderPath(track.filePath, root) } }
+                    .map { track ->
+                        ScannedTrackRecord(
+                            track = track,
+                            isDownloaded = track.uri in _downloadedUris.value
+                        )
+                    }
+                val recordsByPath = LinkedHashMap<String, ScannedTrackRecord>()
+                (records + preservedRecords).forEach { record ->
+                    recordsByPath.putIfAbsent(record.track.filePath, record)
+                }
+                val recordsToWrite = recordsByPath.values.toList()
                 val existingDownloaded = HashSet<String>()
                 connection.createStatement().use { st ->
                     st.executeQuery("SELECT file_path FROM tracks WHERE is_downloaded = 1").use { rs ->
@@ -255,7 +272,7 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """.trimIndent()
                 ).use { ps ->
-                    for (rec in records) {
+                    for (rec in recordsToWrite) {
                         val t = rec.track
                         ps.setString(1, t.id)
                         ps.setString(2, t.title)
@@ -291,7 +308,7 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
                     """.trimIndent()
                 ).use { ps ->
                     var added = 0
-                    for (rec in records) {
+                    for (rec in recordsToWrite) {
                         val raw = rec.embeddedLyrics?.takeIf { it.isNotBlank() } ?: continue
                         val parsed = LrcParser.parse(raw)
                         if (parsed.isEmpty) continue
@@ -325,6 +342,16 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
             }
             refreshAllLocked()
         }
+    }
+
+    private fun isUnderPath(candidate: String, root: String): Boolean {
+        val normalizedCandidate = runCatching { File(candidate).canonicalPath }.getOrElse { File(candidate).absolutePath }
+        val normalizedRoot = runCatching { File(root).canonicalPath }.getOrElse { File(root).absolutePath }
+        return normalizedCandidate.equals(normalizedRoot, ignoreCase = DesktopPaths.isWindows()) ||
+            normalizedCandidate.startsWith(
+                normalizedRoot.trimEnd(File.separatorChar) + File.separator,
+                ignoreCase = DesktopPaths.isWindows()
+            )
     }
 
     fun upsertTrack(record: ScannedTrackRecord) {
