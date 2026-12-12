@@ -1,4 +1,4 @@
-import test from "node:test";
+﻿import test from "node:test";
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
@@ -885,3 +885,124 @@ test("account sync delta returns server entity IDs and an account cursor", async
   }), { DB: db });
   assert.equal(staleResponse.status, 409);
 });
+
+test("legacy commands survive a negotiated receiver without silent drops", async () => {
+  const { SyncRoomDO } = await loadWorker();
+  const state = roomState({
+    roomId: "room-1",
+    roomSecret: "secret",
+    devices: [
+      { deviceId: "sender", lastSeenAtMs: Date.now(), syncCursor: 0 },
+      { deviceId: "receiver", lastSeenAtMs: Date.now(), syncCursor: 0 }
+    ]
+  });
+  const room = new SyncRoomDO(state, {});
+
+  // Sender still runs the pre-ACK protocol: no commandId, no receipt, no expiry.
+  const sendResponse = await room.fetch(new Request("https://do/command", {
+    method: "POST",
+    headers: { authorization: "Bearer secret", "content-type": "application/json" },
+    body: JSON.stringify({
+      roomId: "room-1",
+      fromDeviceId: "sender",
+      targetDeviceId: "receiver",
+      command: "play"
+    })
+  }));
+  assert.equal(sendResponse.status, 200);
+  assert.equal((await sendResponse.json()).ok, true);
+
+  const pull = async () => room.fetch(new Request(
+    "https://do/pull?room=room-1&deviceId=receiver&protocolVersion=1&capabilities=sync_command_ack_v1%2Csync_cursor_v1",
+    { headers: { authorization: "Bearer secret" } }
+  ));
+  const firstPull = await (await pull()).json();
+  assert.equal(firstPull.pendingCommands.length, 1);
+  const delivered = firstPull.pendingCommands[0];
+  assert.ok(delivered.commandId, "legacy command must gain a stable id");
+  assert.equal(delivered.command, "play");
+
+  // No redelivery before the retry backoff elapses, then the ACK settles it.
+  const secondPull = await (await pull()).json();
+  assert.equal(secondPull.pendingCommands.length, 0);
+
+  const ackResponse = await room.fetch(new Request("https://do/command/ack", {
+    method: "POST",
+    headers: { authorization: "Bearer secret", "content-type": "application/json" },
+    body: JSON.stringify({
+      roomId: "room-1",
+      commandId: delivered.commandId,
+      targetDeviceId: "receiver",
+      outcome: "applied",
+      protocolVersion: 1,
+      capabilities: ["sync_command_ack_v1"]
+    })
+  }));
+  assert.equal(ackResponse.status, 200);
+  const ackBody = await ackResponse.json();
+  assert.ok(ackBody.ackedAtMs > 0);
+
+  const duplicateAck = await (await room.fetch(new Request("https://do/command/ack", {
+    method: "POST",
+    headers: { authorization: "Bearer secret", "content-type": "application/json" },
+    body: JSON.stringify({
+      roomId: "room-1",
+      commandId: delivered.commandId,
+      targetDeviceId: "receiver",
+      outcome: "applied",
+      protocolVersion: 1,
+      capabilities: ["sync_command_ack_v1"]
+    })
+  }))).json();
+  assert.equal(duplicateAck.ackedAtMs, ackBody.ackedAtMs);
+  assert.equal((await (await pull()).json()).pendingCommands.length, 0);
+});
+
+test("partial playlist pushes never auto-tombstone server playlists", async () => {
+  const { SyncRoomDO } = await loadWorker();
+  const state = roomState({
+    roomId: "room-1",
+    roomSecret: "secret",
+    devices: [{ deviceId: "device-1", tracks: [], playlists: [], favorites: [] }],
+    tombstones: []
+  });
+  const room = new SyncRoomDO(state, {});
+  const push = (body) => room.fetch(new Request("https://do/push", {
+    method: "POST",
+    headers: { authorization: "Bearer secret", "content-type": "application/json" },
+    body: JSON.stringify({
+      roomId: "room-1",
+      deviceId: "device-1",
+      protocolVersion: 1,
+      capabilities: ["sync_entity_ids_v1", "sync_tombstones_v1", "sync_cursor_v1"],
+      ...body
+    })
+  }));
+  const pullTombstones = async () => {
+    const response = await room.fetch(new Request(
+      "https://do/pull?room=room-1&deviceId=device-1&protocolVersion=1&capabilities=sync_tombstones_v1%2Csync_cursor_v1&afterCursor=0",
+      { headers: { authorization: "Bearer secret" } }
+    ));
+    return (await response.json()).tombstones;
+  };
+
+  const first = await push({ playlists: [{ name: "Mix", tracks: [] }] });
+  assert.equal(first.status, 200);
+  const playlistId = (await first.json()).room.devices[0].playlists[0].entityId;
+  assert.ok(playlistId);
+  assert.deepEqual(await pullTombstones(), []);
+
+  // A favorite-only (partial) push must not delete the server playlist.
+  const partialPush = await push({ favorites: [] });
+  assert.equal(partialPush.status, 200);
+  assert.deepEqual(await pullTombstones(), []);
+
+  // Only an explicit complete snapshot may tombstone the absent playlist.
+  const completePush = await push({ playlists: [], playlistSnapshotComplete: true });
+  assert.equal(completePush.status, 200);
+  const tombstones = await pullTombstones();
+  assert.equal(tombstones.length, 1);
+  assert.equal(tombstones[0].entityType, "playlist");
+  assert.equal(tombstones[0].entityId, playlistId);
+});
+

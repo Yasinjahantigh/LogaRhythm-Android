@@ -2776,12 +2776,17 @@ export class SyncRoomDO {
       const playlist = playlists[i];
       const assignedTracks = [];
       for (const track of playlist.tracks || []) {
-        const assigned = assignTrack(track);
+        // Rehydrated refs carry server cursors; upserts must never receive one.
+        const trackRef = { ...track };
+        delete trackRef.cursor;
+        const assigned = assignTrack(trackRef);
         if (assigned.error) return assigned;
         if (assigned.value) assignedTracks.push(assigned.value);
       }
       playlist.tracks = assignedTracks;
-      const assignedPlaylist = this.upsertSyncEntity("playlist", playlist, seen);
+      const playlistRef = { ...playlist };
+      delete playlistRef.cursor;
+      const assignedPlaylist = this.upsertSyncEntity("playlist", playlistRef, seen);
       if (assignedPlaylist.error) return assignedPlaylist;
       playlists[i] = assignedPlaylist.value;
     }
@@ -2936,16 +2941,50 @@ export class SyncRoomDO {
     this.room.tombstones = kept;
   }
 
+  // Normalize commands created by pre-ACK clients so they can still be delivered
+  // and acknowledged by negotiated receivers instead of being silently dropped.
+  normalizeLegacyCommand(command, now) {
+    if (!command.commandId) {
+      command.commandId = command.id || crypto.randomUUID();
+      command.legacy = true;
+    }
+    if (!Number.isSafeInteger(command.attempts) || command.attempts < 0) command.attempts = 0;
+    if (!Number.isSafeInteger(command.retryAtMs)) command.retryAtMs = 0;
+    if (!Number.isSafeInteger(command.expiresAtMs)) {
+      command.expiresAtMs = (Number.isSafeInteger(command.createdAtMs) ? command.createdAtMs : now) +
+        SYNC_COMMAND_TTL_MS;
+    }
+    return command;
+  }
+
   deliverCommands(deviceId, now) {
     const pending = Array.isArray(this.commands[deviceId]) ? this.commands[deviceId] : [];
     const deliver = [];
     const keep = [];
-    for (const command of pending) {
+    for (const rawCommand of pending) {
+      const command = this.normalizeLegacyCommand(rawCommand, now);
       const receiptKey = `${deviceId}:${command.commandId}`;
-      const receipt = this.commandReceipts[receiptKey];
-      if (!receipt || receipt.status !== "pending" || now >= command.expiresAtMs ||
+      let receipt = this.commandReceipts[receiptKey];
+      if (!receipt) {
+        // Synthesize a receipt so /sync/command/ack can settle this delivery.
+        receipt = {
+          commandId: command.commandId,
+          targetDeviceId: deviceId,
+          payloadKey: JSON.stringify({
+            fromDeviceId: command.fromDeviceId,
+            targetDeviceId: deviceId,
+            command: command.command,
+            positionMs: Math.max(0, Number(command.positionMs) || 0),
+            track: command.track || null
+          }),
+          status: "pending",
+          expiresAtMs: now + SYNC_COMMAND_IDEMPOTENCY_TTL_MS
+        };
+        this.commandReceipts[receiptKey] = receipt;
+      }
+      if (receipt.status !== "pending" || now >= command.expiresAtMs ||
           command.attempts >= SYNC_COMMAND_MAX_ATTEMPTS) {
-        if (receipt && receipt.status === "pending") receipt.status = "expired";
+        if (receipt.status === "pending") receipt.status = "expired";
         continue;
       }
       if (now < (command.retryAtMs || 0)) {
@@ -3196,7 +3235,12 @@ export class SyncRoomDO {
             }
           : {})
       };
-      if (negotiation.capabilities.has("sync_tombstones_v1") && Array.isArray(body.playlists)) {
+      // Auto-tombstoning a playlist absent from the pushed list is only safe when the
+      // client explicitly certifies the playlist list is a complete snapshot. Partial
+      // pushes (limits, errors, favorite-only pushes) must never delete server state.
+      const playlistSnapshotComplete = body.playlistSnapshotComplete === true;
+      if (playlistSnapshotComplete && negotiation.capabilities.has("sync_tombstones_v1") &&
+          Array.isArray(body.playlists)) {
         const oldPlaylists = Array.isArray(existing.playlists) ? existing.playlists : [];
         const newPlaylistsById = new Map((updated.playlists || []).map((playlist) => [playlist.entityId, playlist]));
         for (const oldPlaylist of oldPlaylists) {
