@@ -23,7 +23,7 @@ Rooms live in a SQLite Durable Object (one instance per room), so state is stron
 - `POST /sync/pair` — create / join / invite / leave. Creating a room returns a `roomId`, a random `roomSecret` (bearer token for all later calls), and a single-use 8-character pair code valid for 10 minutes. When the last device leaves, all room storage is wiped.
 - `POST /sync/push` — device listening state (track, position, queue ≤40), recent history (≤30), play events (merged ≤1500/device), and library snapshot (tracks ≤2000, playlists ≤100×500, favorites ≤1000). Metadata only — no audio, no file paths; artwork must be HTTPS URLs. Body cap 320 KB.
 - `GET /sync/pull` — room snapshot + pending remote commands for this device.
-- `POST/GET /sync/jam` — host/update/stop and poll a Live Jam session (track, queue, position, speed, server timestamp, revision). Backend expires inactive Jam state after 24 h as a server-side cleanup window; this is not a client liveness guarantee, and clients may apply a shorter freshness window.
+- `POST/GET /sync/jam` — host/update/stop and poll a Live Jam session (track, queue, position, speed, server timestamp, revision). Backend removes inactive Jam state after 24 h without updates. Some clients apply a shorter freshness window, so the server may retain state clients have already stopped treating as active or rejoinable.
 - `POST /sync/command` — queue a remote playback command or handoff for a paired device (max 10 pending, 45 s TTL).
 
 ### Community lyrics
