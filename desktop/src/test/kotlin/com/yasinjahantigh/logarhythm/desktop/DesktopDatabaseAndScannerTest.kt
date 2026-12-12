@@ -2,6 +2,10 @@ package com.yasinjahantigh.logarhythm.desktop
 
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopDatabase
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopPaths
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopSyncEntityMetadata
+import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckOutcome
+import com.yasinjahantigh.logarhythm.domain.sync.SyncIncrementalPullResponse
+import com.yasinjahantigh.logarhythm.domain.sync.SyncTombstone
 import com.yasinjahantigh.logarhythm.desktop.library.DesktopAudioScanner
 import com.yasinjahantigh.logarhythm.domain.model.DownloadItem
 import com.yasinjahantigh.logarhythm.domain.model.DownloadQuality
@@ -110,6 +114,146 @@ class DesktopDatabaseAndScannerTest {
         )
 
         assertTrue(scanned.records.isEmpty())
+    }
+
+    @Test
+    fun persists_sync_entity_identity_for_tracks_and_playlists() = runBlocking {
+        writePcmWav(File(musicDir, "Artist - Entity Song.wav"), sampleRate = 8000, durationMs = 1500)
+        val record = scanner.scanFolders(listOf(musicDir.absolutePath)).records.single()
+        database.replaceScannedTracks(listOf(record))
+        val playlistId = database.createPlaylist("Entity Mix")
+
+        database.setTrackSyncMetadata(
+            record.track.id,
+            DesktopSyncEntityMetadata("server-track-1", revision = 4L, cursor = 12L)
+        )
+        database.setPlaylistSyncMetadata(
+            playlistId,
+            DesktopSyncEntityMetadata("server-playlist-1", revision = 2L, cursor = 15L)
+        )
+
+        assertEquals("server-track-1", database.trackSyncMetadata(record.track.id)?.entityId)
+        assertEquals(4L, database.trackSyncMetadata(record.track.id)?.revision)
+        assertEquals(record.track.id, database.findTrackIdBySyncEntityId("server-track-1"))
+        assertEquals("server-playlist-1", database.playlistSyncMetadata(playlistId)?.entityId)
+        assertEquals(playlistId, database.findPlaylistIdBySyncEntityId("server-playlist-1"))
+        assertEquals(mapOf(record.track.id to "server-track-1"), database.trackSyncEntityIds())
+    }
+
+    @Test
+    fun stores_sync_cursors_independently_per_room_and_device_and_never_rewinds() {
+        database.applySyncDeltaAndAdvanceCursor("room-a", "device-a", SyncIncrementalPullResponse(12L))
+        val rewindRejected = runCatching {
+            database.applySyncDeltaAndAdvanceCursor("room-a", "device-a", SyncIncrementalPullResponse(8L))
+        }.isFailure
+        assertTrue(rewindRejected)
+        database.applySyncDeltaAndAdvanceCursor("room-a", "device-b", SyncIncrementalPullResponse(3L))
+        database.applySyncDeltaAndAdvanceCursor("room-b", "device-a", SyncIncrementalPullResponse(5L))
+
+        assertEquals(12L, database.syncCursor("room-a", "device-a"))
+        assertEquals(3L, database.syncCursor("room-a", "device-b"))
+        assertEquals(5L, database.syncCursor("room-b", "device-a"))
+        assertEquals(0L, database.syncCursor("room-b", "device-b"))
+    }
+
+    @Test
+    fun applies_track_and_playlist_tombstones_before_advancing_cursor() = runBlocking {
+        writePcmWav(File(musicDir, "Artist - Deleted Song.wav"), sampleRate = 8000, durationMs = 1500)
+        writePcmWav(File(musicDir, "Artist - Kept Song.wav"), sampleRate = 8000, durationMs = 1500)
+        val records = scanner.scanFolders(listOf(musicDir.absolutePath)).records
+        database.replaceScannedTracks(records)
+        val deletedTrack = records.first { it.track.title == "Deleted Song" }.track
+        val keptTrack = records.first { it.track.title == "Kept Song" }.track
+        database.setTrackSyncMetadata(deletedTrack.id, DesktopSyncEntityMetadata("track-deleted"))
+        database.setTrackSyncMetadata(keptTrack.id, DesktopSyncEntityMetadata("track-kept"))
+        database.setFavorite(deletedTrack.id, true)
+        val deletedPlaylistId = database.createPlaylist("Deleted Mix")
+        database.addTrackToPlaylist(deletedPlaylistId, deletedTrack.id)
+        database.setPlaylistSyncMetadata(deletedPlaylistId, DesktopSyncEntityMetadata("playlist-deleted"))
+
+        database.applySyncDeltaAndAdvanceCursor(
+            roomId = "room-a",
+            deviceId = "device-a",
+            delta = SyncIncrementalPullResponse(
+                nextCursor = 8L,
+                tombstones = listOf(
+                    SyncTombstone("track", "track-deleted", "device-a", 7L, "tomb-track", 7L),
+                    SyncTombstone("playlist", "playlist-deleted", "device-a", 8L, "tomb-playlist", 8L)
+                )
+            )
+        )
+
+        assertEquals(listOf(keptTrack.id), database.tracks.value.map { it.id })
+        assertTrue(database.favoriteIds.value.isEmpty())
+        assertTrue(database.playlists.value.isEmpty())
+        assertEquals(8L, database.syncCursor("room-a", "device-a"))
+    }
+
+    @Test
+    fun invalid_favorite_tombstone_does_not_advance_cursor_or_delete_track() = runBlocking {
+        writePcmWav(File(musicDir, "Artist - Favorite Song.wav"), sampleRate = 8000, durationMs = 1500)
+        val record = scanner.scanFolders(listOf(musicDir.absolutePath)).records.single()
+        database.replaceScannedTracks(listOf(record))
+        database.setTrackSyncMetadata(record.track.id, DesktopSyncEntityMetadata("track-favorite"))
+
+        val rejected = runCatching {
+            database.applySyncDeltaAndAdvanceCursor(
+                "room-a",
+                "device-a",
+                SyncIncrementalPullResponse(
+                    nextCursor = 5L,
+                    tombstones = listOf(
+                        SyncTombstone("favorite", "track-favorite", "device-a", 5L, "bad-favorite", 5L)
+                    )
+                )
+            )
+        }.isFailure
+
+        assertTrue(rejected)
+        assertEquals(0L, database.syncCursor("room-a", "device-a"))
+        assertEquals(listOf(record.track.id), database.tracks.value.map { it.id })
+    }
+
+    @Test
+    fun full_snapshot_removes_stale_catalog_rows_and_replaces_favorite_state() = runBlocking {
+        writePcmWav(File(musicDir, "Artist - Keep Song.wav"), sampleRate = 8000, durationMs = 1500)
+        writePcmWav(File(musicDir, "Artist - Stale Song.wav"), sampleRate = 8000, durationMs = 1500)
+        val records = scanner.scanFolders(listOf(musicDir.absolutePath)).records
+        database.replaceScannedTracks(records)
+        val keep = records.first { it.track.title == "Keep Song" }.track
+        val stale = records.first { it.track.title == "Stale Song" }.track
+        database.setTrackSyncMetadata(keep.id, DesktopSyncEntityMetadata("track-keep"))
+        database.setTrackSyncMetadata(stale.id, DesktopSyncEntityMetadata("track-stale"))
+        database.setFavorite(stale.id, true)
+        val keepPlaylist = database.createPlaylist("Keep Mix")
+        val stalePlaylist = database.createPlaylist("Stale Mix")
+        database.setPlaylistSyncMetadata(keepPlaylist, DesktopSyncEntityMetadata("playlist-keep"))
+        database.setPlaylistSyncMetadata(stalePlaylist, DesktopSyncEntityMetadata("playlist-stale"))
+
+        database.applySyncDeltaAndAdvanceCursor(
+            roomId = "room-a",
+            deviceId = "device-a",
+            delta = SyncIncrementalPullResponse(nextCursor = 10L, fullSnapshotRequired = true),
+            fullSnapshotTrackEntityIds = setOf("track-keep"),
+            fullSnapshotPlaylistEntityIds = setOf("playlist-keep"),
+            fullSnapshotFavoriteEntityIds = setOf("track-keep")
+        )
+
+        assertEquals(listOf(keep.id), database.tracks.value.map { it.id })
+        assertEquals(listOf(keepPlaylist), database.playlists.value.map { it.id })
+        assertEquals(setOf(keep.id), database.favoriteIds.value)
+        assertEquals(10L, database.syncCursor("room-a", "device-a"))
+    }
+
+    @Test
+    fun persists_sync_command_receipts_for_ack_retries() {
+        database.storeSyncCommandReceipt("room-a", "device-a", "cmd-1", SyncCommandAckOutcome.APPLIED)
+
+        assertEquals(
+            SyncCommandAckOutcome.APPLIED,
+            database.syncCommandReceipt("room-a", "device-a", "cmd-1")
+        )
+        assertNull(database.syncCommandReceipt("room-a", "device-a", "cmd-2"))
     }
 
     @Test

@@ -5,13 +5,20 @@ import com.yasinjahantigh.logarhythm.data.sync.SyncServerConfigProvider
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopDatabase
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopPaths
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopSettingsStore
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopSyncEntityMetadata
+import com.yasinjahantigh.logarhythm.desktop.data.ScannedTrackRecord
 import com.yasinjahantigh.logarhythm.desktop.download.DesktopDownloadManager
 import com.yasinjahantigh.logarhythm.desktop.library.DesktopAudioScanner
 import com.yasinjahantigh.logarhythm.desktop.playback.DesktopAudioBackend
 import com.yasinjahantigh.logarhythm.desktop.playback.DesktopPlaybackController
 import com.yasinjahantigh.logarhythm.desktop.sync.DesktopSyncManager
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole
+import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckOutcome
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPlatform
+import com.yasinjahantigh.logarhythm.domain.sync.SyncedPlaylistRef
+import com.yasinjahantigh.logarhythm.domain.sync.SyncedTrackRef
+import com.yasinjahantigh.logarhythm.domain.model.SourceType
+import com.yasinjahantigh.logarhythm.domain.model.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -190,6 +197,298 @@ class DesktopSyncManagerTest {
         syncManager.leaveRoom()
         assertEquals(null, settingsStore.current.syncRoomId)
         assertEquals(SyncJamRole.NONE, syncManager.state.value.jamRole)
+    }
+
+    @Test
+    fun acknowledges_applied_and_unsupported_remote_commands() = runBlocking {
+        settingsStore.update {
+            it.copy(syncRoomId = "r1", syncRoomSecret = "secret", syncDeviceId = "d1")
+        }
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "serverTimeMs": 1,
+                  "room": {"roomId":"r1","devices":[]},
+                  "nextCursor": 1,
+                  "fullSnapshotRequired": false,
+                  "tombstones": [],
+                  "pendingCommands": [
+                    {"commandId":"cmd-pause","targetDeviceId":"d1","command":"pause"},
+                    {"commandId":"cmd-unknown","targetDeviceId":"d1","command":"do_magic"}
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+
+        syncManager.pullOnly()
+
+        val pullRequest = server.takeRequest()
+        assertTrue(pullRequest.path.orEmpty().startsWith("/sync/pull?"))
+        assertEquals("/sync/cursor/ack", server.takeRequest().path)
+        val pauseAck = server.takeRequest()
+        assertEquals("/sync/command/ack", pauseAck.path)
+        assertEquals("applied", JSONObject(pauseAck.body.readUtf8()).getString("outcome"))
+        val unknownAck = server.takeRequest()
+        assertEquals("unsupported", JSONObject(unknownAck.body.readUtf8()).getString("outcome"))
+        assertEquals(
+            SyncCommandAckOutcome.APPLIED,
+            database.syncCommandReceipt("r1", "d1", "cmd-pause")
+        )
+        assertEquals(
+            SyncCommandAckOutcome.UNSUPPORTED,
+            database.syncCommandReceipt("r1", "d1", "cmd-unknown")
+        )
+    }
+
+    @Test
+    fun acknowledges_track_download_only_after_persisting_the_download_queue_item() = runBlocking {
+        settingsStore.update {
+            it.copy(syncRoomId = "r1", syncRoomSecret = "secret", syncDeviceId = "d1")
+        }
+        scope.cancel()
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "serverTimeMs": 1,
+                  "room": {"roomId":"r1","devices":[]},
+                  "nextCursor": 1,
+                  "fullSnapshotRequired": false,
+                  "tombstones": [],
+                  "pendingCommands": [{
+                    "commandId":"cmd-download",
+                    "targetDeviceId":"d1",
+                    "command":"download_track",
+                    "track":{"title":"Missing Song","artist":"Artist","durationMs":180000}
+                  }]
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+
+        syncManager.pullOnly()
+
+        server.takeRequest()
+        val cursorAck = server.takeRequest()
+        assertEquals("/sync/cursor/ack", cursorAck.path)
+        val ack = server.takeRequest()
+        assertEquals("accepted", JSONObject(ack.body.readUtf8()).getString("outcome"))
+        assertTrue(database.downloads.value.any { it.title == "Missing Song" })
+        assertEquals(
+            SyncCommandAckOutcome.ACCEPTED,
+            database.syncCommandReceipt("r1", "d1", "cmd-download")
+        )
+
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "serverTimeMs": 2,
+                  "room": {"roomId":"r1","devices":[]},
+                  "nextCursor": 2,
+                  "fullSnapshotRequired": false,
+                  "tombstones": [],
+                  "pendingCommands": [{
+                    "commandId":"cmd-download",
+                    "targetDeviceId":"d1",
+                    "command":"download_track",
+                    "track":{"title":"Missing Song","artist":"Artist","durationMs":180000}
+                  }]
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        syncManager.pullOnly()
+        val duplicatePull = server.takeRequest()
+        assertEquals("1", duplicatePull.requestUrl?.queryParameter("afterCursor"))
+        assertEquals("/sync/cursor/ack", server.takeRequest().path)
+        val duplicateAck = server.takeRequest()
+        assertEquals("accepted", JSONObject(duplicateAck.body.readUtf8()).getString("outcome"))
+        assertEquals(1, database.downloads.value.count { it.title == "Missing Song" })
+    }
+
+    @Test
+    fun pushes_and_remembers_server_track_and_playlist_identities() = runBlocking {
+        settingsStore.update {
+            it.copy(
+                syncRoomId = "r1",
+                syncRoomSecret = "secret",
+                syncDeviceId = "d1",
+                syncDeviceName = "Desktop"
+            )
+        }
+        val localTrack = Track(
+            id = "desktop:track-1",
+            title = "Song",
+            artist = "Artist",
+            album = "Album",
+            durationMs = 180_000L,
+            artworkUri = null,
+            sourceType = SourceType.LOCAL,
+            uri = "file:///music/song.mp3",
+            filePath = "/music/song.mp3"
+        )
+        database.replaceScannedTracks(listOf(ScannedTrackRecord(localTrack)))
+        database.setTrackSyncMetadata(
+            localTrack.id,
+            DesktopSyncEntityMetadata("server-track-1", revision = 2L)
+        )
+        val playlistId = database.createPlaylist("Mix")
+        database.addTrackToPlaylist(playlistId, localTrack.id)
+        database.setPlaylistSyncMetadata(
+            playlistId,
+            DesktopSyncEntityMetadata("server-playlist-1", revision = 3L)
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "serverTimeMs": 1,
+                  "room": {
+                    "roomId": "r1",
+                    "devices": [{
+                      "deviceId": "d1",
+                      "deviceName": "Desktop",
+                      "platform": "windows",
+                      "tracks": [{
+                        "title": "Song",
+                        "artist": "Artist",
+                        "entityId": "server-track-1",
+                        "revision": 8
+                      }],
+                      "playlists": [{
+                        "name": "Mix",
+                        "entityId": "server-playlist-1",
+                        "revision": 9,
+                        "tracks": []
+                      }]
+                    }]
+                  },
+                  "pendingCommands": []
+                }
+                """.trimIndent()
+            )
+        )
+
+        assertTrue(syncManager.syncNow())
+        val requestBody = JSONObject(server.takeRequest().body.readUtf8())
+        val pushedTrack = requestBody.getJSONArray("tracks").getJSONObject(0)
+        assertEquals("server-track-1", pushedTrack.getString("entityId"))
+        assertEquals(2L, pushedTrack.getLong("revision"))
+        val pushedPlaylist = requestBody.getJSONArray("playlists").getJSONObject(0)
+        assertEquals("server-playlist-1", pushedPlaylist.getString("entityId"))
+        assertEquals(3L, pushedPlaylist.getLong("revision"))
+        assertEquals(8L, database.trackSyncMetadata(localTrack.id)?.revision)
+        assertEquals(9L, database.playlistSyncMetadata(playlistId)?.revision)
+    }
+
+    @Test
+    fun imported_peer_playlist_matches_tracks_by_server_entity_id_first() {
+        val localTrack = Track(
+            id = "desktop:track-identity",
+            title = "Local title",
+            artist = "Local artist",
+            album = "",
+            durationMs = 180_000L,
+            artworkUri = null,
+            sourceType = SourceType.LOCAL,
+            uri = "file:///music/local.mp3",
+            filePath = "/music/local.mp3"
+        )
+        database.replaceScannedTracks(listOf(ScannedTrackRecord(localTrack)))
+        database.setTrackSyncMetadata(localTrack.id, DesktopSyncEntityMetadata("server-track-1"))
+
+        val added = syncManager.importPeerPlaylist(
+            SyncedPlaylistRef(
+                name = "Peer Mix",
+                entityId = "server-playlist-1",
+                tracks = listOf(
+                    SyncedTrackRef(
+                        title = "Different title",
+                        artist = "Different artist",
+                        entityId = "server-track-1"
+                    )
+                )
+            )
+        )
+
+        assertEquals(1, added)
+        val playlistId = database.playlists.value.single().id
+        assertEquals(listOf(localTrack.id), database.playlistTracks.value[playlistId]?.map { it.id })
+        assertEquals("server-playlist-1", database.playlistSyncMetadata(playlistId)?.entityId)
+    }
+
+    @Test
+    fun applies_delta_tombstones_before_acknowledging_and_persisting_cursor() = runBlocking {
+        settingsStore.update {
+            it.copy(syncRoomId = "r1", syncRoomSecret = "secret", syncDeviceId = "d1")
+        }
+        val localTrack = Track(
+            id = "desktop:track-delete",
+            title = "Deleted Song",
+            artist = "Artist",
+            album = "",
+            durationMs = 180_000L,
+            artworkUri = null,
+            sourceType = SourceType.LOCAL,
+            uri = "file:///music/deleted.mp3",
+            filePath = "/music/deleted.mp3"
+        )
+        database.replaceScannedTracks(listOf(ScannedTrackRecord(localTrack)))
+        database.setTrackSyncMetadata(localTrack.id, DesktopSyncEntityMetadata("server-track-delete"))
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "serverTimeMs": 1,
+                  "room": {
+                    "roomId": "r1",
+                    "devices": [{
+                      "deviceId": "d1",
+                      "deviceName": "Desktop",
+                      "platform": "windows",
+                      "tracks": [{
+                        "title": "Deleted Song",
+                        "artist": "Artist",
+                        "entityId": "server-track-delete"
+                      }]
+                    }]
+                  },
+                  "pendingCommands": [],
+                  "nextCursor": 5,
+                  "fullSnapshotRequired": false,
+                  "tombstones": [{
+                    "entityType": "track",
+                    "entityId": "server-track-delete",
+                    "deviceId": "d1",
+                    "deletedAtMs": 4,
+                    "tombstoneId": "tomb-1",
+                    "cursor": 5
+                  }]
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+
+        syncManager.pullOnly()
+
+        val pullRequest = server.takeRequest()
+        assertEquals("0", pullRequest.requestUrl?.queryParameter("afterCursor"))
+        val cursorAck = server.takeRequest()
+        assertEquals("/sync/cursor/ack", cursorAck.path)
+        assertEquals(5L, JSONObject(cursorAck.body.readUtf8()).getLong("cursor"))
+        assertTrue(database.tracks.value.isEmpty())
+        assertEquals(5L, database.syncCursor("r1", "d1"))
     }
 
     @Test

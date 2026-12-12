@@ -95,17 +95,33 @@ object SyncRoomDiff {
         activeJam: SyncJamSession? = null,
         downloadingKeys: Set<String> = emptySet(),
         peerIndices: Map<String, SyncTrackMatcher.Index> = emptyMap(),
-        historyLimit: Int = 30
+        historyLimit: Int = 30,
+        localTrackEntityIds: Map<String, String> = emptyMap()
     ): SyncRoomDiffResult {
         if (peers.isEmpty()) return SyncRoomDiffResult()
 
+        val localIdsByEntityId = localTrackEntityIds.entries
+            .groupBy({ it.value }, { it.key })
         val seenKeys = HashSet<String>()
         val diff = ArrayList<SyncTrackDiffItem>()
         for (peer in peers) {
             for (ref in peer.tracks) {
-                val key = SyncTrackMatcher.trackKey(ref.artist, ref.title)
+                val entityId = ref.entityId?.takeIf { it.isNotBlank() }
+                val key = entityId?.let { "entity:$it" }
+                    ?: SyncEntityIdentity.trackFallbackKey(ref.artist, ref.title)
                 if (key.isBlank() || !seenKeys.add(key)) continue
-                val localMatch = matcher.match(ref.artist, ref.title, ref.durationMs)
+                val metadataMatch = matcher.match(ref.artist, ref.title, ref.durationMs)
+                val localMatch = if (entityId == null) {
+                    metadataMatch
+                } else {
+                    val exactMatch = localIdsByEntityId[entityId]?.firstOrNull()
+                    when {
+                        exactMatch != null -> SyncTrackMatcher.LocalMatch(localTrackId = exactMatch)
+                        metadataMatch.localTrackId != null &&
+                            localTrackEntityIds[metadataMatch.localTrackId].isNullOrBlank() -> metadataMatch
+                        else -> SyncTrackMatcher.LocalMatch()
+                    }
+                }
                 diff += SyncTrackDiffItem(
                     key = key,
                     track = ref,
@@ -119,7 +135,10 @@ object SyncRoomDiff {
             }
         }
 
-        val playlists = peers.flatMap { it.playlists }.distinctBy { it.name.trim().lowercase() }
+        val playlists = peers.flatMap { it.playlists }.distinctBy { playlist ->
+            playlist.entityId?.takeIf { it.isNotBlank() }?.let { "entity:$it" }
+                ?: "fallback:${playlist.name.trim().lowercase()}"
+        }
 
         val historySeen = HashSet<String>()
         val rawHistory = ArrayList<Pair<SyncDeviceSnapshot, SyncListeningHistoryEntry>>()

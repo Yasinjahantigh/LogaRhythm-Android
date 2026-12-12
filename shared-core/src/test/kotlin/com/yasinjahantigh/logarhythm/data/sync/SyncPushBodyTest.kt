@@ -3,6 +3,10 @@ package com.yasinjahantigh.logarhythm.data.sync
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamTrack
 import com.yasinjahantigh.logarhythm.domain.sync.SyncListeningHistoryEntry
 import com.yasinjahantigh.logarhythm.domain.sync.SyncListeningState
+import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckOutcome
+import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckRequest
+import com.yasinjahantigh.logarhythm.domain.sync.SyncCursorAckRequest
+import com.yasinjahantigh.logarhythm.domain.sync.SyncProtocol
 import com.yasinjahantigh.logarhythm.domain.sync.SyncedPlaylistRef
 import com.yasinjahantigh.logarhythm.domain.sync.SyncedTrackRef
 import kotlinx.coroutines.runBlocking
@@ -172,5 +176,107 @@ class SyncPushBodyTest {
         assertEquals("cmd-1", data.pendingCommands.single().commandId)
         assertEquals(2, data.pendingCommands.single().attemptCount)
         assertEquals("cmd-1", data.pendingCommands.single().id)
+    }
+
+    @Test
+    fun `command acknowledgment posts target and outcome with room authorization`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+
+        val result = client.acknowledgeRemoteCommand(
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            roomSecret = "room-secret",
+            acknowledgment = SyncCommandAckRequest(
+                roomId = "r1",
+                commandId = "cmd-1",
+                targetDeviceId = "d2",
+                outcome = SyncCommandAckOutcome.ACCEPTED
+            )
+        )
+
+        assertTrue(result is SyncApiResult.Success)
+        val request = server.takeRequest()
+        assertEquals("/sync/command/ack", request.path)
+        assertEquals("Bearer room-secret", request.getHeader("Authorization"))
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals("r1", body.getString("roomId"))
+        assertEquals("cmd-1", body.getString("commandId"))
+        assertEquals("d2", body.getString("targetDeviceId"))
+        assertEquals("accepted", body.getString("outcome"))
+        assertEquals(SyncProtocol.PROTOCOL_VERSION, body.getInt("protocolVersion"))
+        assertEquals(
+            SyncProtocol.CAPABILITY_COMMAND_ACK,
+            body.getJSONArray("capabilities").getString(0)
+        )
+    }
+
+    @Test
+    fun `incremental pull sends protocol cursor and decodes tombstones`() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "serverTimeMs": 1,
+                  "room": {"roomId":"r1","devices":[]},
+                  "pendingCommands": [],
+                  "nextCursor": 17,
+                  "fullSnapshotRequired": true,
+                  "tombstones": [{
+                    "entityType":"track",
+                    "entityId":"track-1",
+                    "deviceId":"d1",
+                    "deletedAtMs":12,
+                    "tombstoneId":"tomb-1",
+                    "cursor":17
+                  }]
+                }
+                """.trimIndent()
+            )
+        )
+
+        val result = client.pull(
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            roomId = "r1",
+            roomSecret = "room-secret",
+            deviceId = "d1",
+            protocolVersion = SyncProtocol.PROTOCOL_VERSION,
+            capabilities = listOf(SyncProtocol.CAPABILITY_ROOM_CURSOR, SyncProtocol.CAPABILITY_TOMBSTONES),
+            afterCursor = 5L
+        )
+
+        assertTrue(result is SyncApiResult.Success)
+        val request = server.takeRequest()
+        val url = request.requestUrl!!
+        assertEquals("r1", url.queryParameter("room"))
+        assertEquals("d1", url.queryParameter("deviceId"))
+        assertEquals("1", url.queryParameter("protocolVersion"))
+        assertEquals("sync_cursor_v1,sync_tombstones_v1", url.queryParameter("capabilities"))
+        assertEquals("5", url.queryParameter("afterCursor"))
+        assertEquals("Bearer room-secret", request.getHeader("Authorization"))
+        val delta = (result as SyncApiResult.Success).data.incrementalPull!!
+        assertEquals(17L, delta.nextCursor)
+        assertTrue(delta.fullSnapshotRequired)
+        assertEquals("track-1", delta.tombstones.single().entityId)
+    }
+
+    @Test
+    fun `cursor acknowledgment posts durable cursor with negotiated capabilities`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(200))
+
+        val result = client.acknowledgeSyncCursor(
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            roomSecret = "room-secret",
+            acknowledgment = SyncCursorAckRequest(roomId = "r1", deviceId = "d1", cursor = 17L)
+        )
+
+        assertTrue(result is SyncApiResult.Success)
+        val request = server.takeRequest()
+        assertEquals("/sync/cursor/ack", request.path)
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals("r1", body.getString("roomId"))
+        assertEquals("d1", body.getString("deviceId"))
+        assertEquals(17L, body.getLong("cursor"))
+        assertEquals(SyncProtocol.PROTOCOL_VERSION, body.getInt("protocolVersion"))
+        assertEquals(SyncProtocol.CAPABILITY_ROOM_CURSOR, body.getJSONArray("capabilities").getString(0))
+        assertEquals(SyncProtocol.CAPABILITY_TOMBSTONES, body.getJSONArray("capabilities").getString(1))
     }
 }

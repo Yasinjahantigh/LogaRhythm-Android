@@ -109,6 +109,43 @@ class SharedCoreSyncTest {
     }
 
     @Test
+    fun `SyncRoomDiff prefers entity identity and deduplicates distinct tracks with same metadata`() {
+        val localTrack = Track(
+            id = "desktop:local",
+            title = "Local title",
+            artist = "Local artist",
+            album = "",
+            durationMs = 180_000L,
+            artworkUri = null,
+            sourceType = SourceType.LOCAL,
+            uri = "file:///music/local.mp3"
+        )
+        val peerTracks = listOf(
+            SyncedTrackRef(title = "Changed title", artist = "Changed artist", entityId = "entity-1"),
+            SyncedTrackRef(title = "Changed title", artist = "Changed artist", entityId = "entity-2")
+        )
+        val peers = listOf(
+            SyncDeviceSnapshot(
+                deviceId = "peer-1",
+                deviceName = "Peer",
+                platform = SyncPlatform.WINDOWS,
+                tracks = peerTracks
+            )
+        )
+
+        val result = SyncRoomDiff.computeRoomDiff(
+            peers = peers,
+            matcher = SyncTrackMatcher.buildIndex(listOf(localTrack)),
+            localTrackEntityIds = mapOf(localTrack.id to "entity-1")
+        )
+
+        assertEquals(2, result.diffTracks.size)
+        assertTrue(result.diffTracks[0].isOwnedLocally)
+        assertEquals(localTrack.id, result.diffTracks[0].matchedLocalTrackId)
+        assertFalse(result.diffTracks[1].isOwnedLocally)
+    }
+
+    @Test
     fun `SyncRoomDiff resolveTrackTagMerge is non-destructive and respects newer timestamps`() {
         // Blank local fields get filled regardless of timestamp
         val filled = SyncRoomDiff.resolveTrackTagMerge(

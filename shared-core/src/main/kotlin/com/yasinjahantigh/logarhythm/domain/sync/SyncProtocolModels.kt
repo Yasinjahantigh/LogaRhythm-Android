@@ -41,7 +41,21 @@ data class SyncCommandAckRequest(
     val roomId: String,
     val commandId: String,
     val targetDeviceId: String,
-    val outcome: SyncCommandAckOutcome
+    val outcome: SyncCommandAckOutcome,
+    val detail: String? = null,
+    val protocolVersion: Int = SyncProtocol.PROTOCOL_VERSION,
+    val capabilities: List<String> = listOf(SyncProtocol.CAPABILITY_COMMAND_ACK)
+)
+
+data class SyncCursorAckRequest(
+    val roomId: String,
+    val deviceId: String,
+    val cursor: Long,
+    val protocolVersion: Int = SyncProtocol.PROTOCOL_VERSION,
+    val capabilities: List<String> = listOf(
+        SyncProtocol.CAPABILITY_ROOM_CURSOR,
+        SyncProtocol.CAPABILITY_TOMBSTONES
+    )
 )
 
 data class SyncTombstone(
@@ -54,12 +68,18 @@ data class SyncTombstone(
 )
 
 data class SyncIncrementalPullRequest(
-    val afterCursor: Long
+    val afterCursor: Long,
+    val protocolVersion: Int = SyncProtocol.PROTOCOL_VERSION,
+    val capabilities: List<String> = listOf(
+        SyncProtocol.CAPABILITY_ROOM_CURSOR,
+        SyncProtocol.CAPABILITY_TOMBSTONES
+    )
 )
 
 data class SyncIncrementalPullResponse(
     val nextCursor: Long,
-    val tombstones: List<SyncTombstone> = emptyList()
+    val tombstones: List<SyncTombstone> = emptyList(),
+    val fullSnapshotRequired: Boolean = false
 )
 
 /** Metadata fallback only; a non-null server entityId is always authoritative. */
