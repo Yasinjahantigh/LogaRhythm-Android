@@ -89,6 +89,9 @@ export default {
     if (url.pathname.startsWith("/admin/") && request.method === "GET") {
       return handleAdmin(url, request, env);
     }
+    if (url.pathname.startsWith("/admin/") && request.method === "POST") {
+      return handleAdmin(url, request, env);
+    }
 
     if (url.pathname === "/" && request.method === "GET") return dashboard(env);
     return json({ error: "not found" }, 404);
@@ -104,6 +107,12 @@ export default {
       await ensureD1Schema(env.DB);
       const cutoff = Date.now() - RECO_RETENTION_DAYS * DAY_MS;
       await env.DB.prepare(`DELETE FROM reco_interactions WHERE event_ts < ?1`).bind(cutoff).run();
+      const weeklyCutoff = Date.now() - TTL_90_DAYS * 1000;
+      await env.DB.batch([
+        env.DB.prepare(`DELETE FROM weekly_submissions WHERE expires_at_ms < ?1`).bind(weeklyCutoff),
+        env.DB.prepare(`DELETE FROM weekly_tracks WHERE updated_at_ms < ?1`).bind(weeklyCutoff),
+        env.DB.prepare(`DELETE FROM weekly_stats WHERE updated_at_ms < ?1`).bind(weeklyCutoff)
+      ]);
       if (env.INSTALLS) {
         await env.INSTALLS.put("reco:last_cleanup", String(Date.now()), { expirationTtl: 7 * 24 * 3600 });
       }
@@ -532,14 +541,74 @@ async function submitWeeklyListening(request, env) {
   }
 
   const seenKey = `weekly_seen:${week}:${installId}`;
-  const already = await env.INSTALLS.get(seenKey);
-  if (already) return json({ ok: true, deduplicated: true });
-
   const totalPlays = Math.max(0, Math.min(50000, Number(data.totalPlays || 0)));
   const totalMinutes = Math.max(0, Math.min(200000, Number(data.totalMinutes || 0)));
   const topTracksRaw = Array.isArray(data.topTracks) ? data.topTracks.slice(0, 5) : [];
 
   const weeklyKey = `weekly:${week}`;
+  const now = Date.now();
+  if (env.DB) {
+    await ensureD1Schema(env.DB);
+    const expiresAtMs = now + TTL_90_DAYS * 1000;
+    const insertSeen = await env.DB.prepare(
+      `INSERT OR IGNORE INTO weekly_submissions (week, install_id, expires_at_ms)
+       VALUES (?1, ?2, ?3)`
+    ).bind(week, installId, expiresAtMs).run();
+    if (insertSeen?.meta?.changes === 0) {
+      return json({ ok: true, deduplicated: true });
+    }
+
+    const writes = [
+      env.DB.prepare(
+        `INSERT INTO weekly_stats (week, reporters, total_plays, total_minutes, updated_at_ms)
+         VALUES (?1, 1, ?2, ?3, ?4)
+         ON CONFLICT(week) DO UPDATE SET
+           reporters = weekly_stats.reporters + 1,
+           total_plays = weekly_stats.total_plays + excluded.total_plays,
+           total_minutes = weekly_stats.total_minutes + excluded.total_minutes,
+           updated_at_ms = excluded.updated_at_ms`
+      ).bind(week, totalPlays, totalMinutes, now)
+    ];
+    for (const t of topTracksRaw) {
+      const title = field(t?.title, 60);
+      const artist = field(t?.artist, 60);
+      const plays = Math.max(1, Math.min(5000, Number(t?.plays || 1)));
+      if (!title) continue;
+      const label = artist ? `${artist} — ${title}` : title;
+      writes.push(
+        env.DB.prepare(
+          `INSERT INTO weekly_tracks (week, track_label, plays, updated_at_ms)
+           VALUES (?1, ?2, ?3, ?4)
+           ON CONFLICT(week, track_label) DO UPDATE SET
+             plays = weekly_tracks.plays + excluded.plays,
+             updated_at_ms = excluded.updated_at_ms`
+        ).bind(week, label, plays, now)
+      );
+    }
+    for (let i = 0; i < writes.length; i += 80) {
+      await env.DB.batch(writes.slice(i, i + 80));
+    }
+
+    const aggregate = await env.DB.prepare(
+      `SELECT reporters, total_plays, total_minutes FROM weekly_stats WHERE week = ?1`
+    ).bind(week).first();
+    const tgText = [
+      `📊 Weekly Listening Pulse (${week})`,
+      `Plays: ${totalPlays} · Minutes: ${totalMinutes} · Reporters this week: ${aggregate?.reporters || 1}`,
+      topTracksRaw.length ? `\nTop tracks:\n${topTracksRaw.map((t) => {
+        const title = field(t?.title, 60);
+        const artist = field(t?.artist, 60);
+        const plays = Math.max(1, Math.min(5000, Number(t?.plays || 1)));
+        return title ? `• ${artist ? `${artist} — ${title}` : title} (${plays}x)` : "";
+      }).filter(Boolean).join("\n")}` : ""
+    ].filter(Boolean).join("\n");
+    await sendTelegram(env, tgText);
+    return json({ ok: true });
+  }
+
+  const already = env.INSTALLS ? await env.INSTALLS.get(seenKey) : null;
+  if (already) return json({ ok: true, deduplicated: true });
+
   const existing = (await env.INSTALLS.get(weeklyKey, { type: "json" })) || {
     week,
     reporters: 0,
@@ -612,10 +681,18 @@ async function handleAdmin(url, request, env) {
 }
 
 async function listPrefix(env, prefix, limit) {
-  const page = await env.INSTALLS.list({ prefix, limit });
-  const keys = [...page.keys].sort((a, b) => (a.name < b.name ? 1 : -1)).slice(0, limit);
+  const keys = [];
+  let cursor = undefined;
+  do {
+    const page = await env.INSTALLS.list({ prefix, limit: 1000, cursor });
+    keys.push(...(page.keys || []));
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  const sortedKeys = keys
+    .sort((a, b) => (a.name < b.name ? 1 : -1))
+    .slice(0, limit);
   const items = await Promise.all(
-    keys.map(async (k) => {
+    sortedKeys.map(async (k) => {
       const value = await env.INSTALLS.get(k.name, { type: "json" });
       return { id: k.name, metadata: k.metadata || null, value };
     })
@@ -1317,6 +1394,9 @@ async function ensureD1Schema(db) {
     `CREATE TABLE IF NOT EXISTS account_play_events (account_id TEXT NOT NULL, source_device_id TEXT NOT NULL, event_ts INTEGER NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, listened_ms INTEGER NOT NULL, skipped INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, source_device_id, event_ts))`,
     `CREATE TABLE IF NOT EXISTS account_track_tags (account_id TEXT NOT NULL, track_key TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, mood TEXT NOT NULL DEFAULT '', vibe TEXT NOT NULL DEFAULT '', updated_at_ms INTEGER NOT NULL, PRIMARY KEY (account_id, track_key))`,
     `CREATE TABLE IF NOT EXISTS crowdsourced_lyrics (track_key TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, lrc_content TEXT NOT NULL, synced INTEGER NOT NULL DEFAULT 1, contributor_count INTEGER NOT NULL DEFAULT 1, updated_at_ms INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS weekly_stats (week TEXT PRIMARY KEY, reporters INTEGER NOT NULL DEFAULT 0, total_plays INTEGER NOT NULL DEFAULT 0, total_minutes INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS weekly_submissions (week TEXT NOT NULL, install_id TEXT NOT NULL, expires_at_ms INTEGER NOT NULL, PRIMARY KEY (week, install_id))`,
+    `CREATE TABLE IF NOT EXISTS weekly_tracks (week TEXT NOT NULL, track_label TEXT NOT NULL, plays INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (week, track_label))`,
     `CREATE INDEX IF NOT EXISTS idx_account_events_ts ON account_play_events(account_id, event_ts)`,
     `CREATE TABLE IF NOT EXISTS reco_contributors (token_hash TEXT PRIMARY KEY, platform TEXT NOT NULL DEFAULT 'unknown', consent_version TEXT NOT NULL DEFAULT '', consented_at_ms INTEGER NOT NULL, revoked_at_ms INTEGER NOT NULL DEFAULT 0, last_seen_ms INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS reco_tracks (track_key TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, alias_of TEXT, confidence REAL NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL)`,
@@ -1993,8 +2073,12 @@ async function recoExport(url, env) {
      JOIN reco_contributors c ON c.token_hash = i.contributor_hash AND c.revoked_at_ms = 0
      WHERE i.event_ts >= ?1 AND i.event_ts <= ?2 AND i.weight != 0
        AND i.track_key IN (
-         SELECT track_key FROM reco_interactions GROUP BY track_key
-         HAVING COUNT(DISTINCT contributor_hash) >= ?3
+         SELECT i2.track_key
+         FROM reco_interactions i2
+         JOIN reco_contributors c2 ON c2.token_hash = i2.contributor_hash
+         WHERE c2.revoked_at_ms = 0
+         GROUP BY i2.track_key
+         HAVING COUNT(DISTINCT i2.contributor_hash) >= ?3
        )
      ORDER BY i.event_ts ASC
      LIMIT ?4`
@@ -2306,6 +2390,10 @@ export class SyncRoomDO {
         await this.state.storage.put("jamStoppedAtMs", now);
         return json({ serverTimeMs: now, jam: null });
       }
+      if (this.jam && now - this.jam.serverTimeMs > SYNC_JAM_TTL_MS) {
+        this.jam = null;
+        await this.state.storage.delete("jam");
+      }
       // Prevent delayed background heartbeats ("update") from reviving a Jam that was stopped.
       if (action !== "start" && (!this.jam || (this.jamStoppedAtMs > 0 && now - this.jamStoppedAtMs < 2500))) {
         return json({ serverTimeMs: now, jam: null });
@@ -2315,6 +2403,15 @@ export class SyncRoomDO {
 
       const track = sanitizeJamTrack(body.track) || (action === "update" ? this.jam?.track : null) || null;
       if (!track) return json({ error: "track required" }, 400);
+
+      const isNewSession = action === "start" || !this.jam;
+      const hostDeviceId = isNewSession ? deviceId : (this.jam.hostDeviceId || deviceId);
+      const hostDeviceName = isNewSession
+        ? (field(body.deviceName, 48) || "LogaRhythm Device")
+        : (this.jam.hostDeviceName || "LogaRhythm Device");
+      const hostPlatform = isNewSession
+        ? (field(body.platform, 24) || "android")
+        : (this.jam.hostPlatform || "android");
 
       const rawQueue = Array.isArray(body.queue) ? body.queue : null;
       let jamQueue = Array.isArray(this.jam?.queue) ? this.jam.queue : [];
@@ -2337,9 +2434,9 @@ export class SyncRoomDO {
       await this.state.storage.delete("jamStoppedAtMs");
       this.jam = {
         roomId: this.room.roomId,
-        hostDeviceId: deviceId,
-        hostDeviceName: field(body.deviceName, 48) || "LogaRhythm Device",
-        hostPlatform: field(body.platform, 24) || "android",
+        hostDeviceId,
+        hostDeviceName,
+        hostPlatform,
         track,
         queue: jamQueue,
         queueIndex: jamQueueIndex,

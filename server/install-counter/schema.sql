@@ -78,6 +78,29 @@ CREATE TABLE IF NOT EXISTS crowdsourced_lyrics (
   updated_at_ms INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS weekly_stats (
+  week TEXT PRIMARY KEY,
+  reporters INTEGER NOT NULL DEFAULT 0,
+  total_plays INTEGER NOT NULL DEFAULT 0,
+  total_minutes INTEGER NOT NULL DEFAULT 0,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS weekly_submissions (
+  week TEXT NOT NULL,
+  install_id TEXT NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (week, install_id)
+);
+
+CREATE TABLE IF NOT EXISTS weekly_tracks (
+  week TEXT NOT NULL,
+  track_label TEXT NOT NULL,
+  plays INTEGER NOT NULL DEFAULT 0,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (week, track_label)
+);
+
 -- Collective learning (anonymous contributors; never linked to accounts). Keep in sync with ensureD1Schema in worker.js.
 CREATE TABLE IF NOT EXISTS reco_contributors (
   token_hash TEXT PRIMARY KEY,
