@@ -173,4 +173,5 @@ class SyncPushBodyTest {
         assertEquals(2, data.pendingCommands.single().attemptCount)
         assertEquals("cmd-1", data.pendingCommands.single().id)
     }
+
 }

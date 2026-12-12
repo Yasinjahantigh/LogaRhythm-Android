@@ -144,6 +144,7 @@ class OnlineLyricsSearchEngine(
                 } catch (_: TimeoutCancellationException) {
                     LyricsSearchResult(status = LyricsSourceStatus.TIMEOUT)
                 } catch (cancelled: CancellationException) {
+                    circuitBreaker.recordCancellation(provider.id)
                     throw cancelled
                 } catch (error: Exception) {
                     LyricsSearchResult(status = LyricsSourceStatus.ERROR, detail = error.message)

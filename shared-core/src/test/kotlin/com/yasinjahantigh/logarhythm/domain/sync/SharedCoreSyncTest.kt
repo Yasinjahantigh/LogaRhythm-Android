@@ -15,6 +15,8 @@ import com.yasinjahantigh.logarhythm.domain.model.Lyrics
 import com.yasinjahantigh.logarhythm.domain.model.LyricsCandidate
 import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.model.Track
+import com.yasinjahantigh.logarhythm.domain.sync.SyncJamSession
+import com.yasinjahantigh.logarhythm.domain.sync.SyncJamTrack
 import com.yasinjahantigh.logarhythm.domain.playback.QueueOrder
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
@@ -106,6 +108,29 @@ class SharedCoreSyncTest {
         assertTrue(idx.match("The Weeknd", "Blinding Lights", 201_000L).isOwned)
         assertTrue(idx.match("Different Artist", "Blinding Lights", 202_000L).isOwned)
         assertFalse(idx.match("Other", "Other Song", 200_000L).isOwned)
+    }
+
+    @Test
+    fun `artist tokenization splits standalone x but not x inside a name`() {
+        assertEquals(setOf("alex turner"), SyncTrackMatcher.splitArtistTokens("Alex Turner"))
+        assertEquals(setOf("artist a", "artist b"), SyncTrackMatcher.splitArtistTokens("Artist A x Artist B"))
+    }
+
+    @Test
+    fun `Jam session rejects timestamps too far in future`() {
+        val jam = SyncJamSession(
+            roomId = "room",
+            hostDeviceId = "host",
+            hostDeviceName = "Host",
+            track = SyncJamTrack(title = "Song", artist = "Artist"),
+            isPlaying = true,
+            positionMs = 1_000L,
+            serverTimeMs = 10_000_000L
+        )
+        assertFalse(jam.isActive(nowServerMs = 9_000_000L))
+        assertFalse(jam.isActive(nowServerMs = 9_300_000L))
+        assertTrue(jam.isActive(nowServerMs = 10_000_000L))
+        assertTrue(jam.isActive(nowServerMs = 10_060_000L))
     }
 
     @Test

@@ -44,6 +44,12 @@ data class SyncCommandAckRequest(
     val outcome: SyncCommandAckOutcome
 )
 
+data class SyncCursorAckRequest(
+    val roomId: String,
+    val deviceId: String,
+    val cursor: Long
+)
+
 data class SyncTombstone(
     val entityType: String,
     val entityId: String,

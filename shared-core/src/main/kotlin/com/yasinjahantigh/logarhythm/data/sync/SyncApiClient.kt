@@ -14,6 +14,7 @@ import com.yasinjahantigh.logarhythm.domain.sync.SyncPlatform
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPlayEventDto
 import com.yasinjahantigh.logarhythm.domain.sync.SyncRemoteCommand
 import com.yasinjahantigh.logarhythm.domain.sync.SyncRoomSnapshot
+import com.yasinjahantigh.logarhythm.domain.sync.SyncTombstone
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackTagRef
 import com.yasinjahantigh.logarhythm.domain.sync.SyncedPlaylistRef
 import com.yasinjahantigh.logarhythm.domain.sync.SyncedTrackRef
@@ -65,7 +66,9 @@ data class SyncInviteResponse(
 data class SyncSnapshotResponse(
     val serverTimeMs: Long,
     val room: SyncRoomSnapshot,
-    val pendingCommands: List<SyncRemoteCommand> = emptyList()
+    val pendingCommands: List<SyncRemoteCommand> = emptyList(),
+    val nextCursor: Long? = null,
+    val tombstones: List<SyncTombstone> = emptyList()
 )
 
 data class SyncJamResponse(
@@ -335,7 +338,9 @@ class SyncApiClient @Inject constructor(
             SyncSnapshotResponse(
                 serverTimeMs = json.optLong("serverTimeMs", System.currentTimeMillis()),
                 room = parseRoom(roomObj),
-                pendingCommands = parseCommands(json.optJSONArray("pendingCommands"))
+                pendingCommands = parseCommands(json.optJSONArray("pendingCommands")),
+                nextCursor = json.optLong("nextCursor", -1L).takeIf { it >= 0L },
+                tombstones = SyncProtocolJsonCodec.decodeTombstones(json.optJSONArray("tombstones"))
             )
         }
     }

@@ -2,6 +2,7 @@ package com.yasinjahantigh.logarhythm.data.sync
 
 import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckOutcome
 import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckRequest
+import com.yasinjahantigh.logarhythm.domain.sync.SyncCursorAckRequest
 import com.yasinjahantigh.logarhythm.domain.sync.SyncIncrementalPullRequest
 import com.yasinjahantigh.logarhythm.domain.sync.SyncIncrementalPullResponse
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamTrack
@@ -113,6 +114,17 @@ object SyncProtocolJsonCodec {
         outcome = SyncCommandAckOutcome.fromWire(json.getString("outcome"))
     )
 
+    fun encode(value: SyncCursorAckRequest): JSONObject = JSONObject()
+        .put("roomId", value.roomId)
+        .put("deviceId", value.deviceId)
+        .put("cursor", value.cursor)
+
+    fun decodeCursorAckRequest(json: JSONObject): SyncCursorAckRequest = SyncCursorAckRequest(
+        roomId = json.getString("roomId"),
+        deviceId = json.getString("deviceId"),
+        cursor = json.getLong("cursor")
+    )
+
     fun encode(value: SyncTombstone): JSONObject = JSONObject()
         .put("entityType", value.entityType)
         .put("entityId", value.entityId)
@@ -129,6 +141,8 @@ object SyncProtocolJsonCodec {
         tombstoneId = json.getString("tombstoneId"),
         cursor = json.getLong("cursor")
     )
+
+    fun decodeTombstones(array: JSONArray?): List<SyncTombstone> = array.toTombstones()
 
     fun encode(value: SyncIncrementalPullRequest): JSONObject =
         JSONObject().put("afterCursor", value.afterCursor)

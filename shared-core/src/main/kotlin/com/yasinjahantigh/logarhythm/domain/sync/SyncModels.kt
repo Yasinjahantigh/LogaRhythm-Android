@@ -365,7 +365,9 @@ data class SyncJamSession(
     }
 
     fun isActive(nowServerMs: Long, maxAgeMs: Long = 45L * 60L * 1000L): Boolean {
-        return serverTimeMs > 0L && (nowServerMs - serverTimeMs) <= maxAgeMs
+        return serverTimeMs > 0L &&
+            nowServerMs >= serverTimeMs &&
+            nowServerMs - serverTimeMs <= maxAgeMs
     }
 }
 
