@@ -3369,6 +3369,7 @@ export class SyncRoomDO {
         command.retryAtMs = Math.min(command.expiresAtMs, now + backoffMs);
         if (command.attempts >= SYNC_COMMAND_MAX_ATTEMPTS) {
           receipt.status = "exhausted";
+          receipt.ackedAtMs = ackedAtMs;
           this.commands[targetDeviceId] = commands.filter((item) => item !== command);
         }
       } else {

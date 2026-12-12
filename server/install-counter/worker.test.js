@@ -541,6 +541,79 @@ test("retryable command ACK schedules bounded retry using command-type TTL", asy
   }
 });
 
+test("duplicate ACK after retry exhaustion replays a durable timestamp without redelivery", async () => {
+  const { SyncRoomDO } = await loadWorker();
+  const originalNow = Date.now;
+  let now = 1_800_000_000_000;
+  Date.now = () => now;
+  try {
+    const state = roomState({
+      roomId: "room-1",
+      roomSecret: "secret",
+      devices: [{ deviceId: "sender" }, { deviceId: "receiver" }]
+    });
+    let room = new SyncRoomDO(state, {});
+    const commandId = "opaque-exhausted-command";
+    await room.fetch(new Request("https://do/command", {
+      method: "POST",
+      headers: { authorization: "Bearer secret", "content-type": "application/json" },
+      body: JSON.stringify({
+        roomId: "room-1",
+        fromDeviceId: "sender",
+        targetDeviceId: "receiver",
+        commandId,
+        command: "play",
+        protocolVersion: 1,
+        capabilities: ["sync_command_ack_v1"]
+      })
+    }));
+
+    const pull = async () => {
+      const response = await room.fetch(new Request(
+        "https://do/pull?room=room-1&deviceId=receiver&protocolVersion=1&capabilities=sync_command_ack_v1",
+        { headers: { authorization: "Bearer secret" } }
+      ));
+      return (await response.json()).pendingCommands;
+    };
+    const ack = () => room.fetch(new Request("https://do/command/ack", {
+      method: "POST",
+      headers: { authorization: "Bearer secret", "content-type": "application/json" },
+      body: JSON.stringify({
+        roomId: "room-1",
+        commandId,
+        targetDeviceId: "receiver",
+        outcome: "retryable",
+        protocolVersion: 1,
+        capabilities: ["sync_command_ack_v1"]
+      })
+    }));
+
+    let finalAck;
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      const pending = await pull();
+      assert.equal(pending.length, 1, `expected delivery attempt ${attempt}`);
+      const response = await ack();
+      assert.equal(response.status, 200);
+      finalAck = await response.json();
+      assert.ok(Number.isSafeInteger(finalAck.ackedAtMs));
+      if (attempt < 5) now += Math.min(1000 * (2 ** (attempt - 1)), 15_000);
+    }
+
+    room = new SyncRoomDO(state, {});
+    const duplicateResponse = await ack();
+    assert.equal(duplicateResponse.status, 200);
+    const duplicateAck = await duplicateResponse.json();
+    assert.deepEqual(duplicateAck, {
+      ok: true,
+      commandId,
+      ackedAtMs: finalAck.ackedAtMs
+    });
+    assert.deepEqual(await pull(), []);
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
 test("tombstones flow by cursor and are retained until all active devices ACK", async () => {
   const { SyncRoomDO } = await loadWorker();
   const state = roomState({
