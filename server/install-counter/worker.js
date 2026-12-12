@@ -68,6 +68,8 @@ export default {
     if (url.pathname === "/sync/jam" && request.method === "POST") return handleSyncJamPost(request, env);
     if (url.pathname === "/sync/jam" && request.method === "GET") return handleSyncJamGet(url, request, env);
     if (url.pathname === "/sync/command" && request.method === "POST") return handleSyncCommand(request, env);
+    if (url.pathname === "/sync/command/ack" && request.method === "POST") return handleSyncCommandAck(request, env);
+    if (url.pathname === "/sync/cursor/ack" && request.method === "POST") return handleSyncCursorAck(request, env);
 
     if (url.pathname === "/spotify/playlist" && request.method === "GET") return handleSpotifyPlaylist(url, env);
     if (url.pathname === "/lyrics/contribute" && request.method === "POST") return handleLyricsContribute(request, env);
@@ -973,6 +975,26 @@ const SYNC_JAM_TTL_MS = 24 * 60 * 60 * 1000;
 const SYNC_COMMAND_TTL_MS = 45 * 1000;
 const SYNC_BODY_LARGE = 320 * 1024;
 const SYNC_BODY_SMALL = 32 * 1024;
+const SYNC_PROTOCOL_VERSION = 1;
+const SYNC_CAPABILITIES = new Set([
+  "sync_entity_ids_v1",
+  "sync_command_ack_v1",
+  "sync_tombstones_v1",
+  "sync_cursor_v1"
+]);
+const SYNC_TOMBSTONE_RETENTION_MS = 90 * DAY_MS;
+const SYNC_DEVICE_ACTIVE_MS = 30 * DAY_MS;
+const SYNC_COMMAND_IDEMPOTENCY_TTL_MS = DAY_MS;
+const SYNC_COMMAND_MAX_ATTEMPTS = 5;
+const SYNC_COMMAND_MAX_BACKOFF_MS = 15 * 1000;
+const SYNC_COMMAND_TTL_BY_TYPE_MS = {
+  seek: 15 * 1000,
+  play: SYNC_COMMAND_TTL_MS,
+  pause: SYNC_COMMAND_TTL_MS,
+  next: SYNC_COMMAND_TTL_MS,
+  previous: SYNC_COMMAND_TTL_MS,
+  handoff: 90 * 1000
+};
 
 function randomHex(bytesLen) {
   const bytes = new Uint8Array(bytesLen);
@@ -1001,6 +1023,45 @@ function extractBearer(request) {
   return "";
 }
 
+function syncNegotiation(source) {
+  const isQuery = source instanceof URLSearchParams;
+  const hasVersion = isQuery
+    ? source.has("protocolVersion")
+    : Object.prototype.hasOwnProperty.call(source || {}, "protocolVersion");
+  if (!hasVersion) {
+    const hasCapabilities = isQuery
+      ? source.has("capabilities")
+      : Object.prototype.hasOwnProperty.call(source || {}, "capabilities");
+    if (hasCapabilities) {
+      return { error: json({ error: "protocolVersion is required with capabilities" }, 400) };
+    }
+    return { version: 0, capabilities: new Set() };
+  }
+
+  const rawVersion = isQuery ? Number(source.get("protocolVersion")) : source.protocolVersion;
+  if (!Number.isSafeInteger(rawVersion)) {
+    return { error: json({ error: "protocolVersion must be an integer" }, 400) };
+  }
+  if (rawVersion !== SYNC_PROTOCOL_VERSION) {
+    return { error: json({ error: `unsupported protocolVersion: ${rawVersion}` }, 426) };
+  }
+
+  const rawCapabilities = isQuery
+    ? (source.get("capabilities") || "").split(",").filter(Boolean)
+    : (source.capabilities ?? []);
+  if (!Array.isArray(rawCapabilities) || rawCapabilities.some((capability) => typeof capability !== "string")) {
+    return { error: json({ error: "capabilities must be an array of strings" }, 400) };
+  }
+  return {
+    version: rawVersion,
+    capabilities: new Set(rawCapabilities.filter((capability) => SYNC_CAPABILITIES.has(capability)))
+  };
+}
+
+function syncProtocolError(source) {
+  return syncNegotiation(source).error || null;
+}
+
 function publicRoom(stored) {
   return {
     roomId: stored.roomId,
@@ -1020,11 +1081,14 @@ function sanitizeSyncTrack(t) {
     album: field(t.album, 120),
     durationMs: Math.max(0, Number(t.durationMs) || 0)
   };
-  if (t.isFavorite === true) out.isFavorite = true;
+  if (typeof t.isFavorite === "boolean") out.isFavorite = t.isFavorite;
   const mood = field(t.mood, 40);
   const vibe = field(t.vibe, 40);
   if (mood) out.mood = mood;
   if (vibe) out.vibe = vibe;
+  if (typeof t.entityId === "string") out.entityId = field(t.entityId, 128);
+  if (t.revision !== undefined) out.revision = Number(t.revision);
+  if (t.cursor !== undefined) out.cursor = Number(t.cursor);
   return out;
 }
 
@@ -1046,10 +1110,14 @@ function sanitizeSyncPlaylists(arr) {
     if (!p || typeof p !== "object") continue;
     const name = field(p.name, 80);
     if (!name) continue;
-    out.push({
+    const playlist = {
       name,
       tracks: sanitizeSyncTrackList(p.tracks, 500)
-    });
+    };
+    if (typeof p.entityId === "string") playlist.entityId = field(p.entityId, 128);
+    if (p.revision !== undefined) playlist.revision = Number(p.revision);
+    if (p.cursor !== undefined) playlist.cursor = Number(p.cursor);
+    out.push(playlist);
   }
   return out;
 }
@@ -1174,6 +1242,8 @@ async function handleSyncPair(request, env) {
   const parsed = await parseBody(request, SYNC_BODY_SMALL);
   if (parsed.error) return parsed.error;
   const body = parsed.data || {};
+  const protocolError = syncProtocolError(body);
+  if (protocolError) return protocolError;
   const action = field(body.action, 24);
   const now = Date.now();
 
@@ -1294,6 +1364,8 @@ async function handleSyncPush(request, env) {
   const parsed = await parseBody(request, SYNC_BODY_LARGE);
   if (parsed.error) return parsed.error;
   const body = parsed.data || {};
+  const protocolError = syncProtocolError(body);
+  if (protocolError) return protocolError;
   const cleanRoomId = field(body.roomId, 64);
   if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
   return roomStub(env, cleanRoomId).fetch("https://do/push", {
@@ -1309,9 +1381,14 @@ async function handleSyncPush(request, env) {
 async function handleSyncPull(url, request, env) {
   const cleanRoomId = field(url.searchParams.get("room") || "", 64);
   if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
+  const protocolError = syncProtocolError(url.searchParams);
+  if (protocolError) return protocolError;
   const deviceId = field(url.searchParams.get("deviceId") || "", 80);
   const query = new URLSearchParams({ room: cleanRoomId });
   if (deviceId) query.set("deviceId", deviceId);
+  for (const key of ["protocolVersion", "capabilities", "afterCursor"]) {
+    if (url.searchParams.has(key)) query.set(key, url.searchParams.get(key));
+  }
   return roomStub(env, cleanRoomId).fetch(`https://do/pull?${query.toString()}`, {
     method: "GET",
     headers: { authorization: request.headers.get("authorization") || "" }
@@ -1322,6 +1399,8 @@ async function handleSyncJamPost(request, env) {
   const parsed = await parseBody(request, SYNC_BODY_SMALL);
   if (parsed.error) return parsed.error;
   const body = parsed.data || {};
+  const protocolError = syncProtocolError(body);
+  if (protocolError) return protocolError;
   const cleanRoomId = field(body.roomId, 64);
   if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
   return roomStub(env, cleanRoomId).fetch("https://do/jam", {
@@ -1337,6 +1416,8 @@ async function handleSyncJamPost(request, env) {
 async function handleSyncJamGet(url, request, env) {
   const cleanRoomId = field(url.searchParams.get("room") || "", 64);
   if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
+  const protocolError = syncProtocolError(url.searchParams);
+  if (protocolError) return protocolError;
   return roomStub(env, cleanRoomId).fetch(`https://do/jam?room=${encodeURIComponent(cleanRoomId)}`, {
     method: "GET",
     headers: { authorization: request.headers.get("authorization") || "" }
@@ -1347,9 +1428,54 @@ async function handleSyncCommand(request, env) {
   const parsed = await parseBody(request, SYNC_BODY_SMALL);
   if (parsed.error) return parsed.error;
   const body = parsed.data || {};
+  const protocolError = syncProtocolError(body);
+  if (protocolError) return protocolError;
   const cleanRoomId = field(body.roomId, 64);
   if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
   return roomStub(env, cleanRoomId).fetch("https://do/command", {
+    method: "POST",
+    headers: {
+      authorization: request.headers.get("authorization") || "",
+      "content-type": "application/json"
+    },
+    body: JSON.stringify(body)
+  });
+}
+
+async function handleSyncCommandAck(request, env) {
+  const parsed = await parseBody(request, SYNC_BODY_SMALL);
+  if (parsed.error) return parsed.error;
+  const body = parsed.data || {};
+  const negotiation = syncNegotiation(body);
+  if (negotiation.error) return negotiation.error;
+  if (!negotiation.capabilities.has("sync_command_ack_v1")) {
+    return json({ error: "sync_command_ack_v1 capability required" }, 400);
+  }
+  const cleanRoomId = field(body.roomId, 64);
+  if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
+  return roomStub(env, cleanRoomId).fetch("https://do/command/ack", {
+    method: "POST",
+    headers: {
+      authorization: request.headers.get("authorization") || "",
+      "content-type": "application/json"
+    },
+    body: JSON.stringify(body)
+  });
+}
+
+async function handleSyncCursorAck(request, env) {
+  const parsed = await parseBody(request, SYNC_BODY_SMALL);
+  if (parsed.error) return parsed.error;
+  const body = parsed.data || {};
+  const negotiation = syncNegotiation(body);
+  if (negotiation.error) return negotiation.error;
+  if (!negotiation.capabilities.has("sync_cursor_v1") ||
+      !negotiation.capabilities.has("sync_tombstones_v1")) {
+    return json({ error: "sync_cursor_v1 and sync_tombstones_v1 capabilities required" }, 400);
+  }
+  const cleanRoomId = field(body.roomId, 64);
+  if (!cleanRoomId) return json({ error: "invalid roomId" }, 400);
+  return roomStub(env, cleanRoomId).fetch("https://do/cursor/ack", {
     method: "POST",
     headers: {
       authorization: request.headers.get("authorization") || "",
@@ -1383,6 +1509,32 @@ function normalizeTrackRefKey(t) {
   return `${String(t.title || "").trim().toLowerCase()}::${String(t.artist || "").trim().toLowerCase()}`;
 }
 
+function syncEntityKey(entityType, ref) {
+  if (entityType === "playlist") {
+    return `playlist:${String(ref.name || "").normalize("NFKC").toLowerCase().trim()}`;
+  }
+  return `${entityType}:${normalizeTrackRefKey(ref)}`;
+}
+
+function syncEntityData(entityType, ref) {
+  if (entityType === "playlist") {
+    return {
+      name: ref.name,
+      tracks: (ref.tracks || []).map((track) => track.entityId)
+    };
+  }
+  const data = {
+    title: ref.title,
+    artist: ref.artist,
+    album: ref.album,
+    durationMs: ref.durationMs,
+    mood: ref.mood || "",
+    vibe: ref.vibe || ""
+  };
+  if (typeof ref.isFavorite === "boolean") data.isFavorite = ref.isFavorite;
+  return data;
+}
+
 let d1SchemaReady = false;
 async function ensureD1Schema(db) {
   if (!db || d1SchemaReady) return;
@@ -1393,6 +1545,9 @@ async function ensureD1Schema(db) {
     `CREATE TABLE IF NOT EXISTS account_favorites (account_id TEXT NOT NULL, track_key TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (account_id, track_key))`,
     `CREATE TABLE IF NOT EXISTS account_play_events (account_id TEXT NOT NULL, source_device_id TEXT NOT NULL, event_ts INTEGER NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, listened_ms INTEGER NOT NULL, skipped INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, source_device_id, event_ts))`,
     `CREATE TABLE IF NOT EXISTS account_track_tags (account_id TEXT NOT NULL, track_key TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, mood TEXT NOT NULL DEFAULT '', vibe TEXT NOT NULL DEFAULT '', updated_at_ms INTEGER NOT NULL, PRIMARY KEY (account_id, track_key))`,
+    `CREATE TABLE IF NOT EXISTS account_sync_state (account_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0)`,
+    `CREATE TABLE IF NOT EXISTS account_sync_entities (account_id TEXT NOT NULL, entity_type TEXT NOT NULL, entity_key TEXT NOT NULL, entity_id TEXT NOT NULL, revision INTEGER NOT NULL, cursor INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (account_id, entity_type, entity_key), UNIQUE (account_id, entity_id))`,
+    `CREATE INDEX IF NOT EXISTS idx_account_sync_entities_cursor ON account_sync_entities(account_id, cursor)`,
     `CREATE TABLE IF NOT EXISTS crowdsourced_lyrics (track_key TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, lrc_content TEXT NOT NULL, synced INTEGER NOT NULL DEFAULT 1, contributor_count INTEGER NOT NULL DEFAULT 1, updated_at_ms INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS weekly_stats (week TEXT PRIMARY KEY, reporters INTEGER NOT NULL DEFAULT 0, total_plays INTEGER NOT NULL DEFAULT 0, total_minutes INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS weekly_submissions (week TEXT NOT NULL, install_id TEXT NOT NULL, expires_at_ms INTEGER NOT NULL, PRIMARY KEY (week, install_id))`,
@@ -1704,6 +1859,218 @@ async function handleAccountRecover(request, env) {
   });
 }
 
+async function allocateAccountSyncCursor(db, accountId) {
+  await db.prepare(
+    `INSERT OR IGNORE INTO account_sync_state (account_id, cursor) VALUES (?1, 0)`
+  ).bind(accountId).run();
+  const row = await db.prepare(
+    `UPDATE account_sync_state SET cursor = cursor + 1 WHERE account_id = ?1 RETURNING cursor`
+  ).bind(accountId).first();
+  if (!Number.isSafeInteger(row?.cursor) || row.cursor <= 0) {
+    throw new Error("failed to allocate account sync cursor");
+  }
+  return row.cursor;
+}
+
+async function upsertAccountSyncEntity(db, accountId, entityType, ref, data = ref) {
+  if (Object.prototype.hasOwnProperty.call(ref, "cursor")) {
+    return { error: json({ error: "cursor must not be sent in push" }, 400) };
+  }
+  const hasEntityId = Object.prototype.hasOwnProperty.call(ref, "entityId");
+  const hasRevision = Object.prototype.hasOwnProperty.call(ref, "revision");
+  if (hasEntityId !== hasRevision) {
+    return { error: json({ error: "entityId and revision must be supplied together" }, 400) };
+  }
+  if (hasEntityId && (!ref.entityId || typeof ref.entityId !== "string" ||
+      !Number.isSafeInteger(ref.revision) || ref.revision <= 0)) {
+    return { error: json({ error: "invalid entity precondition" }, 400) };
+  }
+
+  const entityKey = syncEntityKey(entityType, ref);
+  const record = hasEntityId
+    ? await db.prepare(
+      `SELECT account_id, entity_type, entity_key, entity_id, revision, cursor, data_json
+       FROM account_sync_entities WHERE account_id = ?1 AND entity_id = ?2 LIMIT 1`
+    ).bind(accountId, ref.entityId).first()
+    : await db.prepare(
+      `SELECT account_id, entity_type, entity_key, entity_id, revision, cursor, data_json
+       FROM account_sync_entities WHERE account_id = ?1 AND entity_type = ?2 AND entity_key = ?3 LIMIT 1`
+    ).bind(accountId, entityType, entityKey).first();
+  if (hasEntityId && (!record || record.entity_type !== entityType || record.revision !== ref.revision)) {
+    return {
+      error: json({
+        error: "entity revision conflict",
+        entityId: ref.entityId,
+        expectedRevision: record?.revision || null
+      }, 409)
+    };
+  }
+  if (!record && hasEntityId) {
+    return { error: json({ error: "entity not found", entityId: ref.entityId }, 409) };
+  }
+
+  const storedData = record ? JSON.parse(record.data_json || "{}") : {};
+  const mergedData = { ...storedData, ...data };
+  if (typeof data.isFavorite !== "boolean" && typeof storedData.isFavorite === "boolean") {
+    mergedData.isFavorite = storedData.isFavorite;
+  }
+  const serializedData = JSON.stringify(mergedData);
+  if (record && JSON.stringify(JSON.parse(record.data_json || "{}")) === serializedData) {
+    return {
+      value: {
+        ...ref,
+        entityId: record.entity_id,
+        revision: record.revision,
+        cursor: record.cursor
+      }
+    };
+  }
+
+  const cursor = await allocateAccountSyncCursor(db, accountId);
+  if (!record) {
+    const entityId = randomHex(16);
+    const inserted = await db.prepare(
+      `INSERT INTO account_sync_entities
+         (account_id, entity_type, entity_key, entity_id, revision, cursor, data_json)
+       VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6)
+       ON CONFLICT(account_id, entity_type, entity_key) DO NOTHING`
+    ).bind(accountId, entityType, entityKey, entityId, cursor, serializedData).run();
+    if (inserted?.meta?.changes === 0) {
+      const current = await db.prepare(
+        `SELECT entity_id, revision, cursor, data_json FROM account_sync_entities
+         WHERE account_id = ?1 AND entity_type = ?2 AND entity_key = ?3 LIMIT 1`
+      ).bind(accountId, entityType, entityKey).first();
+      if (!current) return { error: json({ error: "entity write conflict" }, 409) };
+      return upsertAccountSyncEntity(db, accountId, entityType, {
+        ...ref,
+        entityId: current.entity_id,
+        revision: current.revision
+      }, data);
+    }
+    return { value: { ...ref, entityId, revision: 1, cursor } };
+  }
+
+  const updated = await db.prepare(
+    `UPDATE account_sync_entities
+     SET entity_key = ?1, revision = revision + 1, cursor = ?2, data_json = ?3
+     WHERE account_id = ?4 AND entity_id = ?5 AND revision = ?6`
+  ).bind(entityKey, cursor, serializedData, accountId, record.entity_id, record.revision).run();
+  if (updated?.meta?.changes === 0) {
+    return { error: json({ error: "entity revision conflict", entityId: record.entity_id }, 409) };
+  }
+  return {
+    value: {
+      ...ref,
+      entityId: record.entity_id,
+      revision: record.revision + 1,
+      cursor
+    }
+  };
+}
+
+async function decorateAccountSyncEntities(db, accountId, body) {
+  const seen = new Map();
+  const decorate = async (entityType, ref, data = ref) => {
+    const key = Object.prototype.hasOwnProperty.call(ref, "entityId")
+      ? `${entityType}:id:${ref.entityId}`
+      : syncEntityKey(entityType, ref);
+    if (seen.has(key) && typeof ref.isFavorite !== "boolean") {
+      return { value: { ...ref, ...seen.get(key) } };
+    }
+    if (seen.has(key)) {
+      const current = seen.get(key);
+      ref = { ...ref, entityId: current.entityId, revision: current.revision };
+    }
+    const result = await upsertAccountSyncEntity(db, accountId, entityType, ref, data);
+    if (result.value) {
+      const metadata = {
+        entityId: result.value.entityId,
+        revision: result.value.revision,
+        cursor: result.value.cursor
+      };
+      seen.set(key, metadata);
+    }
+    return result;
+  };
+
+  const playlists = Array.isArray(body.playlists) ? sanitizeSyncPlaylists(body.playlists) : null;
+  if (playlists) {
+    for (let i = 0; i < playlists.length; i++) {
+      const playlist = playlists[i];
+      for (let j = 0; j < playlist.tracks.length; j++) {
+        const track = playlist.tracks[j];
+        const result = await decorate("track", track);
+        if (result.error) return result;
+        playlist.tracks[j] = result.value;
+      }
+      const result = await decorate("playlist", playlist, {
+        name: playlist.name,
+        tracks: playlist.tracks
+      });
+      if (result.error) return result;
+      playlists[i] = result.value;
+    }
+  }
+
+  const favorites = Array.isArray(body.favorites) ? sanitizeSyncTrackList(body.favorites, 1000) : null;
+  if (favorites) {
+    for (let i = 0; i < favorites.length; i++) {
+      if (typeof favorites[i].isFavorite !== "boolean") favorites[i].isFavorite = true;
+      const result = await decorate("track", favorites[i]);
+      if (result.error) return result;
+      favorites[i] = result.value;
+    }
+  }
+  return { playlists, favorites };
+}
+
+async function bootstrapAccountSyncEntities(db, accountId) {
+  const count = await db.prepare(
+    `SELECT COUNT(*) AS count FROM account_sync_entities WHERE account_id = ?1`
+  ).bind(accountId).first();
+  if (Number(count?.count) > 0) return null;
+
+  const [playlistRows, favoriteRows] = await Promise.all([
+    db.prepare(
+      `SELECT name, tracks_json FROM account_playlists WHERE account_id = ?1 LIMIT 100`
+    ).bind(accountId).all(),
+    db.prepare(
+      `SELECT title, artist, album, duration_ms FROM account_favorites WHERE account_id = ?1 LIMIT 1000`
+    ).bind(accountId).all()
+  ]);
+  const playlists = (playlistRows.results || []).map((row) => ({
+    name: row.name,
+    tracks: JSON.parse(row.tracks_json || "[]")
+  }));
+  const favorites = (favoriteRows.results || []).map((row) => ({
+    title: row.title,
+    artist: row.artist,
+    album: row.album,
+    durationMs: row.duration_ms,
+    isFavorite: true
+  }));
+  for (const playlist of playlists) {
+    delete playlist.entityId;
+    delete playlist.revision;
+    delete playlist.cursor;
+    for (const track of playlist.tracks) {
+      delete track.entityId;
+      delete track.revision;
+      delete track.cursor;
+    }
+  }
+  for (const favorite of favorites) {
+    delete favorite.entityId;
+    delete favorite.revision;
+    delete favorite.cursor;
+  }
+  const result = await decorateAccountSyncEntities(db, accountId, {
+    playlists,
+    favorites
+  });
+  return result.error || null;
+}
+
 async function handleAccountSync(request, env) {
   if (!env.DB) return json({ error: "D1 database (DB) is not bound on worker" }, 503);
   await ensureD1Schema(env.DB);
@@ -1718,9 +2085,24 @@ async function handleAccountSync(request, env) {
   const parsed = await parseBody(request, 262144);
   if (parsed.error) return parsed.error;
   const body = parsed.data || {};
+  const negotiation = syncNegotiation(body);
+  if (negotiation.error) return negotiation.error;
   const accountId = tokRow.account_id;
   const deviceId = field(body.deviceId, 80) || tokRow.device_id;
   const sinceMs = Math.max(0, Number(body.sinceMs) || 0);
+  const sinceCursor = body.sinceCursor === undefined ? 0 : Number(body.sinceCursor);
+  if (!Number.isSafeInteger(sinceCursor) || sinceCursor < 0) {
+    return json({ error: "sinceCursor must be a non-negative safe integer" }, 400);
+  }
+  const usesEntityIds = negotiation.capabilities.has("sync_entity_ids_v1");
+  if (usesEntityIds) {
+    const bootstrapError = await bootstrapAccountSyncEntities(env.DB, accountId);
+    if (bootstrapError) return bootstrapError;
+  }
+  const syncEntities = usesEntityIds
+    ? await decorateAccountSyncEntities(env.DB, accountId, body)
+    : null;
+  if (syncEntities?.error) return syncEntities.error;
   const now = Date.now();
 
   const writes = [
@@ -1728,7 +2110,7 @@ async function handleAccountSync(request, env) {
   ];
 
   if (Array.isArray(body.playlists)) {
-    for (const pl of sanitizeSyncPlaylists(body.playlists)) {
+    for (const pl of syncEntities?.playlists || sanitizeSyncPlaylists(body.playlists)) {
       writes.push(
         env.DB.prepare(
           `INSERT INTO account_playlists (account_id, name, tracks_json, updated_at_ms)
@@ -1740,8 +2122,16 @@ async function handleAccountSync(request, env) {
   }
 
   if (Array.isArray(body.favorites)) {
-    for (const fav of sanitizeSyncTrackList(body.favorites, 1000)) {
+    for (const fav of syncEntities?.favorites || sanitizeSyncTrackList(body.favorites, 1000)) {
       const k = normalizeTrackRefKey(fav);
+      if (fav.isFavorite === false) {
+        writes.push(
+          env.DB.prepare(
+            `DELETE FROM account_favorites WHERE account_id = ?1 AND track_key = ?2`
+          ).bind(accountId, k)
+        );
+        continue;
+      }
       writes.push(
         env.DB.prepare(
           `INSERT INTO account_favorites (account_id, track_key, title, artist, album, duration_ms, updated_at_ms)
@@ -1790,17 +2180,48 @@ async function handleAccountSync(request, env) {
     }
   }
 
-  const [plRows, favRows, evRows, tagRows] = await Promise.all([
-    env.DB.prepare(`SELECT name, tracks_json FROM account_playlists WHERE account_id = ?1 AND updated_at_ms >= ?2`).bind(accountId, sinceMs).all(),
-    env.DB.prepare(`SELECT title, artist, album, duration_ms FROM account_favorites WHERE account_id = ?1 AND updated_at_ms >= ?2`).bind(accountId, sinceMs).all(),
+  const [entityRows, plRows, favRows, evRows, tagRows, accountSyncState] = await Promise.all([
+    usesEntityIds
+      ? env.DB.prepare(
+        `SELECT entity_type, entity_id, revision, cursor, data_json FROM account_sync_entities
+         WHERE account_id = ?1 AND cursor > ?2 ORDER BY cursor ASC LIMIT 1000`
+      ).bind(accountId, sinceCursor).all()
+      : Promise.resolve({ results: [] }),
+    usesEntityIds
+      ? Promise.resolve({ results: [] })
+      : env.DB.prepare(`SELECT name, tracks_json FROM account_playlists WHERE account_id = ?1 AND updated_at_ms >= ?2`).bind(accountId, sinceMs).all(),
+    usesEntityIds
+      ? Promise.resolve({ results: [] })
+      : env.DB.prepare(`SELECT title, artist, album, duration_ms FROM account_favorites WHERE account_id = ?1 AND updated_at_ms >= ?2`).bind(accountId, sinceMs).all(),
     env.DB.prepare(`SELECT source_device_id, event_ts, title, artist, album, duration_ms, listened_ms, skipped FROM account_play_events WHERE account_id = ?1 AND event_ts > ?2 ORDER BY event_ts ASC LIMIT 1000`).bind(accountId, sinceMs).all(),
-    env.DB.prepare(`SELECT title, artist, album, duration_ms, mood, vibe, updated_at_ms FROM account_track_tags WHERE account_id = ?1 AND updated_at_ms >= ?2`).bind(accountId, sinceMs).all()
+    env.DB.prepare(`SELECT title, artist, album, duration_ms, mood, vibe, updated_at_ms FROM account_track_tags WHERE account_id = ?1 AND updated_at_ms >= ?2`).bind(accountId, sinceMs).all(),
+    usesEntityIds || negotiation.capabilities.has("sync_cursor_v1")
+      ? env.DB.prepare(`SELECT cursor FROM account_sync_state WHERE account_id = ?1 LIMIT 1`).bind(accountId).first()
+      : Promise.resolve(null)
   ]);
 
-  return json({
+  const entityResults = entityRows.results || [];
+  const readEntities = (type) => entityResults
+    .filter((row) => row.entity_type === type)
+    .map((row) => ({
+      ...JSON.parse(row.data_json || "{}"),
+      entityId: row.entity_id,
+      revision: row.revision,
+      cursor: row.cursor
+    }));
+  const trackEntities = usesEntityIds ? readEntities("track") : [];
+  const tracksById = new Map(trackEntities.map((track) => [track.entityId, track]));
+  const response = {
     serverTimeMs: now,
-    playlists: (plRows.results || []).map((r) => ({ name: r.name, tracks: JSON.parse(r.tracks_json || "[]") })),
-    favorites: (favRows.results || []).map((r) => ({ title: r.title, artist: r.artist, album: r.album, durationMs: r.duration_ms, isFavorite: true })),
+    playlists: usesEntityIds
+      ? readEntities("playlist").map((playlist) => ({
+          ...playlist,
+          tracks: (playlist.tracks || []).map((track) => tracksById.get(track.entityId) || track)
+        }))
+      : (plRows.results || []).map((r) => ({ name: r.name, tracks: JSON.parse(r.tracks_json || "[]") })),
+    favorites: usesEntityIds
+      ? trackEntities.filter((track) => typeof track.isFavorite === "boolean")
+      : (favRows.results || []).map((r) => ({ title: r.title, artist: r.artist, album: r.album, durationMs: r.duration_ms, isFavorite: true })),
     playEvents: (evRows.results || []).map((r) => ({
       sourceDeviceId: r.source_device_id,
       timestamp: r.event_ts,
@@ -1820,7 +2241,19 @@ async function handleAccountSync(request, env) {
       vibe: r.vibe,
       updatedAtMs: r.updated_at_ms
     }))
-  });
+  };
+  if (usesEntityIds) response.tracks = trackEntities;
+  if (negotiation.version === SYNC_PROTOCOL_VERSION) {
+    response.protocolVersion = SYNC_PROTOCOL_VERSION;
+    response.capabilities = [...negotiation.capabilities];
+  }
+  if (negotiation.capabilities.has("sync_cursor_v1")) {
+    const currentCursor = Number(accountSyncState?.cursor) || 0;
+    response.nextCursor = entityResults.length === 1000
+      ? Number(entityResults[entityResults.length - 1].cursor)
+      : currentCursor;
+  }
+  return json(response);
 }
 
 // ---------------- Collective learning (anonymous, consent-gated) ----------------
@@ -2134,6 +2567,7 @@ export class SyncRoomDO {
     this.jamStoppedAtMs = 0;
     this.pair = null;
     this.commands = {};
+    this.commandReceipts = {};
     this.loaded = false;
   }
 
@@ -2141,18 +2575,20 @@ export class SyncRoomDO {
     if (this.loaded) return;
     await this.state.blockConcurrencyWhile(async () => {
       if (this.loaded) return;
-      const [room, jam, jamStoppedAtMs, pair, commands] = await Promise.all([
+      const [room, jam, jamStoppedAtMs, pair, commands, commandReceipts] = await Promise.all([
         this.state.storage.get("room"),
         this.state.storage.get("jam"),
         this.state.storage.get("jamStoppedAtMs"),
         this.state.storage.get("pair"),
-        this.state.storage.get("commands")
+        this.state.storage.get("commands"),
+        this.state.storage.get("commandReceipts")
       ]);
       this.room = room || null;
       this.jam = jam || null;
       this.jamStoppedAtMs = Number(jamStoppedAtMs) || 0;
       this.pair = pair || null;
       this.commands = commands || {};
+      this.commandReceipts = commandReceipts || {};
 
       // Seamless one-time migration from legacy KV rooms
       if (!this.room && roomIdForMigration && this.env.INSTALLS) {
@@ -2189,6 +2625,347 @@ export class SyncRoomDO {
     return list;
   }
 
+  ensureSyncState() {
+    this.room.syncCursor = Number.isSafeInteger(this.room.syncCursor) && this.room.syncCursor >= 0
+      ? this.room.syncCursor
+      : 0;
+    this.room.minRetainedCursor = Number.isSafeInteger(this.room.minRetainedCursor) && this.room.minRetainedCursor >= 0
+      ? this.room.minRetainedCursor
+      : 0;
+    this.room.entityRegistry = this.room.entityRegistry && typeof this.room.entityRegistry === "object"
+      ? this.room.entityRegistry
+      : { byId: {}, byKey: {} };
+    this.room.entityRegistry.byId = this.room.entityRegistry.byId || {};
+    this.room.entityRegistry.byKey = this.room.entityRegistry.byKey || {};
+    this.room.tombstones = Array.isArray(this.room.tombstones) ? this.room.tombstones : [];
+  }
+
+  advanceSyncCursor() {
+    this.room.syncCursor = (Number(this.room.syncCursor) || 0) + 1;
+    return this.room.syncCursor;
+  }
+
+  entityKey(entityType, ref) {
+    return syncEntityKey(entityType, ref);
+  }
+
+  entityData(entityType, ref) {
+    return syncEntityData(entityType, ref);
+  }
+
+  upsertSyncEntity(entityType, ref, seen) {
+    if (Object.prototype.hasOwnProperty.call(ref, "cursor")) {
+      return { error: json({ error: "cursor must not be sent in push" }, 400) };
+    }
+    const hasEntityId = Object.prototype.hasOwnProperty.call(ref, "entityId");
+    const hasRevision = Object.prototype.hasOwnProperty.call(ref, "revision");
+    if (hasEntityId !== hasRevision) {
+      return { error: json({ error: "entityId and revision must be supplied together" }, 400) };
+    }
+    if (hasEntityId && (!ref.entityId || typeof ref.entityId !== "string" ||
+        !Number.isSafeInteger(ref.revision) || ref.revision <= 0)) {
+      return { error: json({ error: "invalid entity precondition" }, 400) };
+    }
+
+    const entityKey = this.entityKey(entityType, ref);
+    const seenKey = hasEntityId ? `${entityType}:id:${ref.entityId}` : entityKey;
+    const registry = this.room.entityRegistry;
+    if (seen.has(seenKey)) {
+      const current = seen.get(seenKey);
+      const record = registry.byId[current.entityId];
+      if (record && entityType === "track") {
+        const data = { ...record.data, ...this.entityData(entityType, ref) };
+        if (typeof ref.isFavorite !== "boolean" && typeof record.data.isFavorite === "boolean") {
+          data.isFavorite = record.data.isFavorite;
+        }
+        if (JSON.stringify(record.data) !== JSON.stringify(data)) {
+          record.data = data;
+          record.revision += 1;
+          record.cursor = this.advanceSyncCursor();
+        }
+        current.revision = record.revision;
+        current.cursor = record.cursor;
+      }
+      return { value: { ...ref, ...current } };
+    }
+
+    let record = hasEntityId
+      ? registry.byId[ref.entityId]
+      : registry.byId[registry.byKey[entityKey]];
+    if (record && record.deletedAtMs) {
+      return { error: json({ error: "entity deleted", entityId: record.entityId }, 410) };
+    }
+    if (hasEntityId && (!record || record.entityType !== entityType || record.revision !== ref.revision)) {
+      return {
+        error: json({
+          error: "entity revision conflict",
+          entityId: ref.entityId,
+          expectedRevision: record?.revision || null
+        }, 409)
+      };
+    }
+
+    const data = this.entityData(entityType, ref);
+    if (record && entityType === "track" && typeof ref.isFavorite !== "boolean" &&
+        typeof record.data.isFavorite === "boolean") {
+      data.isFavorite = record.data.isFavorite;
+    }
+    if (!record) {
+      const entityId = randomHex(16);
+      record = {
+        entityType,
+        entityId,
+        entityKey,
+        revision: 1,
+        cursor: this.advanceSyncCursor(),
+        data
+      };
+      registry.byId[entityId] = record;
+      registry.byKey[entityKey] = entityId;
+    } else if (JSON.stringify(record.data) !== JSON.stringify(data)) {
+      if (registry.byKey[record.entityKey] === record.entityId && record.entityKey !== entityKey) {
+        delete registry.byKey[record.entityKey];
+      }
+      record.entityKey = entityKey;
+      record.revision += 1;
+      record.cursor = this.advanceSyncCursor();
+      record.data = data;
+      registry.byKey[entityKey] = record.entityId;
+    }
+
+    const value = {
+      entityId: record.entityId,
+      revision: record.revision,
+      cursor: record.cursor
+    };
+    seen.set(seenKey, value);
+    return { value: { ...ref, ...value } };
+  }
+
+  applyEntityFields(device, body, capabilities) {
+    const withIds = capabilities.has("sync_entity_ids_v1");
+    if (!withIds) {
+      return {
+        tracks: Array.isArray(body.tracks) ? sanitizeSyncTrackList(body.tracks, 2000) : (device.tracks || []),
+        playlists: Array.isArray(body.playlists) ? sanitizeSyncPlaylists(body.playlists) : (device.playlists || []),
+        favorites: Array.isArray(body.favorites) ? sanitizeSyncTrackList(body.favorites, 1000) : (device.favorites || [])
+      };
+    }
+
+    this.ensureSyncState();
+    const seen = new Map();
+    const assignTrack = (track, entityType = "track") => {
+      const sanitized = sanitizeSyncTrack(track);
+      if (!sanitized) return null;
+      return this.upsertSyncEntity(entityType, sanitized, seen);
+    };
+    const tracks = Array.isArray(body.tracks)
+      ? sanitizeSyncTrackList(body.tracks, 2000).map((track) => assignTrack(track))
+      : (device.tracks || []).map((track) => this.hydrateEntityRef("track", track, seen));
+    const favorites = Array.isArray(body.favorites)
+      ? sanitizeSyncTrackList(body.favorites, 1000).map((track) => assignTrack({
+          ...track,
+          isFavorite: typeof track.isFavorite === "boolean" ? track.isFavorite : true
+        }, "track"))
+      : (device.favorites || []).map((track) => this.hydrateEntityRef("track", track, seen));
+    const playlists = Array.isArray(body.playlists)
+      ? sanitizeSyncPlaylists(body.playlists)
+      : (device.playlists || []).map((playlist) => this.hydrateEntityRef("playlist", playlist, seen)).filter(Boolean);
+
+    for (let i = 0; i < playlists.length; i++) {
+      const playlist = playlists[i];
+      const assignedTracks = [];
+      for (const track of playlist.tracks || []) {
+        const assigned = assignTrack(track);
+        if (assigned.error) return assigned;
+        if (assigned.value) assignedTracks.push(assigned.value);
+      }
+      playlist.tracks = assignedTracks;
+      const assignedPlaylist = this.upsertSyncEntity("playlist", playlist, seen);
+      if (assignedPlaylist.error) return assignedPlaylist;
+      playlists[i] = assignedPlaylist.value;
+    }
+
+    for (const list of [tracks, favorites]) {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].error) return list[i];
+        if (list[i].value) list[i] = list[i].value;
+      }
+    }
+    return { tracks, playlists, favorites };
+  }
+
+  hydrateEntityRef(entityType, ref, seen) {
+    const sanitized = entityType === "playlist"
+      ? { ...ref, name: field(ref?.name, 80), tracks: Array.isArray(ref?.tracks) ? ref.tracks : [] }
+      : sanitizeSyncTrack(ref);
+    if (!sanitized) return null;
+    if (entityType === "playlist") {
+      sanitized.tracks = sanitized.tracks
+        .map((track) => this.hydrateEntityRef("track", track, seen))
+        .filter(Boolean);
+    }
+    const registry = this.room.entityRegistry;
+    const entityId = sanitized.entityId || registry.byKey[this.entityKey(entityType, sanitized)];
+    let record = entityId ? registry.byId[entityId] : null;
+    if (!record) {
+      const input = { ...sanitized };
+      delete input.cursor;
+      if (!input.entityId) delete input.revision;
+      const created = this.upsertSyncEntity(entityType, input, seen);
+      if (created.error) return null;
+      record = registry.byId[created.value.entityId];
+    }
+    if (!record || record.deletedAtMs || record.entityType !== entityType) return null;
+    if (entityType === "playlist") {
+      const tracks = [];
+      for (const trackId of record.data.tracks || []) {
+        const trackRecord = registry.byId[trackId];
+        if (!trackRecord || trackRecord.deletedAtMs || trackRecord.entityType !== "track") continue;
+        tracks.push({
+          ...trackRecord.data,
+          entityId: trackRecord.entityId,
+          revision: trackRecord.revision,
+          cursor: trackRecord.cursor
+        });
+      }
+      return {
+        name: record.data.name,
+        tracks,
+        entityId: record.entityId,
+        revision: record.revision,
+        cursor: record.cursor
+      };
+    }
+    return {
+      ...record.data,
+      entityId: record.entityId,
+      revision: record.revision,
+      cursor: record.cursor
+    };
+  }
+
+  hydrateRoomEntities() {
+    this.ensureSyncState();
+    const seen = new Map();
+    for (const device of this.room.devices || []) {
+      device.tracks = (device.tracks || [])
+        .map((track) => this.hydrateEntityRef("track", track, seen))
+        .filter(Boolean);
+      device.favorites = (device.favorites || [])
+        .map((track) => this.hydrateEntityRef("track", track, seen))
+        .filter(Boolean);
+      device.playlists = (device.playlists || [])
+        .map((playlist) => this.hydrateEntityRef("playlist", playlist, seen))
+        .filter(Boolean);
+    }
+  }
+
+  addTombstone(input, deviceId, now) {
+    const entityType = field(input.entityType, 24);
+    const entityId = field(input.entityId, 128);
+    const sourceDeviceId = field(input.deviceId, 80);
+    if (!["track", "playlist", "favorite"].includes(entityType) ||
+        !entityId || !sourceDeviceId || sourceDeviceId !== deviceId) {
+      return { error: json({ error: "invalid tombstone" }, 400) };
+    }
+    if (entityType === "favorite") {
+      return { error: json({ error: "favorites are versioned state and do not use tombstones" }, 400) };
+    }
+    const requestedTombstoneId = field(input.tombstoneId, 64);
+    if (requestedTombstoneId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedTombstoneId)) {
+      return { error: json({ error: "tombstoneId must be a UUID" }, 400) };
+    }
+    const duplicateById = requestedTombstoneId
+      ? this.room.tombstones.find((item) => item.tombstoneId === requestedTombstoneId)
+      : null;
+    if (duplicateById) {
+      if (duplicateById.entityType !== entityType || duplicateById.entityId !== entityId ||
+          duplicateById.deviceId !== deviceId) {
+        return { error: json({ error: "tombstoneId already used" }, 409) };
+      }
+      return { value: duplicateById };
+    }
+
+    const registry = this.room.entityRegistry;
+    const record = registry.byId[entityId];
+    if (!record || record.entityType !== entityType) {
+      return { error: json({ error: "entity not found" }, 404) };
+    }
+    if (record.deletedAtMs) {
+      const duplicate = this.room.tombstones.find((item) =>
+        item.entityType === entityType && item.entityId === entityId
+      );
+      return duplicate
+        ? { value: duplicate }
+        : { error: json({ error: "entity not found" }, 404) };
+    }
+    record.deletedAtMs = now;
+    delete registry.byKey[record.entityKey];
+
+    const cursor = this.advanceSyncCursor();
+    const tombstone = {
+      entityType,
+      entityId,
+      deviceId,
+      deletedAtMs: now,
+      tombstoneId: requestedTombstoneId || crypto.randomUUID(),
+      cursor
+    };
+    record.cursor = cursor;
+    this.room.tombstones.push(tombstone);
+    return { value: tombstone };
+  }
+
+  pruneTombstones(now) {
+    this.ensureSyncState();
+    const activeDevices = (this.room.devices || []).filter(
+      (device) => now - (Number(device.lastSeenAtMs) || 0) <= SYNC_DEVICE_ACTIVE_MS
+    );
+    const kept = [];
+    for (const tombstone of this.room.tombstones) {
+      const allActiveDevicesAcked = activeDevices.length > 0 &&
+        activeDevices.every((device) => (Number(device.syncCursor) || 0) >= tombstone.cursor);
+      const expired = now - tombstone.deletedAtMs >= SYNC_TOMBSTONE_RETENTION_MS;
+      if (allActiveDevicesAcked || expired) {
+        this.room.minRetainedCursor = Math.max(this.room.minRetainedCursor, tombstone.cursor);
+      } else {
+        kept.push(tombstone);
+      }
+    }
+    this.room.tombstones = kept;
+  }
+
+  deliverCommands(deviceId, now) {
+    const pending = Array.isArray(this.commands[deviceId]) ? this.commands[deviceId] : [];
+    const deliver = [];
+    const keep = [];
+    for (const command of pending) {
+      const receiptKey = `${deviceId}:${command.commandId}`;
+      const receipt = this.commandReceipts[receiptKey];
+      if (!receipt || receipt.status !== "pending" || now >= command.expiresAtMs ||
+          command.attempts >= SYNC_COMMAND_MAX_ATTEMPTS) {
+        if (receipt && receipt.status === "pending") receipt.status = "expired";
+        continue;
+      }
+      if (now < (command.retryAtMs || 0)) {
+        keep.push(command);
+        continue;
+      }
+      command.attempts += 1;
+      command.lastDeliveredAtMs = now;
+      command.retryAtMs = Math.min(
+        command.expiresAtMs,
+        now + Math.min(1000 * (2 ** (command.attempts - 1)), SYNC_COMMAND_MAX_BACKOFF_MS)
+      );
+      deliver.push(command);
+      keep.push(command);
+    }
+    if (keep.length) this.commands[deviceId] = keep;
+    else delete this.commands[deviceId];
+    return deliver;
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     const now = Date.now();
@@ -2220,11 +2997,17 @@ export class SyncRoomDO {
 
     if (url.pathname === "/create" && request.method === "POST") {
       const body = await request.json();
+      const negotiation = syncNegotiation(body);
+      if (negotiation.error) return negotiation.error;
       this.room = {
         roomId: body.roomId,
         roomSecret: body.roomSecret,
         createdAtMs: now,
         updatedAtMs: now,
+        syncCursor: 0,
+        minRetainedCursor: 0,
+        entityRegistry: { byId: {}, byKey: {} },
+        tombstones: [],
         devices: [
           {
             deviceId: field(body.deviceId, 80),
@@ -2233,6 +3016,13 @@ export class SyncRoomDO {
             appVersion: field(body.appVersion, 24),
             joinedAtMs: now,
             lastSeenAtMs: now,
+            syncCursor: 0,
+            ...(negotiation.version === SYNC_PROTOCOL_VERSION
+              ? {
+                  protocolVersion: SYNC_PROTOCOL_VERSION,
+                  capabilities: [...negotiation.capabilities]
+                }
+              : {}),
             listeningState: null,
             recentHistory: [],
             tracks: [],
@@ -2243,14 +3033,26 @@ export class SyncRoomDO {
       };
       this.jam = null;
       this.commands = {};
+      this.commandReceipts = {};
       this.loaded = true;
-      await this.state.storage.put({ room: this.room, commands: this.commands });
+      await this.state.storage.put({
+        room: this.room,
+        commands: this.commands,
+        commandReceipts: this.commandReceipts
+      });
       await this.state.storage.delete("jam");
-      return json({ serverTimeMs: now, room: publicRoom(this.room) });
+      const response = { serverTimeMs: now, room: publicRoom(this.room) };
+      if (negotiation.version === SYNC_PROTOCOL_VERSION) {
+        response.protocolVersion = SYNC_PROTOCOL_VERSION;
+        response.capabilities = [...negotiation.capabilities];
+      }
+      return json(response);
     }
 
     if (url.pathname === "/join" && request.method === "POST") {
       const body = await request.json();
+      const negotiation = syncNegotiation(body);
+      if (negotiation.error) return negotiation.error;
       await this.ensureLoaded(field(body.roomId, 64));
       if (!this.room) return json({ error: "room not found" }, 404);
       if (!timingSafeEqual(String(body.roomSecret || "").trim(), this.room.roomSecret || "")) {
@@ -2271,6 +3073,13 @@ export class SyncRoomDO {
         appVersion: field(body.appVersion, 24) || existing.appVersion || "",
         joinedAtMs: existing.joinedAtMs || now,
         lastSeenAtMs: now,
+        syncCursor: Number(existing.syncCursor) || 0,
+        ...(negotiation.version === SYNC_PROTOCOL_VERSION
+          ? {
+              protocolVersion: SYNC_PROTOCOL_VERSION,
+              capabilities: [...negotiation.capabilities]
+            }
+          : {}),
         listeningState: existing.listeningState ?? null,
         recentHistory: Array.isArray(existing.recentHistory) ? existing.recentHistory : [],
         tracks: Array.isArray(existing.tracks) ? existing.tracks : [],
@@ -2282,12 +3091,17 @@ export class SyncRoomDO {
       this.room.devices = devices;
       this.room.updatedAtMs = now;
       await this.state.storage.put("room", this.room);
-      return json({
+      const response = {
         roomId: this.room.roomId,
         roomSecret: this.room.roomSecret,
         serverTimeMs: now,
         room: publicRoom(this.room)
-      });
+      };
+      if (negotiation.version === SYNC_PROTOCOL_VERSION) {
+        response.protocolVersion = SYNC_PROTOCOL_VERSION;
+        response.capabilities = [...negotiation.capabilities];
+      }
+      return json(response);
     }
 
     if (url.pathname === "/verify" && request.method === "POST") {
@@ -2321,18 +3135,40 @@ export class SyncRoomDO {
 
     if (url.pathname === "/push" && request.method === "POST") {
       const body = await request.json();
+      const negotiation = syncNegotiation(body);
+      if (negotiation.error) return negotiation.error;
       await this.ensureLoaded(field(body.roomId, 64));
       const err = this.authorize(request);
       if (err) return err;
       const deviceId = field(body.deviceId, 80);
       if (!deviceId) return json({ error: "invalid deviceId" }, 400);
-
+      if (negotiation.capabilities.has("sync_tombstones_v1") &&
+          !negotiation.capabilities.has("sync_cursor_v1")) {
+        return json({ error: "sync_tombstones_v1 requires sync_cursor_v1" }, 400);
+      }
+      if (negotiation.capabilities.has("sync_tombstones_v1") && body.tombstones !== undefined &&
+          !Array.isArray(body.tombstones)) {
+        return json({ error: "tombstones must be an array" }, 400);
+      }
+      const originalRoom = this.room;
+      if (negotiation.capabilities.has("sync_entity_ids_v1") ||
+          negotiation.capabilities.has("sync_tombstones_v1")) {
+        this.room = structuredClone(this.room);
+        this.ensureSyncState();
+      }
+      if (negotiation.capabilities.has("sync_entity_ids_v1")) this.hydrateRoomEntities();
       const devices = Array.isArray(this.room.devices) ? this.room.devices : [];
       const idx = devices.findIndex((d) => d.deviceId === deviceId);
       if (idx === -1 && devices.length >= SYNC_MAX_DEVICES) {
+        this.room = originalRoom;
         return json({ error: "room full" }, 409);
       }
       const existing = idx >= 0 ? devices[idx] : {};
+      const entityFields = this.applyEntityFields(existing, body, negotiation.capabilities);
+      if (entityFields.error) {
+        this.room = originalRoom;
+        return entityFields.error;
+      }
       const updated = {
         ...existing,
         deviceId,
@@ -2350,31 +3186,229 @@ export class SyncRoomDO {
         playEvents: Array.isArray(body.playEvents)
           ? mergePlayEvents(existing.playEvents, body.playEvents, deviceId)
           : (Array.isArray(existing.playEvents) ? existing.playEvents : []),
-        tracks: Array.isArray(body.tracks) ? sanitizeSyncTrackList(body.tracks, 2000) : (existing.tracks || []),
-        playlists: Array.isArray(body.playlists) ? sanitizeSyncPlaylists(body.playlists) : (existing.playlists || []),
-        favorites: Array.isArray(body.favorites) ? sanitizeSyncTrackList(body.favorites, 1000) : (existing.favorites || [])
+        tracks: entityFields.tracks,
+        playlists: entityFields.playlists,
+        favorites: entityFields.favorites,
+        ...(negotiation.version === SYNC_PROTOCOL_VERSION
+          ? {
+              protocolVersion: SYNC_PROTOCOL_VERSION,
+              capabilities: [...negotiation.capabilities]
+            }
+          : {})
       };
+      if (negotiation.capabilities.has("sync_tombstones_v1") && Array.isArray(body.playlists)) {
+        const oldPlaylists = Array.isArray(existing.playlists) ? existing.playlists : [];
+        const newPlaylistsById = new Map((updated.playlists || []).map((playlist) => [playlist.entityId, playlist]));
+        for (const oldPlaylist of oldPlaylists) {
+          if (!oldPlaylist.entityId) continue;
+          const currentPlaylist = newPlaylistsById.get(oldPlaylist.entityId);
+          if (!currentPlaylist) {
+            const result = this.addTombstone({
+              entityType: "playlist",
+              entityId: oldPlaylist.entityId,
+              deviceId
+            }, deviceId, now);
+            if (result.error) {
+              this.room = originalRoom;
+              return result.error;
+            }
+            continue;
+          }
+        }
+      }
       if (idx >= 0) devices[idx] = updated;
       else devices.push(updated);
       this.room.devices = devices;
       this.room.updatedAtMs = now;
 
-      const pendingCommands = this.popCommands(deviceId, now);
-      await this.state.storage.put({ room: this.room, commands: this.commands });
-      return json({ serverTimeMs: now, room: publicRoom(this.room), pendingCommands });
+      if (negotiation.capabilities.has("sync_tombstones_v1")) {
+        for (const tombstone of body.tombstones || []) {
+          const result = this.addTombstone(tombstone, deviceId, now);
+          if (result.error) {
+            this.room = originalRoom;
+            return result.error;
+          }
+        }
+      }
+      if (negotiation.capabilities.has("sync_entity_ids_v1")) this.hydrateRoomEntities();
+      this.pruneTombstones(now);
+      const pendingCommands = negotiation.capabilities.has("sync_command_ack_v1")
+        ? this.deliverCommands(deviceId, now)
+        : this.popCommands(deviceId, now);
+      await this.state.storage.put({
+        room: this.room,
+        commands: this.commands,
+        commandReceipts: this.commandReceipts
+      });
+      const response = {
+        serverTimeMs: now,
+        room: publicRoom(this.room),
+        pendingCommands
+      };
+      if (negotiation.version === SYNC_PROTOCOL_VERSION) {
+        response.protocolVersion = SYNC_PROTOCOL_VERSION;
+        response.capabilities = [...negotiation.capabilities];
+      }
+      if (negotiation.capabilities.has("sync_cursor_v1")) {
+        response.nextCursor = this.room.syncCursor;
+      }
+      if (negotiation.capabilities.has("sync_tombstones_v1")) {
+        response.tombstones = this.room.tombstones.filter((tombstone) => tombstone.cursor > 0);
+        response.fullSnapshotRequired = false;
+      }
+      return json(response);
     }
 
     if (url.pathname === "/pull" && request.method === "GET") {
       const roomId = field(url.searchParams.get("room") || "", 64);
       const deviceId = field(url.searchParams.get("deviceId") || "", 80);
+      const negotiation = syncNegotiation(url.searchParams);
+      if (negotiation.error) return negotiation.error;
       await this.ensureLoaded(roomId);
       const err = this.authorize(request);
       if (err) return err;
-      const pendingCommands = this.popCommands(deviceId, now);
-      if (pendingCommands.length > 0) {
-        await this.state.storage.put("commands", this.commands);
+      const afterCursorRaw = url.searchParams.has("afterCursor")
+        ? Number(url.searchParams.get("afterCursor"))
+        : 0;
+      if (!Number.isSafeInteger(afterCursorRaw) || afterCursorRaw < 0) {
+        return json({ error: "invalid afterCursor" }, 400);
       }
-      return json({ serverTimeMs: now, room: publicRoom(this.room), pendingCommands });
+      if (negotiation.capabilities.has("sync_tombstones_v1") &&
+          !negotiation.capabilities.has("sync_cursor_v1")) {
+        return json({ error: "sync_tombstones_v1 requires sync_cursor_v1" }, 400);
+      }
+      if (negotiation.capabilities.has("sync_entity_ids_v1") ||
+          negotiation.capabilities.has("sync_tombstones_v1")) {
+        this.room = structuredClone(this.room);
+        this.ensureSyncState();
+      }
+      if (negotiation.capabilities.has("sync_entity_ids_v1")) this.hydrateRoomEntities();
+      this.pruneTombstones(now);
+      const pendingCommands = negotiation.capabilities.has("sync_command_ack_v1")
+        ? this.deliverCommands(deviceId, now)
+        : this.popCommands(deviceId, now);
+      const response = {
+        serverTimeMs: now,
+        room: publicRoom(this.room),
+        pendingCommands
+      };
+      if (negotiation.version === SYNC_PROTOCOL_VERSION) {
+        response.protocolVersion = SYNC_PROTOCOL_VERSION;
+        response.capabilities = [...negotiation.capabilities];
+      }
+      if (negotiation.capabilities.has("sync_cursor_v1")) {
+        response.nextCursor = this.room.syncCursor || 0;
+      }
+      if (negotiation.capabilities.has("sync_tombstones_v1")) {
+        response.tombstones = this.room.tombstones.filter(
+          (tombstone) => tombstone.cursor > afterCursorRaw
+        );
+        response.fullSnapshotRequired = afterCursorRaw < (this.room.minRetainedCursor || 0);
+      }
+      await this.state.storage.put({
+        room: this.room,
+        commands: this.commands,
+        commandReceipts: this.commandReceipts
+      });
+      return json(response);
+    }
+
+    if (url.pathname === "/command/ack" && request.method === "POST") {
+      const body = await request.json();
+      const negotiation = syncNegotiation(body);
+      if (negotiation.error) return negotiation.error;
+      if (!negotiation.capabilities.has("sync_command_ack_v1")) {
+        return json({ error: "sync_command_ack_v1 capability required" }, 400);
+      }
+      await this.ensureLoaded(field(body.roomId, 64));
+      const err = this.authorize(request);
+      if (err) return err;
+      const commandId = field(body.commandId, 128);
+      const targetDeviceId = field(body.targetDeviceId, 80);
+      const outcome = field(body.outcome, 24);
+      if (!commandId || !targetDeviceId ||
+          !["applied", "accepted", "rejected", "unsupported", "retryable"].includes(outcome)) {
+        return json({ error: "invalid command ACK" }, 400);
+      }
+
+      const receiptKey = `${targetDeviceId}:${commandId}`;
+      const receipt = this.commandReceipts[receiptKey];
+      if (!receipt || receipt.targetDeviceId !== targetDeviceId) {
+        return json({ error: "command not found" }, 404);
+      }
+      if (receipt.status !== "pending") {
+        return json({
+          ok: true,
+          commandId,
+          ackedAtMs: receipt.ackedAtMs
+        });
+      }
+      const commands = Array.isArray(this.commands[targetDeviceId])
+        ? this.commands[targetDeviceId]
+        : [];
+      const command = commands.find((item) => item.commandId === commandId);
+      if (!command) return json({ error: "command not found" }, 404);
+      const previousAck = receipt.lastAck;
+      if (previousAck && previousAck.outcome === outcome &&
+          previousAck.attempts === command.attempts) {
+        return json({
+          ok: true,
+          commandId,
+          ackedAtMs: previousAck.ackedAtMs
+        });
+      }
+
+      const ackedAtMs = now;
+      const detail = field(body.detail, 240);
+      receipt.lastAck = { outcome, attempts: command.attempts, ackedAtMs, detail };
+      if (outcome === "retryable") {
+        const backoffMs = Math.min(
+          1000 * (2 ** Math.max(0, command.attempts - 1)),
+          SYNC_COMMAND_MAX_BACKOFF_MS
+        );
+        command.retryAtMs = Math.min(command.expiresAtMs, now + backoffMs);
+        if (command.attempts >= SYNC_COMMAND_MAX_ATTEMPTS) {
+          receipt.status = "exhausted";
+          this.commands[targetDeviceId] = commands.filter((item) => item !== command);
+        }
+      } else {
+        receipt.status = "terminal";
+        receipt.outcome = outcome;
+        receipt.ackedAtMs = ackedAtMs;
+        receipt.detail = detail;
+        this.commands[targetDeviceId] = commands.filter((item) => item !== command);
+      }
+      await this.state.storage.put({
+        commands: this.commands,
+        commandReceipts: this.commandReceipts
+      });
+      const response = { ok: true, commandId, ackedAtMs };
+      if (detail) response.detail = detail;
+      return json(response);
+    }
+
+    if (url.pathname === "/cursor/ack" && request.method === "POST") {
+      const body = await request.json();
+      const negotiation = syncNegotiation(body);
+      if (negotiation.error) return negotiation.error;
+      if (!negotiation.capabilities.has("sync_cursor_v1") ||
+          !negotiation.capabilities.has("sync_tombstones_v1")) {
+        return json({ error: "sync_cursor_v1 and sync_tombstones_v1 capabilities required" }, 400);
+      }
+      await this.ensureLoaded(field(body.roomId, 64));
+      const err = this.authorize(request);
+      if (err) return err;
+      this.ensureSyncState();
+      const deviceId = field(body.deviceId, 80);
+      const cursor = Number(body.cursor);
+      const device = (this.room.devices || []).find((item) => item.deviceId === deviceId);
+      if (!device || !Number.isSafeInteger(cursor) || cursor < 0 || cursor > this.room.syncCursor) {
+        return json({ error: "invalid cursor acknowledgement" }, 400);
+      }
+      device.syncCursor = Math.max(Number(device.syncCursor) || 0, cursor);
+      this.pruneTombstones(now);
+      await this.state.storage.put("room", this.room);
+      return json({ ok: true, deviceId, cursor: device.syncCursor });
     }
 
     if (url.pathname === "/jam" && request.method === "POST") {
@@ -2465,6 +3499,8 @@ export class SyncRoomDO {
 
     if (url.pathname === "/command" && request.method === "POST") {
       const body = await request.json();
+      const negotiation = syncNegotiation(body);
+      if (negotiation.error) return negotiation.error;
       await this.ensureLoaded(field(body.roomId, 64));
       const err = this.authorize(request);
       if (err) return err;
@@ -2476,8 +3512,80 @@ export class SyncRoomDO {
         return json({ error: "invalid command payload" }, 400);
       }
 
+      const ackProtocol = negotiation.capabilities.has("sync_command_ack_v1");
+      const commandId = field(body.commandId, 128);
+      if (ackProtocol && !commandId) {
+        return json({ error: "commandId required for sync_command_ack_v1" }, 400);
+      }
+      if (ackProtocol) {
+        const devices = this.room.devices || [];
+        if (!devices.some((device) => device.deviceId === targetDeviceId)) {
+          return json({ error: "target device not in room" }, 404);
+        }
+        if (!devices.some((device) => device.deviceId === fromDeviceId)) {
+          return json({ error: "sender device not in room" }, 404);
+        }
+        const receiptKey = `${targetDeviceId}:${commandId}`;
+        const existingReceipt = this.commandReceipts[receiptKey];
+        const payloadKey = JSON.stringify({
+          fromDeviceId,
+          targetDeviceId,
+          command,
+          positionMs: Math.max(0, Number(body.positionMs) || 0),
+          track: sanitizeJamTrack(body.track)
+        });
+        if (existingReceipt && existingReceipt.expiresAtMs > now) {
+          if (existingReceipt.payloadKey !== payloadKey) {
+            return json({ error: "commandId already used with a different payload" }, 409);
+          }
+          return json({
+            ok: true,
+            commandId,
+            duplicate: true,
+            serverTimeMs: now
+          });
+        }
+        for (const [key, receipt] of Object.entries(this.commandReceipts)) {
+          if (receipt.expiresAtMs <= now) delete this.commandReceipts[key];
+        }
+        const ttlMs = SYNC_COMMAND_TTL_BY_TYPE_MS[command] || SYNC_COMMAND_TTL_MS;
+        const cmdObj = {
+          id: commandId,
+          commandId,
+          fromDeviceId,
+          fromDeviceName: field(body.fromDeviceName, 48) || "LogaRhythm Device",
+          targetDeviceId,
+          command,
+          positionMs: Math.max(0, Number(body.positionMs) || 0),
+          track: sanitizeJamTrack(body.track),
+          createdAtMs: now,
+          expiresAtMs: now + ttlMs,
+          attempts: 0,
+          retryAtMs: 0
+        };
+        const existingList = Array.isArray(this.commands[targetDeviceId])
+          ? this.commands[targetDeviceId].filter((item) => item.expiresAtMs > now)
+          : [];
+        if (existingList.length >= 10) return json({ error: "command queue full" }, 429);
+        existingList.push(cmdObj);
+        this.commands[targetDeviceId] = existingList;
+        this.commandReceipts[receiptKey] = {
+          commandId,
+          targetDeviceId,
+          payloadKey,
+          status: "pending",
+          expiresAtMs: now + SYNC_COMMAND_IDEMPOTENCY_TTL_MS
+        };
+        await this.state.storage.put({
+          commands: this.commands,
+          commandReceipts: this.commandReceipts
+        });
+        return json({ ok: true, serverTimeMs: now, commandId });
+      }
+
       const cmdObj = {
         id: randomHex(8),
+        commandId: "",
         fromDeviceId,
         fromDeviceName: field(body.fromDeviceName, 48) || "LogaRhythm Device",
         targetDeviceId,
