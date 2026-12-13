@@ -35,6 +35,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -267,7 +268,10 @@ class SyncApiClient @Inject constructor(
         playEvents: List<SyncPlayEventDto>? = null,
         tracks: List<SyncedTrackRef>? = null,
         playlists: List<SyncedPlaylistRef>? = null,
-        favorites: List<SyncedTrackRef>? = null
+        favorites: List<SyncedTrackRef>? = null,
+        protocolVersion: Int? = null,
+        capabilities: List<String> = emptyList(),
+        playlistSnapshotComplete: Boolean? = null
     ): SyncApiResult<SyncSnapshotResponse> = withContext(Dispatchers.IO) {
         val requestBody = streamingJsonBody {
             obj {
@@ -276,6 +280,15 @@ class SyncApiClient @Inject constructor(
                 field("deviceName", deviceName.take(48))
                 field("platform", platform.raw)
                 field("appVersion", appVersion.take(24))
+                if (protocolVersion != null) {
+                    fieldInt("protocolVersion", protocolVersion)
+                }
+                if (capabilities.isNotEmpty()) {
+                    field("capabilities", capabilities.joinToString(","))
+                }
+                if (playlistSnapshotComplete != null) {
+                    fieldBool("playlistSnapshotComplete", playlistSnapshotComplete)
+                }
                 if (clearListeningState) {
                     fieldBool("clearListeningState", true)
                 } else if (listeningState != null) {
@@ -318,7 +331,10 @@ class SyncApiClient @Inject constructor(
                 serverTimeMs = json.optLong("serverTimeMs", System.currentTimeMillis()),
                 room = parseRoom(roomObj),
                 pendingCommands = parseCommands(json.optJSONArray("pendingCommands")),
-                incrementalPull = parseIncrementalPull(json)
+                // Push responses are never deltas: the server includes cursor/tombstone
+                // bookkeeping in negotiated push responses, which must not be consumed
+                // as an incremental pull.
+                incrementalPull = null
             )
         }
     }
@@ -374,8 +390,9 @@ class SyncApiClient @Inject constructor(
         targetDeviceId: String,
         command: String,
         positionMs: Long = 0L,
-        track: SyncJamTrack? = null
-    ): SyncApiResult<Unit> = withContext(Dispatchers.IO) {
+        track: SyncJamTrack? = null,
+        commandId: String = UUID.randomUUID().toString()
+    ): SyncApiResult<String> = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("roomId", roomId)
             put("fromDeviceId", fromDeviceId)
@@ -383,6 +400,9 @@ class SyncApiClient @Inject constructor(
             put("targetDeviceId", targetDeviceId)
             put("command", command)
             put("positionMs", positionMs.coerceAtLeast(0L))
+            put("commandId", commandId)
+            put("protocolVersion", SyncProtocol.PROTOCOL_VERSION)
+            put("capabilities", JSONArray(listOf(SyncProtocol.CAPABILITY_COMMAND_ACK)))
             if (track != null) {
                 put("track", JSONObject().apply {
                     put("title", track.title.take(120))
@@ -403,7 +423,9 @@ class SyncApiClient @Inject constructor(
                 .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
                 .build(),
             isPairEndpoint = false
-        ) { Unit }
+        ) { json ->
+            json?.optString("commandId")?.takeIf { it.isNotBlank() } ?: commandId
+        }
     }
 
     suspend fun acknowledgeRemoteCommand(
@@ -578,7 +600,11 @@ class SyncApiClient @Inject constructor(
         val lower = errorBody.lowercase()
         return when (code) {
             401, 403 -> SyncErrorKind.UNAUTHORIZED
-            409 -> SyncErrorKind.ROOM_FULL
+            409 -> when {
+                lower.contains("revision") -> SyncErrorKind.REVISION_CONFLICT
+                else -> SyncErrorKind.ROOM_FULL
+            }
+            410 -> SyncErrorKind.ENTITY_DELETED
             400 -> SyncErrorKind.INVALID_INPUT
             404 -> when {
                 lower.contains("pair code") || lower.contains("expired") -> SyncErrorKind.INVALID_CODE
