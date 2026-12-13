@@ -12,6 +12,11 @@ import java.io.File
 import java.security.MessageDigest
 import javax.sound.sampled.AudioSystem
 
+data class DesktopAudioScanResult(
+    val records: List<ScannedTrackRecord>,
+    val unavailableRoots: Set<String>
+)
+
 class DesktopAudioScanner(private val paths: DesktopPaths) {
 
     suspend fun scanFolders(
@@ -21,9 +26,10 @@ class DesktopAudioScanner(private val paths: DesktopPaths) {
         folderWhitelistMode: Boolean = false,
         whitelistedFolders: Set<String> = emptySet(),
         minTrackDurationSec: Int = 0
-    ): List<ScannedTrackRecord> = withContext(Dispatchers.IO) {
+    ): DesktopAudioScanResult = withContext(Dispatchers.IO) {
         val seenPaths = HashSet<String>()
         val results = ArrayList<ScannedTrackRecord>()
+        val unavailableRoots = LinkedHashSet<String>()
         val ignoreCase = DesktopPaths.isWindows()
         val downloadRoot = downloadDirectory
             ?.takeIf { it.isNotBlank() }
@@ -36,23 +42,32 @@ class DesktopAudioScanner(private val paths: DesktopPaths) {
             .toSet()
         val minDurMs = (minTrackDurationSec.coerceAtLeast(0)) * 1000L
 
-        val roots = folders
-            .map { File(it.trim()) }
-            .filter { it.exists() && it.isDirectory }
+        val roots = folders.map { File(it.trim()) }
 
         for (root in roots) {
+            if (!root.isDirectory || !root.canRead()) {
+                unavailableRoots += runCatching { root.canonicalPath }.getOrElse { root.absolutePath }
+                continue
+            }
             root.walkTopDown()
                 .onEnter { dir ->
                     if (dir.name.startsWith(".")) return@onEnter false
                     val dirPath = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+                    if (!dir.canRead()) {
+                        unavailableRoots += dirPath
+                        return@onEnter false
+                    }
                     !isUnderAnyPath(dirPath, excludedRoots, ignoreCase)
+                }
+                .onFail { file, _ ->
+                    unavailableRoots += runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
                 }
                 .filter { file -> file.isFile && file.extension.lowercase() in SUPPORTED_EXTENSIONS }
                 .forEach { file ->
                     val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
                     val parentCanonical = file.parentFile?.let { p -> runCatching { p.canonicalPath }.getOrElse { p.absolutePath } }.orEmpty()
                     if (isUnderAnyPath(parentCanonical, excludedRoots, ignoreCase)) return@forEach
-                    if (folderWhitelistMode && whitelistRoots.isNotEmpty() && !isUnderAnyPath(parentCanonical, whitelistRoots, ignoreCase)) {
+                    if (folderWhitelistMode && !isUnderAnyPath(parentCanonical, whitelistRoots, ignoreCase)) {
                         return@forEach
                     }
                     if (!seenPaths.add(canonical)) return@forEach
@@ -62,7 +77,7 @@ class DesktopAudioScanner(private val paths: DesktopPaths) {
                     results.add(record)
                 }
         }
-        results.sortedBy { it.track.title.lowercase() }
+        DesktopAudioScanResult(results.sortedBy { it.track.title.lowercase() }, unavailableRoots)
     }
 
     private fun isUnderAnyPath(candidate: String, roots: Set<String>, ignoreCase: Boolean): Boolean {
