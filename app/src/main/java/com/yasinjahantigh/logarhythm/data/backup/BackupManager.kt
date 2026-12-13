@@ -42,6 +42,14 @@ data class BackupSummary(
     val skippedSongs: Int = 0
 )
 
+internal fun resolveBackupTrackId(
+    backupId: String,
+    backupMetadataKey: String,
+    idToMetadataKey: Map<String, String>,
+    metadataKeyToId: Map<String, String>
+): String? = metadataKeyToId[backupMetadataKey]
+    ?: backupId.takeIf { idToMetadataKey[it] == backupMetadataKey }
+
 /**
  * One-file backup of everything that cannot be re-created from the music files: playlists,
  * favourites, listening history, edited / hidden lyrics, lyrics offsets, long-audio resume
@@ -260,13 +268,18 @@ class BackupManager @Inject constructor(
             } ?: error("Cannot open backup file")
 
             val library = musicDao.getAllTracksOnce()
-            val byId = library.associateBy { it.id }
             val byKey = HashMap<String, TrackEntity>()
+            val idToMetadataKey = library.associate { it.id to refKey(it.title, it.artist, it.durationMs) }
             library.forEach { byKey.putIfAbsent(refKey(it.title, it.artist, it.durationMs), it) }
+            val metadataKeyToId = byKey.mapValues { it.value.id }
             val resolved: List<String?> = parsed.songs.map { ref ->
-                (byId[ref.id]?.takeIf { refKey(it.title, it.artist, it.durationMs) == refKey(ref.title, ref.artist, ref.durationMs) }
-                    ?: byKey[refKey(ref.title, ref.artist, ref.durationMs)]
-                    ?: byId[ref.id])?.id
+                val metadataKey = refKey(ref.title, ref.artist, ref.durationMs)
+                resolveBackupTrackId(
+                    backupId = ref.id,
+                    backupMetadataKey = metadataKey,
+                    idToMetadataKey = idToMetadataKey,
+                    metadataKeyToId = metadataKeyToId
+                )
             }
             fun at(i: Int): String? = resolved.getOrNull(i)
 

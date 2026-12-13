@@ -1596,6 +1596,8 @@
     <string name="sync_error_unauthorized">نشست همگام‌سازی منقضی شده یا اتاق یافت نشد. دوباره با QR کد متصل شوید.</string>
     <string name="sync_error_room_full">ظرفیت اتاق همگام‌سازی (حداکثر ۶ دستگاه) پر شده است.</string>
     <string name="sync_error_invalid_input">کد اتصال یا درخواست همگام‌سازی نامعتبر است.</string>
+    <string name="sync_error_revision_conflict">این دستگاه با نسخه جدید همگام‌سازی هم‌تراز نیست. دوباره همگام‌سازی کامل انجام دهید.</string>
+    <string name="sync_error_entity_deleted">این اتاق همگام‌سازی حذف شده یا در دسترس نیست. دوباره با QR کد جدید متصل شوید.</string>
     <string name="sync_error_server">خطای غیرمنتظره از سمت سرور. لطفاً کمی بعد دوباره تلاش کنید.</string>
     <string name="sync_toast_room_created">اتاق همگام‌سازی ساخته شد</string>
     <string name="sync_toast_room_joined">اتصال همگام‌سازی برقرار شد</string>
