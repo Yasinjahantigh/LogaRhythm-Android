@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.yasinjahantigh.logarhythm.MainActivity
 import com.yasinjahantigh.logarhythm.R
+import com.yasinjahantigh.logarhythm.data.analytics.AppLog
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -96,12 +97,18 @@ class SyncKeepAliveService : Service() {
         private const val CHANNEL_ID = "logarhythm_sync_keepalive"
         private const val NOTIFICATION_ID = 4109
 
-        fun setRunning(context: Context, shouldRun: Boolean) {
+        fun setRunning(context: Context, shouldRun: Boolean): Boolean {
             val intent = Intent(context, SyncKeepAliveService::class.java)
-            if (shouldRun) {
-                runCatching { ContextCompat.startForegroundService(context, intent) }
-            } else {
-                runCatching { context.stopService(intent) }
+            return try {
+                if (shouldRun) {
+                    ContextCompat.startForegroundService(context, intent)
+                } else {
+                    context.stopService(intent)
+                }
+                true
+            } catch (error: Exception) {
+                AppLog.w("SyncKeepAlive", "Unable to ${if (shouldRun) "start" else "stop"} keep-alive service", error)
+                false
             }
         }
     }

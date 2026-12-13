@@ -1595,6 +1595,8 @@
     <string name="sync_error_unauthorized">Sync session expired or room not found. Reconnect with a new QR code.</string>
     <string name="sync_error_room_full">This sync room has reached the maximum of 6 devices.</string>
     <string name="sync_error_invalid_input">Invalid pairing code or sync request.</string>
+    <string name="sync_error_revision_conflict">This device is out of sync. Re-pair or force a full sync from the other device.</string>
+    <string name="sync_error_entity_deleted">This sync room has been deleted or is no longer available. Reconnect with a fresh QR code.</string>
     <string name="sync_error_server">Sync server returned an unexpected error. Try again shortly.</string>
     <string name="sync_toast_room_created">Sync room created</string>
     <string name="sync_toast_room_joined">Connected to sync room</string>

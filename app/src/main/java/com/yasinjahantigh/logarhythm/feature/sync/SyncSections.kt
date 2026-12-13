@@ -104,6 +104,8 @@ internal fun SyncErrorBanner(
         SyncErrorKind.UNAUTHORIZED -> stringResource(R.string.sync_error_unauthorized)
         SyncErrorKind.ROOM_FULL -> stringResource(R.string.sync_error_room_full)
         SyncErrorKind.INVALID_INPUT -> stringResource(R.string.sync_error_invalid_input)
+        SyncErrorKind.REVISION_CONFLICT -> stringResource(R.string.sync_error_revision_conflict)
+        SyncErrorKind.ENTITY_DELETED -> stringResource(R.string.sync_error_entity_deleted)
         SyncErrorKind.SERVER_ERROR -> stringResource(R.string.sync_error_server)
     }
     Surface(
