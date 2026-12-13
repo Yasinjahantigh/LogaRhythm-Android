@@ -623,6 +623,10 @@ class DesktopSyncManager(
             } else emptyList()
         } else null
 
+        val playlistSnapshotComplete: Boolean? = if (includeLibrary && cfg.syncPlaylists) {
+            database.playlists.value.size < 80
+        } else null
+
         return when (val res = apiClient.push(
             baseUrl = activeBaseUrl(),
             roomId = roomId,
@@ -636,7 +640,10 @@ class DesktopSyncManager(
             playEvents = playEvents,
             tracks = trackRefs,
             playlists = playlistRefs,
-            favorites = favRefs
+            favorites = favRefs,
+            protocolVersion = SyncProtocol.PROTOCOL_VERSION,
+            capabilities = SyncProtocol.capabilities,
+            playlistSnapshotComplete = playlistSnapshotComplete
         )) {
             is SyncApiResult.Success -> {
                 if (includeLibrary) lastFullSyncAtMs = System.currentTimeMillis()
@@ -666,10 +673,7 @@ class DesktopSyncManager(
             roomSecret = secret,
             deviceId = cfg.syncDeviceId,
             protocolVersion = SyncProtocol.PROTOCOL_VERSION,
-            capabilities = listOf(
-                SyncProtocol.CAPABILITY_ROOM_CURSOR,
-                SyncProtocol.CAPABILITY_TOMBSTONES
-            ),
+            capabilities = SyncProtocol.capabilities,
             afterCursor = cursor
         )) {
             is SyncApiResult.Success -> {
