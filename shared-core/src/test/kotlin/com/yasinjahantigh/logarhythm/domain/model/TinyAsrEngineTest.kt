@@ -6,7 +6,6 @@ import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TinyAsrEngineTest {
@@ -14,7 +13,7 @@ class TinyAsrEngineTest {
     private fun rawBytes(name: String) = ByteArray(64) { it.toByte() }
 
     @Test
-    fun `null native throws with build instructions`() = runBlocking {
+    fun `null native reports an unavailable engine`() = runBlocking {
         val engine = TinyAsrEngine(binding = null, asrRaw = rawBytes("asr"), vadRaw = rawBytes("vad"))
         val error = try {
             engine.transcribe(FloatArray(320) { 0.1f })
@@ -22,10 +21,7 @@ class TinyAsrEngineTest {
         } catch (e: NativeEngineUnavailableException) {
             e
         }
-        assertTrue(
-            "error should carry the build hint",
-            error.message.orEmpty().contains("cargo build --release --features c-api")
-        )
+        assertEquals(NATIVE_ENGINE_BUILD_HINT, error.message)
     }
 
     @Test

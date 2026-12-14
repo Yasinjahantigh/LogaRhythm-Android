@@ -1,58 +1,23 @@
-# CMakeLists.txt for Android JNI binding
-# Builds libtinyasr_jni.so which wraps the static libtinyasr.a from tinyasr build
+cmake_minimum_required(VERSION 3.22.1)
+project(tinyasr_jni LANGUAGES CXX)
 
-cmake_minimum_required(VERSION 3.18.1)
-project("tinyasr_jni" LANGUAGES CXX)
-
-# Tinyasr prebuilt library path
-# This should point to the directory containing libtinyasr.a and include/tinyasr.h
-# Built from: git clone https://github.com/dkaraush/tinyasr.git && cd tinyasr && cargo build --release --features c-api
-set(TINYASR_PREBUILT_DIR "${CMAKE_SOURCE_DIR}/../../tinyasr-prebuilt" CACHE PATH "Path to tinyasr prebuilt directory")
-
-# The archive may sit in lib/ (canonical layout) or directly in the prebuilt root.
-set(TINYASR_ARCHIVE_CANDIDATES
-    "${TINYASR_PREBUILT_DIR}/lib/libtinyasr.a"
-    "${TINYASR_PREBUILT_DIR}/libtinyasr.a"
-)
-set(TINYASR_ARCHIVE "")
-foreach(candidate ${TINYASR_ARCHIVE_CANDIDATES})
-    if(EXISTS "${candidate}")
-        set(TINYASR_ARCHIVE "${candidate}")
-        break()
-    endif()
-endforeach()
-
-# Verify prebuilt exists
-if(NOT TINYASR_ARCHIVE)
-    message(WARNING "tinyasr prebuilt not found at ${TINYASR_PREBUILT_DIR}/lib/libtinyasr.a")
-    message(WARNING "Run: git clone https://github.com/dkaraush/tinyasr.git && cd tinyasr && cargo build --release --features c-api")
-    message(WARNING "Then copy target/release/libtinyasr.a and include/tinyasr.h to tinyasr-prebuilt/")
+set(TINYASR_RUST_LIBRARY "${CMAKE_CURRENT_SOURCE_DIR}/../tinyasr-prebuilt/${ANDROID_ABI}/libtinyasr.a")
+if(NOT EXISTS "${TINYASR_RUST_LIBRARY}")
+    message(FATAL_ERROR "Missing TinyASR archive: ${TINYASR_RUST_LIBRARY}")
 endif()
 
-# Include directories
-include_directories(
-    "${TINYASR_PREBUILT_DIR}/include"
-    "${CMAKE_SOURCE_DIR}/cpp"
+add_library(tinyasr STATIC IMPORTED)
+set_target_properties(tinyasr PROPERTIES IMPORTED_LOCATION "${TINYASR_RUST_LIBRARY}")
+add_library(tinyasr_jni SHARED tinyasr_jni.cpp)
+
+target_compile_options(tinyasr_jni PRIVATE
+    -ffunction-sections
+    -fdata-sections
+    -fvisibility=hidden
 )
-
-# Source files
-set(SOURCES
-    cpp/tinyasr_jni.cpp
+target_link_options(tinyasr_jni PRIVATE
+    -Wl,--gc-sections
+    -Wl,--exclude-libs,ALL
+    -Wl,--strip-all
 )
-
-# Create shared library
-add_library(tinyasr_jni SHARED ${SOURCES})
-
-# Link against tinyasr static library and Android log
-target_link_libraries(tinyasr_jni
-    "${TINYASR_ARCHIVE}"
-    log
-    android
-)
-
-# C++ standard
-target_compile_options(tinyasr_jni PRIVATE -std=c++17 -fexceptions -frtti)
-
-# Android ABI targets
-# The app/build.gradle.kts splits ABI, so we build for all supported ABIs
-# armeabi-v7a, arm64-v8a, x86, x86_64
+target_link_libraries(tinyasr_jni tinyasr log android)

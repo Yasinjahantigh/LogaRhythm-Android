@@ -85,6 +85,7 @@ android {
   namespace = "com.yasinjahantigh.logarhythm"
   compileSdk = 35
   buildToolsVersion = "35.0.0"
+  ndkVersion = "27.0.12077973"
 
   defaultConfig {
     applicationId = "com.yasinjahantigh.logarhythm"
@@ -212,28 +213,29 @@ android {
     includeInBundle = true
   }
 
-  // Native C++ build for the tinyasr JNI binding.
-  //
-  // The tinyasr engine is a Rust static library, so the JNI shim can only be compiled
-  // when a prebuilt `libtinyasr.a` is staged in `src/main/tinyasr-prebuilt` and an
-  // Android NDK + CMake are installed. Regular builds (CI, machines without the NDK)
-  // skip the native module entirely; the Kotlin layer then reports
-  // NativeEngineUnavailableException instead of silently producing a fake transcript.
-  //
-  // Force it on with:  ./gradlew :app:assembleDebug -Ptinyasr.native=true
+  // One size-optimized Rust archive is staged for each Android ABI by the native build script.
   val tinyAsrPrebuiltDir = file("src/main/tinyasr-prebuilt")
+  val tinyAsrNativeAbis = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
   val tinyAsrNativeEnabled = providers.gradleProperty("tinyasr.native")
     .map { it.toBoolean() }
     .getOrElse(
-      tinyAsrPrebuiltDir.resolve("lib/libtinyasr.a").exists() ||
-        tinyAsrPrebuiltDir.resolve("libtinyasr.a").exists()
+      tinyAsrNativeAbis.all { abi ->
+        tinyAsrPrebuiltDir.resolve("$abi/libtinyasr.a").isFile
+      }
     )
 
   if (tinyAsrNativeEnabled) {
+    defaultConfig {
+      externalNativeBuild {
+        cmake {
+          arguments("-DANDROID_STL=c++_static")
+        }
+      }
+    }
     externalNativeBuild {
       cmake {
         path = project.file("src/main/cpp/CMakeLists.txt")
-        version = "3.18.1"
+        version = "3.22.1"
       }
     }
   }

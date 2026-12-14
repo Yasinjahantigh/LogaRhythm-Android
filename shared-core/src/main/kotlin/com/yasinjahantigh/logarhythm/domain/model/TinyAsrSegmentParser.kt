@@ -5,7 +5,7 @@ import org.json.JSONArray
 /**
  * Parses the JSON array the tinyasr native engine returns into typed [NativeSegment]s.
  *
- * The C API (`tinyasr_file_next`, API version 8) yields one JSON array per processed piece:
+ * The C API (`tinyasr_file_next`, API version 9) yields one JSON array per processed piece:
  * `[{"text":"...","start":0.0,"end":1.5}, ...]`, where `start`/`end` are seconds. Pieces must
  * be concatenated, which is why the parser appends to an existing list.
  *

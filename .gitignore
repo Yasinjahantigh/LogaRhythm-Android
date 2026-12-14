@@ -15,6 +15,7 @@ app/release/
 captures/
 .externalNativeBuild/
 .cxx/
+app/src/main/tinyasr-prebuilt/
 gradle/gradle-daemon-jvm.properties
 
 # Local configuration

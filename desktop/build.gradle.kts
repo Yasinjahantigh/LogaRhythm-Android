@@ -25,6 +25,13 @@ val jfxClassifier = when {
     else -> "linux"
 }
 val javafxVersion = libs.versions.javafx.get()
+val tinyAsrNativeResources = layout.buildDirectory.dir("tinyasr/native")
+
+sourceSets {
+    named("main") {
+        resources.srcDir(tinyAsrNativeResources)
+    }
+}
 
 dependencies {
     implementation(project(":shared-core"))

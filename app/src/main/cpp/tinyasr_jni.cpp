@@ -2,9 +2,9 @@
  * JNI bridge for the tinyasr native library.
  *
  * Wraps the C API from dkaraush/tinyasr @ 525b2b7746dc7d08d89227741956cae111c31232
- * (library/API version 8). The public header is include/tinyasr.h from that commit.
+ * (library/API version 9). The public header is include/tinyasr.h from that commit.
  *
- * The C API shape (version 8) is:
+ * The C API shape (version 9) is:
  *
  *   tinyasr_models *tinyasr_load(const uint8_t *asr, size_t asr_len,
  *                                 const uint8_t *vad, size_t vad_len,

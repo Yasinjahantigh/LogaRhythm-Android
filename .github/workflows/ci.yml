@@ -27,6 +27,15 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Android native build tools
+        run: sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
+
+      - name: Build TinyASR native engines
+        run: node .github/scripts/build_tinyasr.mjs android linux
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -75,11 +84,27 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+
+      - name: Build TinyASR native engine
+        run: node .github/scripts/build_tinyasr.mjs windows
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run Shared & Desktop Tests and Package Distributable
         run: .\gradlew :shared-core:test :desktop:test :desktop:createDistributable
+
+      - name: Verify Windows native engine packaging
+        shell: pwsh
+        run: |
+          $entries = & jar tf desktop/build/libs/desktop.jar
+          if ($LASTEXITCODE -ne 0 -or $entries -notcontains 'win32-x86-64/tinyasr.dll') {
+            throw 'TinyASR native engine missing from desktop.jar'
+          }
 
       - name: Upload Windows Distributable
         if: always()

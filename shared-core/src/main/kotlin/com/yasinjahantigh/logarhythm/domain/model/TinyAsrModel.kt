@@ -40,7 +40,7 @@ data class TinyAsrManifest(
     companion object {
         const val MANIFEST_VERSION = 1
         const val TINYASR_COMMIT_SHA = "525b2b7746dc7d08d89227741956cae111c31232"
-        const val TINYASR_VERSION = 8
+        const val TINYASR_VERSION = 9
 
         /** English + Persian (en-fa, 60M). FLEURS 5.87/7.23%, Common Voice 14.29/15.98%. */
         val EN_FA: TinyAsrModel = TinyAsrModel(

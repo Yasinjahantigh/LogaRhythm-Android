@@ -42,16 +42,6 @@ fun interface NativeTinyAsr {
 /** Thrown when the native tinyasr library is absent or unloadable on this device. */
 class NativeEngineUnavailableException(message: String) : IllegalStateException(message)
 
-/** Exact build instructions surfaced to the user when the native engine is missing. */
+/** Shown only if an application build lacks the engine for the current architecture. */
 val NATIVE_ENGINE_BUILD_HINT: String =
-    "tinyasr native engine is not available on this device.\n" +
-    "Build the native library from dkaraush/tinyasr @ " +
-    TinyAsrManifest.TINYASR_COMMIT_SHA + " (no tags; pin the commit):\n" +
-    "  git clone https://github.com/dkaraush/tinyasr.git\n" +
-    "  cd tinyasr\n" +
-    "  cargo build --release --features c-api\n" +
-    "  # produces target/release/libtinyasr.a + include/tinyasr.h\n" +
-    "Bundle the archive and header with the app, then load the raw (gunzipped) en-fa.tzf and " +
-    "silero_vad.onnx bytes at runtime (tinyasr_load takes raw bytes, never .gz).\n" +
-    "The app needs 16 kHz mono float PCM; the in-app downloader must fetch the pinned model " +
-    "bytes before the engine can be used. All processing stays on-device."
+    "The TinyASR native engine is not available for this device or application build."

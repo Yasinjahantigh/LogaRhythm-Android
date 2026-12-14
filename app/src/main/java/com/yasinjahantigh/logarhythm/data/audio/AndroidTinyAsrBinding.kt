@@ -12,10 +12,7 @@ import javax.inject.Singleton
 /**
  * Android JNI binding for the tinyasr native library.
  *
- * Implements [NativeTinyAsr] for on-device ASR. Requires `libtinyasr.so` to be bundled in
- * `jniLibs/` for each supported ABI. The native library must be built from
- * dkaraush/tinyasr @ 525b2b7746dc7d08d89227741956cae111c31232 with
- * `cargo build --release --features c-api`.
+ * Implements [NativeTinyAsr] with the bundled `libtinyasr_jni.so` for each Android ABI.
  *
  * The native side returns the engine's JSON array of `{"text","start","end"}` objects; the
  * parsing happens here so the C++ bridge stays a thin byte mover.
@@ -25,7 +22,7 @@ class AndroidTinyAsrBinding @Inject constructor() : NativeTinyAsr {
 
     companion object {
         private const val TAG = "AndroidTinyAsrBinding"
-        private const val LIB_NAME = "tinyasr"
+        private const val LIB_NAME = "tinyasr_jni"
 
         @Volatile
         private var sLoaded = false
@@ -35,6 +32,7 @@ class AndroidTinyAsrBinding @Inject constructor() : NativeTinyAsr {
 
         /** True when the native library can be loaded on this device right now. */
         @JvmStatic
+        @Synchronized
         fun isAvailable(): Boolean {
             if (sLoaded) return true
             if (sLoadError != null) return false
@@ -42,10 +40,10 @@ class AndroidTinyAsrBinding @Inject constructor() : NativeTinyAsr {
             return try {
                 System.loadLibrary(LIB_NAME)
                 sLoaded = true
-                Log.i(TAG, "Loaded libtinyasr.so successfully")
+                Log.i(TAG, "Loaded libtinyasr_jni.so successfully")
                 true
             } catch (e: UnsatisfiedLinkError) {
-                sLoadError = "Failed to load libtinyasr.so: ${e.message}. $NATIVE_ENGINE_BUILD_HINT"
+                sLoadError = "Failed to load libtinyasr_jni.so: ${e.message}. $NATIVE_ENGINE_BUILD_HINT"
                 Log.e(TAG, sLoadError!!, e)
                 false
             }
@@ -92,7 +90,7 @@ class AndroidTinyAsrBinding @Inject constructor() : NativeTinyAsr {
         val json = try {
             nativeTranscribe(asr, vad, pcm, langsArg, beam, threads)
         } catch (e: UnsatisfiedLinkError) {
-            val msg = "Native method missing - libtinyasr.so may be outdated: ${e.message}. $NATIVE_ENGINE_BUILD_HINT"
+            val msg = "Native method missing - libtinyasr_jni.so may be outdated: ${e.message}. $NATIVE_ENGINE_BUILD_HINT"
             Log.e(TAG, msg, e)
             throw NativeEngineUnavailableException(msg)
         } catch (e: Exception) {

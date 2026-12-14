@@ -26,3 +26,8 @@ Source: https://github.com/Yasinjahantigh/LogaRhythm-Android
    Vazirmatn, Plus Jakarta Sans, Space Grotesk, Playfair Display,
    JetBrains Mono, Lalezar, Noto Kufi Arabic, Noto Naskh Arabic.
    (See assets/OFL.txt for the full SIL Open Font License 1.1 text.)
+
+7. TinyASR
+   https://github.com/dkaraush/tinyasr
+   License: GNU General Public License v3.0 (GPL-3.0)
+   Source revision: 525b2b7746dc7d08d89227741956cae111c31232
