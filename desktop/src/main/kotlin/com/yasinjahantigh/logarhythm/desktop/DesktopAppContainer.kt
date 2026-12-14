@@ -5,6 +5,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import com.yasinjahantigh.logarhythm.data.lyrics.LyricsHttpClient
 import com.yasinjahantigh.logarhythm.data.lyrics.LyricsTranslationService
 import com.yasinjahantigh.logarhythm.data.lyrics.TranslationCacheDir
+import com.yasinjahantigh.logarhythm.data.audio.DesktopPcmExtractor
+import com.yasinjahantigh.logarhythm.data.audio.DesktopTinyAsrBinding
+import com.yasinjahantigh.logarhythm.data.model.FileTinyAsrModelStore
+import com.yasinjahantigh.logarhythm.data.model.ModelDownloader
 import com.yasinjahantigh.logarhythm.data.sources.LrclibLyricsSource
 import com.yasinjahantigh.logarhythm.data.sync.SyncApiClient
 import com.yasinjahantigh.logarhythm.data.sync.SyncServerConfigProvider
@@ -18,14 +22,20 @@ import com.yasinjahantigh.logarhythm.desktop.data.DesktopSettingsStore
 import com.yasinjahantigh.logarhythm.desktop.download.DesktopDownloadManager
 import com.yasinjahantigh.logarhythm.desktop.library.DesktopAudioScanner
 import com.yasinjahantigh.logarhythm.desktop.lyrics.DesktopLyricsManager
+import com.yasinjahantigh.logarhythm.desktop.lyrics.DesktopLyricsSyncController
 import com.yasinjahantigh.logarhythm.desktop.playback.DesktopPlaybackController
 import com.yasinjahantigh.logarhythm.desktop.playback.HybridDesktopAudioEngine
 import com.yasinjahantigh.logarhythm.desktop.sync.DesktopSyncManager
 import com.yasinjahantigh.logarhythm.desktop.theme.DesktopArtworkColorExtractor
 import com.yasinjahantigh.logarhythm.desktop.windows.WindowsNativeFolderPicker
 import com.yasinjahantigh.logarhythm.domain.lyrics.LrcParser
+import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncManager
+import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncManagerImpl
 import com.yasinjahantigh.logarhythm.domain.mix.DailyMixGenerator
 import com.yasinjahantigh.logarhythm.domain.model.DailyMix
+import com.yasinjahantigh.logarhythm.domain.model.NativeTinyAsr
+import com.yasinjahantigh.logarhythm.domain.model.NativeTinyAsrProvider
+import com.yasinjahantigh.logarhythm.domain.model.TinyAsrManifest
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.smart.SmartMixBuilder
 import com.yasinjahantigh.logarhythm.domain.smart.SmartMixType
@@ -125,6 +135,33 @@ class DesktopAppContainer : Closeable {
         LyricsTranslationService(
             cacheDirProvider = TranslationCacheDir(File(paths.dataDir, "translations")),
             okHttpClient = httpClient
+        )
+    }
+
+    /** On-device TinyASR model store (downloaded once, kept in the app data directory). */
+    val tinyAsrModelStore: FileTinyAsrModelStore by lazy {
+        FileTinyAsrModelStore(File(paths.dataDir, "tinyasr"), TinyAsrManifest.EN_FA)
+    }
+
+    /** On-device lyrics synchronization pipeline (model download, align, generate). */
+    val lyricsSyncManager: LyricsSyncManager by lazy {
+        LyricsSyncManagerImpl(
+            modelDownloader = ModelDownloader(httpClient),
+            pcmExtractor = DesktopPcmExtractor(),
+            modelStore = tinyAsrModelStore,
+            nativeProvider = object : NativeTinyAsrProvider {
+                override fun isAvailable(): Boolean = DesktopTinyAsrBinding.isAvailable()
+                override fun provide(): NativeTinyAsr? =
+                    if (DesktopTinyAsrBinding.isAvailable()) DesktopTinyAsrBinding() else null
+            }
+        )
+    }
+
+    val lyricsSyncController: DesktopLyricsSyncController by lazy {
+        DesktopLyricsSyncController(
+            syncManager = lyricsSyncManager,
+            database = database,
+            onLyricsSaved = { track -> lyricsManager.loadForTrack(track, forceOnline = false) }
         )
     }
 

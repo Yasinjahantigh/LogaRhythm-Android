@@ -211,6 +211,32 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+
+  // Native C++ build for the tinyasr JNI binding.
+  //
+  // The tinyasr engine is a Rust static library, so the JNI shim can only be compiled
+  // when a prebuilt `libtinyasr.a` is staged in `src/main/tinyasr-prebuilt` and an
+  // Android NDK + CMake are installed. Regular builds (CI, machines without the NDK)
+  // skip the native module entirely; the Kotlin layer then reports
+  // NativeEngineUnavailableException instead of silently producing a fake transcript.
+  //
+  // Force it on with:  ./gradlew :app:assembleDebug -Ptinyasr.native=true
+  val tinyAsrPrebuiltDir = file("src/main/tinyasr-prebuilt")
+  val tinyAsrNativeEnabled = providers.gradleProperty("tinyasr.native")
+    .map { it.toBoolean() }
+    .getOrElse(
+      tinyAsrPrebuiltDir.resolve("lib/libtinyasr.a").exists() ||
+        tinyAsrPrebuiltDir.resolve("libtinyasr.a").exists()
+    )
+
+  if (tinyAsrNativeEnabled) {
+    externalNativeBuild {
+      cmake {
+        path = project.file("src/main/cpp/CMakeLists.txt")
+        version = "3.18.1"
+      }
+    }
+  }
 }
 
 ksp {

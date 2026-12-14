@@ -50,6 +50,7 @@ class LyricsViewModel @Inject constructor(
     private val lyricsTranslationService: LyricsTranslationService,
     private val syncManager: SyncManager,
     private val trackRepository: TrackRepository,
+    private val lyricsSyncManager: com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncManager,
     @param:ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -129,6 +130,21 @@ class LyricsViewModel @Inject constructor(
 
     private val _translationFailed = MutableStateFlow(false)
     val translationFailed: StateFlow<Boolean> = _translationFailed.asStateFlow()
+
+    private val _isLyricsSyncRunning = MutableStateFlow(false)
+    val isLyricsSyncRunning: StateFlow<Boolean> = _isLyricsSyncRunning.asStateFlow()
+
+    private val _lyricsSyncProgress = MutableStateFlow(0f)
+    val lyricsSyncProgress: StateFlow<Float> = _lyricsSyncProgress.asStateFlow()
+
+    private val _lyricsSyncMessage = MutableStateFlow<String?>(null)
+    val lyricsSyncMessage: StateFlow<String?> = _lyricsSyncMessage.asStateFlow()
+
+    /** True when the TinyASR model is downloaded and the native engine can run. */
+    val isLyricsSyncAvailable: StateFlow<Boolean> =
+        combine(lyricsSyncManager.modelAvailability, preferencesManager.isLyricsSyncEnabled) { model, enabled ->
+            model && enabled
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private var loadJob: Job? = null
     private var translateJob: Job? = null
@@ -383,6 +399,105 @@ class LyricsViewModel @Inject constructor(
         val formatted = LrcParser.formatLines(lines)
         if (formatted.isBlank()) return
         saveManualLyrics(formatted, targetTrack)
+    }
+
+    /**
+     * Aligns the currently loaded lyrics with the track's audio using the on-device TinyASR
+     * engine and stores the resulting LRC.
+     */
+    fun syncCurrentLyrics(targetTrack: Track? = currentTrack.value) {
+        val track = targetTrack ?: return
+        if (_isLyricsSyncRunning.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isLyricsSyncRunning.value = true
+            _lyricsSyncProgress.value = 0f
+            _lyricsSyncMessage.value = null
+            try {
+                val existing = lyricsRepository.loadLyrics(track)
+                val plain = existing?.plainText?.takeIf { it.isNotBlank() }
+                    ?: existing?.lines?.joinToString("\n") { it.text }
+                    ?: ""
+                if (plain.isBlank()) {
+                    _lyricsSyncMessage.value = "lyrics_sync_no_text"
+                    return@launch
+                }
+
+                when (
+                    val result = lyricsSyncManager.syncExistingLyrics(track, plain) { ratio ->
+                        _lyricsSyncProgress.value = ratio
+                    }
+                ) {
+                    is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncResult.Success -> {
+                        val saved = lyricsRepository.saveLyrics(track, result.lrcContent, "tinyasr_sync")
+                        _saveMessage.value = if (saved) "embedded" else "cached_only"
+                        _lyricsSyncMessage.value = if (saved) {
+                            "lyrics_sync_saved"
+                        } else {
+                            "lyrics_sync_cached"
+                        }
+                    }
+                    is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncResult.Failure -> {
+                        _lyricsSyncMessage.value = "lyrics_sync_failed:${result.error}"
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _lyricsSyncMessage.value = "lyrics_sync_failed:${error.message ?: "unknown"}"
+            } finally {
+                _isLyricsSyncRunning.value = false
+                _lyricsSyncProgress.value = 1f
+            }
+        }
+    }
+
+    /**
+     * Fallback path for tracks without lyrics: transcribe the audio into a draft the user can
+     * review before it is stored.
+     */
+    fun generateLyricsFromAudio(targetTrack: Track? = currentTrack.value) {
+        val track = targetTrack ?: return
+        if (_isLyricsSyncRunning.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isLyricsSyncRunning.value = true
+            _lyricsSyncProgress.value = 0f
+            _lyricsSyncMessage.value = null
+            try {
+                when (
+                    val result = lyricsSyncManager.generateLyricsFromAudio(track) { ratio ->
+                        _lyricsSyncProgress.value = ratio
+                    }
+                ) {
+                    is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsDraftResult.Success -> {
+                        val saved = lyricsRepository.saveLyrics(
+                            track,
+                            result.draft.lines.joinToString("\n"),
+                            "tinyasr_generated"
+                        )
+                        _saveMessage.value = if (saved) "embedded" else "cached_only"
+                        _lyricsSyncMessage.value = if (saved) {
+                            "lyrics_sync_generated_saved"
+                        } else {
+                            "lyrics_sync_generated_cached"
+                        }
+                    }
+                    is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsDraftResult.Failure -> {
+                        _lyricsSyncMessage.value = "lyrics_sync_failed:${result.error}"
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _lyricsSyncMessage.value = "lyrics_sync_failed:${error.message ?: "unknown"}"
+            } finally {
+                _isLyricsSyncRunning.value = false
+                _lyricsSyncProgress.value = 1f
+            }
+        }
+    }
+
+    fun consumeLyricsSyncMessage() {
+        _lyricsSyncMessage.value = null
     }
 
     fun deleteLyrics(targetTrack: Track? = currentTrack.value, removeFromFile: Boolean = true) {

@@ -24,7 +24,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
@@ -733,6 +735,10 @@ fun SettingsScreen(
         }
 
         item {
+            DesktopLyricsSyncSettingsCard(container = container)
+        }
+
+        item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 modifier = Modifier.fillMaxWidth()
@@ -757,6 +763,99 @@ fun SettingsScreen(
                         Text(strings.featureGuideTitle)
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Settings card that downloads the TinyASR model used by the on-device lyrics-sync pipeline. */
+@Composable
+private fun DesktopLyricsSyncSettingsCard(container: DesktopAppContainer) {
+    val strings = LocalDesktopStrings.current
+    val scope = rememberCoroutineScope()
+    val syncState by container.lyricsSyncController.state.collectAsState()
+    var isDownloading by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf(0f) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.fillMaxWidth().testTag("desktop_lyrics_sync_card")
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(strings.lyricsSyncTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        strings.lyricsSyncSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (syncState.isModelAvailable) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        strings.lyricsSyncModelReady,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        isDownloading = true
+                        statusMessage = null
+                        scope.launch {
+                            val ok = container.lyricsSyncController.downloadModel { ratio -> downloadProgress = ratio }
+                            isDownloading = false
+                            statusMessage = if (ok) strings.lyricsSyncModelReady else strings.lyricsSyncFailed.replace("%s", "download")
+                        }
+                    },
+                    enabled = !isDownloading,
+                    modifier = Modifier.testTag("lyrics_sync_download_model_btn")
+                ) {
+                    if (isDownloading) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.lyricsSyncDownloadingModel)
+                    } else {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.lyricsSyncDownloadModel)
+                    }
+                }
+            }
+
+            if (isDownloading) {
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { downloadProgress },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            statusMessage?.let { message ->
+                Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            if (!syncState.isNativeEngineAvailable) {
+                Text(
+                    strings.lyricsSyncNativeMissing,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
             }
         }
     }

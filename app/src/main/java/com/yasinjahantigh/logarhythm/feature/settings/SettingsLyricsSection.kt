@@ -62,9 +62,15 @@ fun SettingsLyricsSection(
     setShowLyricsTestDialog: (Boolean) -> Unit,
     showHiddenLyricsDialog: Boolean,
     setShowHiddenLyricsDialog: (Boolean) -> Unit,
+    isLyricsSyncEnabled: Boolean,
+    isLyricsSyncFallbackEnabled: Boolean,
+    isTinyasrModelDownloaded: Boolean,
+    tinyasrDownloadProgress: Float,
+    isDownloadingModel: Boolean,
     modifier: Modifier = Modifier,
 ) {
     var lyricsSourcesExpanded by remember { mutableStateOf(true) }
+    var lyricsSyncExpanded by remember { mutableStateOf(false) }
 
     Column(modifier = modifier) {
         // VPN proactive hint
@@ -197,6 +203,96 @@ fun SettingsLyricsSection(
                         onClick = { setShowCustomLyricsDialog(true) },
                         testTag = "settings_custom_lyrics_url_item"
                     )
+                }
+            }
+        }
+
+        // Lyrics Sync (TinyASR) group (expandable)
+        SettingsGroup(title = stringResource(R.string.settings_category_lyrics_sync)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { lyricsSyncExpanded = !lyricsSyncExpanded }
+                    .defaultMinSize(minHeight = 60.dp)
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                    .testTag("settings_lyrics_sync_expand"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SettingsIconTile(Icons.Filled.Lyrics)
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_lyrics_sync_title),
+                        style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = if (isTinyasrModelDownloaded) {
+                            stringResource(R.string.settings_lyrics_sync_model_ready)
+                        } else {
+                            stringResource(R.string.settings_lyrics_sync_model_not_downloaded)
+                        },
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2
+                    )
+                }
+                Icon(
+                    imageVector = if (lyricsSyncExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = null,
+                    tint = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (lyricsSyncExpanded) {
+                Column {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        thickness = 0.5.dp,
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    )
+
+                    SettingsSwitchItem(
+                        title = stringResource(R.string.settings_lyrics_sync_enabled_title),
+                        subtitle = stringResource(R.string.settings_lyrics_sync_enabled_desc),
+                        icon = Icons.Filled.Lyrics,
+                        checked = isLyricsSyncEnabled,
+                        onCheckedChange = viewModel::setLyricsSyncEnabled,
+                        rowTag = "settings_lyrics_sync_enabled_item",
+                        switchTag = "settings_lyrics_sync_enabled_switch"
+                    )
+
+                    SettingsSwitchItem(
+                        title = stringResource(R.string.settings_lyrics_sync_fallback_title),
+                        subtitle = stringResource(R.string.settings_lyrics_sync_fallback_desc),
+                        icon = Icons.Filled.Lyrics,
+                        checked = isLyricsSyncFallbackEnabled,
+                        onCheckedChange = viewModel::setLyricsSyncFallbackEnabled,
+                        rowTag = "settings_lyrics_sync_fallback_item",
+                        switchTag = "settings_lyrics_sync_fallback_switch",
+                        enabled = isLyricsSyncEnabled
+                    )
+
+                    if (!isTinyasrModelDownloaded) {
+                        SettingsActionItem(
+                            title = stringResource(R.string.settings_lyrics_sync_download_model_title),
+                            subtitle = stringResource(R.string.settings_lyrics_sync_download_model_desc),
+                            icon = Icons.Filled.Lyrics,
+                            onClick = { viewModel.downloadTinyasrModel() },
+                            testTag = "settings_lyrics_sync_download_model_item",
+                            isLoading = isDownloadingModel,
+                            progress = tinyasrDownloadProgress
+                        )
+                    } else {
+                        SettingsActionItem(
+                            title = stringResource(R.string.settings_lyrics_sync_model_downloaded_title),
+                            subtitle = stringResource(R.string.settings_lyrics_sync_model_downloaded_desc),
+                            icon = Icons.Filled.Lyrics,
+                            onClick = null,
+                            testTag = "settings_lyrics_sync_model_downloaded_item"
+                        )
+                    }
                 }
             }
         }

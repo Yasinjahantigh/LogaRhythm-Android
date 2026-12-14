@@ -63,7 +63,8 @@ class SettingsViewModel @Inject constructor(
     private val diagnosticSnapshotCollector: DiagnosticSnapshotCollector,
     private val floatingLyricsManager: com.yasinjahantigh.logarhythm.feature.floating.FloatingLyricsManager,
     private val syncManager: SyncManager,
-    private val recoParticipationManager: com.yasinjahantigh.logarhythm.data.reco.RecoParticipationManager
+    private val recoParticipationManager: com.yasinjahantigh.logarhythm.data.reco.RecoParticipationManager,
+    private val lyricsSyncManager: com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncManager
 ) : ViewModel() {
 
     val syncPreferences: StateFlow<SyncPreferences> = preferencesManager.syncPreferences
@@ -442,6 +443,25 @@ class SettingsViewModel @Inject constructor(
         .map { it.customUrl }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    // ---- Lyrics Sync (TinyASR) ----------------------------------------------------------------
+    val isLyricsSyncEnabled: StateFlow<Boolean> = preferencesManager.isLyricsSyncEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val isLyricsSyncFallbackEnabled: StateFlow<Boolean> = preferencesManager.isLyricsSyncFallbackEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val isTinyasrModelDownloaded: StateFlow<Boolean> = preferencesManager.isTinyasrModelDownloaded
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val tinyasrModelPath: StateFlow<String?> = preferencesManager.tinyasrModelPath
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _tinyasrDownloadProgress = MutableStateFlow<Float>(0f)
+    val tinyasrDownloadProgress: StateFlow<Float> = _tinyasrDownloadProgress.asStateFlow()
+    private val _isDownloadingModel = MutableStateFlow(false)
+    val isDownloadingModel: StateFlow<Boolean> = _isDownloadingModel.asStateFlow()
+    private val _tinyasrDownloadError = MutableStateFlow<String?>(null)
+    val tinyasrDownloadError: StateFlow<String?> = _tinyasrDownloadError.asStateFlow()
+    val isTinyasrNativeEngineAvailable: StateFlow<Boolean> =
+        MutableStateFlow(lyricsSyncManager.isNativeEngineAvailable)
+
     private val _sourceTestResults = MutableStateFlow<List<LyricsSourceTestResult>?>(null)
     val sourceTestResults: StateFlow<List<LyricsSourceTestResult>?> = _sourceTestResults.asStateFlow()
     private val _isTestingSources = MutableStateFlow(false)
@@ -583,6 +603,42 @@ class SettingsViewModel @Inject constructor(
 
     fun setCustomLyricsUrl(url: String?) {
         viewModelScope.launch { preferencesManager.setCustomLyricsUrl(url) }
+    }
+
+    // ---- Lyrics Sync (TinyASR) ----------------------------------------------------------------
+    fun setLyricsSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesManager.setLyricsSyncEnabled(enabled) }
+    }
+
+    fun setLyricsSyncFallbackEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesManager.setLyricsSyncFallbackEnabled(enabled) }
+    }
+
+    fun downloadTinyasrModel() {
+        if (_isDownloadingModel.value) return
+        viewModelScope.launch {
+            _isDownloadingModel.value = true
+            _tinyasrDownloadProgress.value = 0f
+            try {
+                val ok = lyricsSyncManager.downloadModel { ratio ->
+                    _tinyasrDownloadProgress.value = ratio
+                }
+                _tinyasrDownloadProgress.value = if (ok) 1f else 0f
+                preferencesManager.setTinyasrModelDownloaded(ok)
+                lyricsSyncManager.modelPath?.let { preferencesManager.setTinyasrModelPath(it) }
+                if (!ok) {
+                    _tinyasrDownloadError.value =
+                        "The TinyASR model could not be downloaded. Check your connection and try again."
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _tinyasrDownloadProgress.value = 0f
+                _tinyasrDownloadError.value = error.message ?: "The TinyASR download failed."
+            } finally {
+                _isDownloadingModel.value = false
+            }
+        }
     }
 
     fun testLyricsSources() {

@@ -61,11 +61,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ManageSearch
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TouchApp
@@ -290,6 +292,10 @@ fun LyricsView(
     val translatedLines by viewModel.translatedLines.collectAsStateWithLifecycle()
     val isTranslating by viewModel.isTranslating.collectAsStateWithLifecycle()
     val translationFailed by viewModel.translationFailed.collectAsStateWithLifecycle()
+    val isLyricsSyncRunning by viewModel.isLyricsSyncRunning.collectAsStateWithLifecycle()
+    val isLyricsSyncAvailable by viewModel.isLyricsSyncAvailable.collectAsStateWithLifecycle()
+    val lyricsSyncProgress by viewModel.lyricsSyncProgress.collectAsStateWithLifecycle()
+    val lyricsSyncMessage by viewModel.lyricsSyncMessage.collectAsStateWithLifecycle()
 
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var showLineSpacingDialog by remember { mutableStateOf(false) }
@@ -335,6 +341,25 @@ fun LyricsView(
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
             viewModel.consumeSaveMessage()
         }
+    }
+    LaunchedEffect(lyricsSyncMessage) {
+        val raw = lyricsSyncMessage ?: return@LaunchedEffect
+        val message = when {
+            raw == "lyrics_sync_no_text" -> context.getString(R.string.lyrics_sync_no_text)
+            raw == "lyrics_sync_saved" -> context.getString(R.string.lyrics_sync_saved)
+            raw == "lyrics_sync_cached" -> context.getString(R.string.lyrics_sync_cached)
+            raw == "lyrics_sync_generated_saved" -> context.getString(R.string.lyrics_sync_generated_saved)
+            raw == "lyrics_sync_generated_cached" -> context.getString(R.string.lyrics_sync_generated_cached)
+            raw.startsWith("lyrics_sync_failed") -> context.getString(
+                R.string.lyrics_sync_failed,
+                raw.substringAfter(':').ifBlank { "unknown" }
+            )
+            else -> null
+        }
+        if (message != null) {
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+        viewModel.consumeLyricsSyncMessage()
     }
     val clipboardManager = LocalClipboardManager.current
     val coroutineScope = rememberCoroutineScope()
@@ -805,6 +830,36 @@ fun LyricsView(
                                     modifier = Modifier.testTag("lyrics_lrc_editor_button")
                                 )
                                 DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.lyrics_sync_action)) },
+                                    leadingIcon = {
+                                        if (isLyricsSyncRunning) {
+                                            CircularProgressIndicator(
+                                                progress = { 0f },
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Icon(Icons.Default.AutoFixHigh, contentDescription = null)
+                                        }
+                                    },
+                                    enabled = !isLyricsSyncRunning && isLyricsSyncAvailable,
+                                    onClick = {
+                                        showLyricsMenu = false
+                                        viewModel.syncCurrentLyrics()
+                                    },
+                                    modifier = Modifier.testTag("lyrics_sync_button")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.lyrics_generate_action)) },
+                                    leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null) },
+                                    enabled = !isLyricsSyncRunning && isLyricsSyncAvailable,
+                                    onClick = {
+                                        showLyricsMenu = false
+                                        viewModel.generateLyricsFromAudio()
+                                    },
+                                    modifier = Modifier.testTag("lyrics_generate_button")
+                                )
+                                DropdownMenuItem(
                                     text = { Text(stringResource(R.string.lyrics_share_card_title)) },
                                     leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
                                     onClick = {
@@ -867,6 +922,26 @@ fun LyricsView(
                             }
                         }
                     }
+                }
+            }
+
+            if (isLyricsSyncRunning) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("lyrics_sync_progress"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.lyrics_sync_running),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { lyricsSyncProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
 

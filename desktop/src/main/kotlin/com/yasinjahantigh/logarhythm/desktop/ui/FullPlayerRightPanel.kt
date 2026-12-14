@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -199,6 +200,23 @@ fun RowScope.FullPlayerRightPanel(
                 FullPlayerRightTab.LYRICS -> {
                     val lyr = lyricsState.lyrics
                     val lyricsTargetId = lyricsState.trackId
+                    val syncState2 = container.lyricsSyncController.state.collectAsState().value
+
+                    if (!isRemoteConnect && localTrack != null) {
+                        DesktopLyricsSyncRow(
+                            strings = strings,
+                            state = syncState2,
+                            hasPlainLyrics = lyr != null && !lyr.isEmpty && !lyr.isSynced,
+                            enabled = container.lyricsSyncController.isReady,
+                            onSync = {
+                                scope.launch { container.lyricsSyncController.syncExistingLyrics(localTrack) }
+                            },
+                            onGenerate = {
+                                scope.launch { container.lyricsSyncController.generateLyricsFromAudio(localTrack) }
+                            }
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
 
                     if (lyricsTargetId != null && ((lyr != null && lyr.isSynced) || lyricsState.candidates.size > 1)) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

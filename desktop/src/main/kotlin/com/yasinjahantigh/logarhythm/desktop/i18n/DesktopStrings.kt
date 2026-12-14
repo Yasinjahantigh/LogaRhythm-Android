@@ -114,6 +114,21 @@ interface DesktopStrings {
     val lyricsNotFound: String
     val lyricsOffset: String
     val resetOffset: String
+    // On-device lyrics sync (TinyASR)
+    val lyricsSyncTitle: String
+    val lyricsSyncSubtitle: String
+    val lyricsSyncAction: String
+    val lyricsGenerateAction: String
+    val lyricsSyncRunning: String
+    val lyricsSyncSaved: String
+    val lyricsSyncGenerated: String
+    val lyricsSyncNoText: String
+    val lyricsSyncFailed: String
+    val lyricsSyncModelMissing: String
+    val lyricsSyncNativeMissing: String
+    val lyricsSyncDownloadModel: String
+    val lyricsSyncDownloadingModel: String
+    val lyricsSyncModelReady: String
     val upNext: String
     val clearQueue: String
     val nothingPlaying: String
@@ -435,6 +450,20 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val lyricsNotFound = "No lyrics found for this track."
     override val lyricsOffset = "Timing Offset"
     override val resetOffset = "Reset"
+    override val lyricsSyncTitle = "Lyrics Sync"
+    override val lyricsSyncSubtitle = "Align plain lyrics with the audio on-device using the TinyASR model (Persian + English)."
+    override val lyricsSyncAction = "Sync Lyrics On-Device"
+    override val lyricsGenerateAction = "Generate Lyrics From Audio"
+    override val lyricsSyncRunning = "Syncing lyrics on device..."
+    override val lyricsSyncSaved = "Synced lyrics saved."
+    override val lyricsSyncGenerated = "Generated lyrics saved."
+    override val lyricsSyncNoText = "This track has no lyrics text to sync."
+    override val lyricsSyncFailed = "Lyrics sync failed: %s"
+    override val lyricsSyncModelMissing = "Download the TinyASR model first (Settings > Lyrics Sync)."
+    override val lyricsSyncNativeMissing = "The tinyasr native library is not available on this system."
+    override val lyricsSyncDownloadModel = "Download TinyASR Model"
+    override val lyricsSyncDownloadingModel = "Downloading TinyASR model..."
+    override val lyricsSyncModelReady = "TinyASR model is ready."
     override val upNext = "Up Next"
     override val clearQueue = "Clear Queue"
     override val nothingPlaying = "Select a track to play"
@@ -750,6 +779,20 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val lyricsNotFound = "متن آهنگی برای این قطعه پیدا نشد."
     override val lyricsOffset = "تنظیم زمان‌بندی"
     override val resetOffset = "بازنشانی"
+    override val lyricsSyncTitle = "هم‌زمان‌سازی لیریک"
+    override val lyricsSyncSubtitle = "تطبیق متن لیریک با صدای آهنگ روی خود دستگاه با مدل TinyASR (فارسی + انگلیسی)."
+    override val lyricsSyncAction = "هم‌زمان‌سازی لیریک روی دستگاه"
+    override val lyricsGenerateAction = "ساخت لیریک از صدای آهنگ"
+    override val lyricsSyncRunning = "در حال هم‌زمان‌سازی لیریک روی دستگاه..."
+    override val lyricsSyncSaved = "لیریک هم‌زمان‌شده ذخیره شد."
+    override val lyricsSyncGenerated = "لیریک ساخته‌شده ذخیره شد."
+    override val lyricsSyncNoText = "این آهنگ متن لیریک برای هم‌زمان‌سازی ندارد."
+    override val lyricsSyncFailed = "هم‌زمان‌سازی لیریک ناموفق بود: %s"
+    override val lyricsSyncModelMissing = "ابتدا مدل TinyASR را دانلود کنید (تنظیمات > هم‌زمان‌سازی لیریک)."
+    override val lyricsSyncNativeMissing = "کتابخانه بومی tinyasr روی این سیستم در دسترس نیست."
+    override val lyricsSyncDownloadModel = "دانلود مدل TinyASR"
+    override val lyricsSyncDownloadingModel = "در حال دانلود مدل TinyASR..."
+    override val lyricsSyncModelReady = "مدل TinyASR آماده است."
     override val upNext = "در ادامه صف"
     override val clearQueue = "پاک کردن صف"
     override val nothingPlaying = "آهنگی برای پخش انتخاب کنید"

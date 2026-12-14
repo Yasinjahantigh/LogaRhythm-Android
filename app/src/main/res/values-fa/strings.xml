@@ -1753,6 +1753,32 @@
     <string name="lyric_video_single_line">تک‌خط</string>
     <string name="settings_lyrics_crowdsource_title">اشتراک‌گذاری ناشناس لیریک</string>
     <string name="settings_lyrics_crowdsource_desc">ارسال ناشناس متن آهنگ‌های واردشده/ویرایش‌شده و استفاده از آرشیو لیریک کاربران</string>
+
+    <!-- Lyrics Sync (TinyASR) -->
+    <string name="settings_category_lyrics_sync">همگام‌سازی لیریک</string>
+    <string name="settings_lyrics_sync_title">همگام‌سازی آفلاین متن آهنگ</string>
+    <string name="settings_lyrics_sync_enabled_title">فعال‌سازی همگام‌سازی</string>
+    <string name="settings_lyrics_sync_enabled_desc">به‌صورت خودکار تایم‌استمپ به متن‌های ساده اضافه می‌کند با تشخیص گفتار روی دستگاه (TinyASR). کاملاً آفلاین اجرا می‌شود.</string>
+    <string name="settings_lyrics_sync_fallback_title">تولید لیریک برای آهنگ‌های بدون متن</string>
+    <string name="settings_lyrics_sync_fallback_desc">هنگامی که آهنگ هیچ متنی نداشته باشد، صدا رونویسی می‌شود تا پیش‌نویس همگام‌سازی ساخته شود. نیازمند دانلود مدل است.</string>
+    <string name="settings_lyrics_sync_download_model_title">دانلود مدل TinyASR (~۱۲ مگابایت)</string>
+    <string name="settings_lyrics_sync_download_model_desc">مدل چندزبانه (انگلیسی + فارسی) برای تشخیص گفتار روی دستگاه دانلود می‌شود. فقط یکبار دانلود لازم است.</string>
+    <string name="settings_lyrics_sync_model_downloaded_title">مدل آماده است</string>
+    <string name="settings_lyrics_sync_model_downloaded_desc">مدل TinyASR نصب شده. همگام‌سازی و تولید پیش‌نویس لیریک در دسترس است.</string>
+    <string name="settings_lyrics_sync_model_ready">مدل دانلود شده</string>
+    <string name="settings_lyrics_sync_model_not_downloaded">مدل دانلود نشده</string>
+
+    <!-- Lyrics Sync actions -->
+    <string name="lyrics_sync_action">همگام‌سازی لیریک روی دستگاه</string>
+    <string name="lyrics_generate_action">تولید لیریک از صدای آهنگ</string>
+    <string name="lyrics_sync_running">در حال همگام‌سازی لیریک…</string>
+    <string name="lyrics_sync_saved">لیریک همگام و ذخیره شد</string>
+    <string name="lyrics_sync_cached">لیریک همگام و در حافظه ذخیره شد</string>
+    <string name="lyrics_sync_generated_saved">لیریک از صدا تولید و ذخیره شد</string>
+    <string name="lyrics_sync_generated_cached">لیریک از صدا تولید و در حافظه ذخیره شد</string>
+    <string name="lyrics_sync_no_text">متنی برای این آهنگ پیدا نشد</string>
+    <string name="lyrics_sync_failed">همگام‌سازی لیریک ناموفق بود: %1$s</string>
+
     <string name="settings_reco_consent_title">به بهتر شدن پیشنهادها کمک کن</string>
     <string name="settings_reco_consent_desc">اطلاعات شنیدن (چی می‌گذاری و چه واکنشی داری) به‌صورت ناشناس برای بهترشدن پیشنهادها فرستاده می‌شه. فایل موسیقی و مسیر فایل‌ها ارسال نمی‌شن. هر وقت بخوای می‌تونی خاموشش کنی.</string>
 

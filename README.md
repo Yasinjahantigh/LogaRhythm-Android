@@ -81,6 +81,7 @@ Online tools like music search, lyrics lookup, lyrics translation, Release Radar
 
 ### Lyrics, Translation & Sharing
 - **Lyrics**: Reads embedded tags and local `.lrc` files (including word-level karaoke timing), or fetches synced/plain lyrics from LRCLIB, Genius, NetEase, Kugou, lyrics.ovh, or a custom HTTPS endpoint. Providers are searched in parallel and the first confident match wins; lyrics with the wrong duration are rejected. Includes a line-by-line LRC timestamp editor and timing offset controls.
+- **On-device lyrics sync**: Turns plain, untimed lyrics into time-synced LRC using the lightweight [tinyasr](https://github.com/dkaraush/tinyasr) model (English + Persian) — entirely on the device, no audio uploaded. The model is downloaded from inside the app, and tracks with no lyrics at all can get a draft generated from the audio. Works on both Android and desktop — see [docs/LYRICS_SYNC.md](docs/LYRICS_SYNC.md).
 - **Community lyrics**: Optionally share your manually fixed lyrics anonymously so others can find them when the usual sources come up empty (on by default, can be turned off in Settings).
 - **Free bilingual translation**: Translates lyrics line-by-line and caches them locally without needing an API key, plus a gentle ambient pulse during long instrumental breaks.
 - **Floating lyrics** *(Android)*: A small edge orb with live synced lyrics over other apps, with position, size, and hide-when-paused options.
@@ -143,6 +144,13 @@ cd LogaRhythm-Android
 ```
 
 On Windows, `Build-LogaRhythm.bat` runs the full release build script (`build-release.ps1`) in one go.
+
+### Optional: native tinyasr engine
+
+The on-device lyrics-sync feature needs the tinyasr native library, which is **not** committed to this
+repository. Without it the app still builds and runs — the sync actions just report that the native
+engine is unavailable. See [docs/LYRICS_SYNC.md](docs/LYRICS_SYNC.md#building-the-native-library)
+for the Android (NDK + CMake, `-Ptinyasr.native=true`) and desktop (JNA shared library) build steps.
 
 ## Privacy & Security
 

@@ -32,6 +32,14 @@ Source code is published at:
    - Plus Jakarta Sans, Space Grotesk, Playfair Display, JetBrains Mono
    - Lalezar, Noto Kufi Arabic, Noto Naskh Arabic (Google Fonts)
 
+7. tinyasr (optional on-device lyrics-sync engine)
+   Project: https://github.com/dkaraush/tinyasr
+   Pinned commit: 525b2b7746dc7d08d89227741956cae111c31232
+   License: GNU General Public License v3.0 (GPL-3.0)
+   The engine is not shipped in the repository. Users download the pinned
+   en-fa.tzf.gz / silero_vad.onnx.gz model in-app; the native archive is built
+   from source by the packager (see docs/LYRICS_SYNC.md).
+
 The full GPL-3.0 text is available at https://www.gnu.org/licenses/gpl-3.0.txt
 and bundled inside the application package under assets/licenses/.
 

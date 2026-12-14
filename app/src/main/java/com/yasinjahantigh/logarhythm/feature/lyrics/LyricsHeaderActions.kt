@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ManageSearch
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.FormatLineSpacing
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PictureInPictureAlt
@@ -82,6 +84,10 @@ fun LyricsHeaderActions(
     onOffset: () -> Unit,
     onTapToSync: () -> Unit,
     onOpenLrcEditor: () -> Unit,
+    isLyricsSyncRunning: Boolean = false,
+    isLyricsSyncAvailable: Boolean = true,
+    onSyncLyrics: () -> Unit = {},
+    onGenerateLyrics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var localShowTranslateMenu by remember { mutableStateOf(showTranslateMenu) }
@@ -339,6 +345,36 @@ fun LyricsHeaderActions(
                             onOpenLrcEditor()
                         },
                         modifier = Modifier.testTag("lyrics_lrc_editor_button")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.lyrics_sync_action)) },
+                        leadingIcon = {
+                            if (isLyricsSyncRunning) {
+                                CircularProgressIndicator(
+                                    progress = { 0f },
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.Default.AutoFixHigh, contentDescription = null)
+                            }
+                        },
+                        enabled = !isLyricsSyncRunning && isLyricsSyncAvailable,
+                        onClick = {
+                            localShowLyricsMenu = false
+                            onSyncLyrics()
+                        },
+                        modifier = Modifier.testTag("lyrics_sync_button")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.lyrics_generate_action)) },
+                        leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null) },
+                        enabled = !isLyricsSyncRunning && isLyricsSyncAvailable,
+                        onClick = {
+                            localShowLyricsMenu = false
+                            onGenerateLyrics()
+                        },
+                        modifier = Modifier.testTag("lyrics_generate_button")
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.lyrics_share_card_title)) },

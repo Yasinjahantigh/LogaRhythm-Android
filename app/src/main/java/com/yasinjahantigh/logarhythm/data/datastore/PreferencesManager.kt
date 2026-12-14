@@ -162,6 +162,11 @@ class PreferencesManager @Inject constructor(
     private val keyBassBoostStrength = intPreferencesKey("key_bass_boost_strength")
     private val keyVirtualizerStrength = intPreferencesKey("key_virtualizer_strength")
 
+    // ---- Lyrics Sync (TinyASR) ----------------------------------------------------------------
+    private val keyLyricsSyncEnabled = booleanPreferencesKey("key_lyrics_sync_enabled")
+    private val keyLyricsSyncFallbackEnabled = booleanPreferencesKey("key_lyrics_sync_fallback_enabled")
+    private val keyTinyasrModelDownloaded = booleanPreferencesKey("key_tinyasr_model_downloaded")
+    private val keyTinyasrModelPath = stringPreferencesKey("key_tinyasr_model_path")
 
     /** App locale override: "system", "en", or "fa". */
     val appLanguage: Flow<String> = dataStore.data.map { preferences ->
@@ -779,6 +784,21 @@ class PreferencesManager @Inject constructor(
     val deviceAutoEqEnabled: Flow<Boolean> = dataStore.data.map { it[keyDeviceAutoEq] ?: true }.distinctUntilChanged()
     /** Extra vertical spacing between lyrics lines, in dp (4..32, default 12). */
     val lyricsLineSpacing: Flow<Float> = dataStore.data.map { (it[keyLyricsLineSpacing] ?: 12f).coerceIn(4f, 32f) }.distinctUntilChanged()
+
+    // ---- Lyrics Sync (TinyASR) ----------------------------------------------------------------
+    /** Whether on-device lyrics sync using TinyASR is enabled. */
+    val isLyricsSyncEnabled: Flow<Boolean> = dataStore.data.map { it[keyLyricsSyncEnabled] ?: false }.distinctUntilChanged()
+    /** Whether fallback auto-sync for songs without lyrics is enabled. */
+    val isLyricsSyncFallbackEnabled: Flow<Boolean> = dataStore.data.map { it[keyLyricsSyncFallbackEnabled] ?: false }.distinctUntilChanged()
+    /** Whether the TinyASR model has been downloaded. */
+    val isTinyasrModelDownloaded: Flow<Boolean> = dataStore.data.map { it[keyTinyasrModelDownloaded] ?: false }.distinctUntilChanged()
+    /** Path to the downloaded TinyASR model directory. */
+    val tinyasrModelPath: Flow<String?> = dataStore.data.map { it[keyTinyasrModelPath]?.takeIf { it.isNotBlank() } }.distinctUntilChanged()
+
+    suspend fun setLyricsSyncEnabled(enabled: Boolean) { dataStore.edit { it[keyLyricsSyncEnabled] = enabled } }
+    suspend fun setLyricsSyncFallbackEnabled(enabled: Boolean) { dataStore.edit { it[keyLyricsSyncFallbackEnabled] = enabled } }
+    suspend fun setTinyasrModelDownloaded(downloaded: Boolean) { dataStore.edit { it[keyTinyasrModelDownloaded] = downloaded } }
+    suspend fun setTinyasrModelPath(path: String?) { dataStore.edit { prefs -> if (path.isNullOrBlank()) prefs.remove(keyTinyasrModelPath) else prefs[keyTinyasrModelPath] = path } }
 
     suspend fun setPrivateSession(enabled: Boolean) { dataStore.edit { it[keyPrivateSession] = enabled } }
     suspend fun setDoubleTapSeek(enabled: Boolean) { dataStore.edit { it[keyDoubleTapSeek] = enabled } }
