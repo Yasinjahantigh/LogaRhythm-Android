@@ -200,8 +200,7 @@ class LyricsViewModel @Inject constructor(
                 _isLyricsSyncRunning,
                 _isLoading
             ) { track, lyrics, promptsEnabled, isRunning, isLoading ->
-                val hasUnsyncedLyrics = track?.sourceType == SourceType.LOCAL &&
-                    track.uri.isNotBlank() && lyrics != null && !lyrics.isEmpty && !lyrics.isSynced
+                val hasUnsyncedLyrics = lyrics != null && !lyrics.isEmpty && !lyrics.isSynced
                 PromptUpdate(track, hasUnsyncedLyrics, promptsEnabled, isRunning || isLoading)
             }.collect { update ->
                 val active = _lyricsSyncPrompt.value
@@ -236,7 +235,11 @@ class LyricsViewModel @Inject constructor(
     fun requestLyricsSyncPrompt() {
         val track = currentTrack.value ?: return
         val lyrics = currentLyrics.value ?: return
-        if (track.sourceType != SourceType.LOCAL || track.uri.isBlank() || lyrics.isEmpty || lyrics.isSynced) return
+        if (lyrics.isEmpty || lyrics.isSynced) return
+        if (track.id.isBlank()) return
+        if (track.sourceType != SourceType.LOCAL || track.uri.isBlank()) {
+            _lyricsSyncMessage.value = "lyrics_sync_no_local_audio"
+        }
         _lyricsSyncPrompt.value = LyricsSyncPrompt(track.id, track.title, lyricsSyncManager.isModelAvailable)
     }
 
@@ -558,6 +561,10 @@ class LyricsViewModel @Inject constructor(
     fun generateLyricsFromAudio(targetTrack: Track? = currentTrack.value) {
         val track = targetTrack ?: return
         if (_isLyricsSyncRunning.value) return
+        if (track.sourceType != SourceType.LOCAL || track.uri.isBlank()) {
+            _lyricsSyncMessage.value = "lyrics_sync_no_local_audio"
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _isLyricsSyncRunning.value = true
             _lyricsSyncProgress.value = 0f

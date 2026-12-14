@@ -881,7 +881,7 @@ fun LyricsView(
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.lyrics_generate_action)) },
                                     leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null) },
-                                    enabled = !isLyricsSyncRunning && isLyricsSyncAvailable,
+                                    enabled = !isLyricsSyncRunning,
                                     onClick = {
                                         showLyricsMenu = false
                                         viewModel.generateLyricsFromAudio()
