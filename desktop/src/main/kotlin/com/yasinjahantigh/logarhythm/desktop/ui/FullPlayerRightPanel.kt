@@ -82,6 +82,8 @@ import com.yasinjahantigh.logarhythm.desktop.sync.DesktopSyncState
 import com.yasinjahantigh.logarhythm.desktop.theme.DesktopOverlayPalette
 import com.yasinjahantigh.logarhythm.desktop.theme.DesktopRadii
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsInstrumentalDetector
+import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncPrompt
+import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncPromptPolicy
 import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.sync.SyncDeviceSnapshot
@@ -126,6 +128,8 @@ fun RowScope.FullPlayerRightPanel(
 ) {
     val scope = rememberCoroutineScope()
     var showClearQueueConfirm by remember { mutableStateOf(false) }
+    var lyricsSyncPrompt by remember { mutableStateOf<LyricsSyncPrompt?>(null) }
+    val lyricsSyncPromptPolicy = remember { LyricsSyncPromptPolicy() }
 
     val activeJam = syncState.activeJam
     val remoteLs = controlledRemotePeer?.listeningState
@@ -201,15 +205,69 @@ fun RowScope.FullPlayerRightPanel(
                     val lyr = lyricsState.lyrics
                     val lyricsTargetId = lyricsState.trackId
                     val syncState2 = container.lyricsSyncController.state.collectAsState().value
+                    val hasUnsyncedLyrics = !isRemoteConnect &&
+                        localTrack?.sourceType == SourceType.LOCAL && localTrack.uri.isNotBlank() &&
+                        lyricsTargetId == localTrack.id && lyr != null && !lyr.isEmpty && !lyr.isSynced
+
+                    LaunchedEffect(
+                        localTrack?.id,
+                        hasUnsyncedLyrics,
+                        lyricsState.isLoading,
+                        syncState2.isRunning,
+                        settings.lyricsSyncPromptEnabled
+                    ) {
+                        if (lyricsSyncPrompt?.trackId != localTrack?.id || !hasUnsyncedLyrics) {
+                            lyricsSyncPrompt = null
+                        }
+                        val track = localTrack
+                        if (track != null && lyricsSyncPromptPolicy.shouldOffer(
+                                trackId = track.id,
+                                hasUnsyncedLyrics = hasUnsyncedLyrics,
+                                promptsEnabled = settings.lyricsSyncPromptEnabled,
+                                isBusy = lyricsState.isLoading || syncState2.isRunning
+                            )
+                        ) {
+                            lyricsSyncPrompt = LyricsSyncPrompt(
+                                track.id,
+                                track.title,
+                                syncState2.isModelAvailable
+                            )
+                        }
+                    }
+
+                    lyricsSyncPrompt?.let { prompt ->
+                        DesktopLyricsSyncDialog(
+                            strings = strings,
+                            prompt = prompt,
+                            onConfirm = {
+                                val track = localTrack?.takeIf { it.id == prompt.trackId }
+                                lyricsSyncPrompt = null
+                                if (track != null) {
+                                    scope.launch { container.lyricsSyncController.downloadModelAndSync(track) }
+                                }
+                            },
+                            onDismiss = { lyricsSyncPrompt = null },
+                            onNeverShowAgain = {
+                                lyricsSyncPrompt = null
+                                container.settingsStore.update { it.copy(lyricsSyncPromptEnabled = false) }
+                            }
+                        )
+                    }
 
                     if (!isRemoteConnect && localTrack != null) {
                         DesktopLyricsSyncRow(
                             strings = strings,
                             state = syncState2,
-                            hasPlainLyrics = lyr != null && !lyr.isEmpty && !lyr.isSynced,
-                            enabled = container.lyricsSyncController.isReady,
+                            hasPlainLyrics = hasUnsyncedLyrics,
+                            enabled = syncState2.isNativeEngineAvailable,
                             onSync = {
-                                scope.launch { container.lyricsSyncController.syncExistingLyrics(localTrack) }
+                                if (hasUnsyncedLyrics) {
+                                    lyricsSyncPrompt = LyricsSyncPrompt(
+                                        localTrack.id,
+                                        localTrack.title,
+                                        syncState2.isModelAvailable
+                                    )
+                                }
                             },
                             onGenerate = {
                                 scope.launch { container.lyricsSyncController.generateLyricsFromAudio(localTrack) }

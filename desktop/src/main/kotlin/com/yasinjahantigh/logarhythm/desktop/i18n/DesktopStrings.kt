@@ -124,9 +124,19 @@ interface DesktopStrings {
     val lyricsSyncGenerated: String
     val lyricsSyncNoText: String
     val lyricsSyncFailed: String
+    val lyricsSyncDownloadFailed: String
     val lyricsSyncModelMissing: String
     val lyricsSyncNativeMissing: String
     val lyricsSyncDownloadModel: String
+    val lyricsSyncPromptTitle: String
+    val lyricsSyncPromptMessage: String
+    val lyricsSyncPromptDownloadNote: String
+    val lyricsSyncPromptConfirmDownload: String
+    val lyricsSyncPromptConfirmSync: String
+    val lyricsSyncPromptLater: String
+    val lyricsSyncPromptNever: String
+    val lyricsSyncPromptSettings: String
+    val lyricsSyncPromptSettingsDesc: String
     val lyricsSyncDownloadingModel: String
     val lyricsSyncModelReady: String
     val upNext: String
@@ -459,9 +469,19 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val lyricsSyncGenerated = "Generated lyrics saved."
     override val lyricsSyncNoText = "This track has no lyrics text to sync."
     override val lyricsSyncFailed = "Lyrics sync failed: %s"
+    override val lyricsSyncDownloadFailed = "The speech model could not be downloaded. Check your connection and try again."
     override val lyricsSyncModelMissing = "Download the TinyASR model first (Settings > Lyrics Sync)."
     override val lyricsSyncNativeMissing = "The tinyasr native library is not available on this system."
     override val lyricsSyncDownloadModel = "Download TinyASR Model"
+    override val lyricsSyncPromptTitle = "Bring these lyrics to life?"
+    override val lyricsSyncPromptMessage = "This song has lyrics without timestamps. Match them to the music on this device while keeping your original text intact."
+    override val lyricsSyncPromptDownloadNote = "One-time model download: about 32 MB. After that, synchronization works offline."
+    override val lyricsSyncPromptConfirmDownload = "Download & sync"
+    override val lyricsSyncPromptConfirmSync = "Sync now"
+    override val lyricsSyncPromptLater = "Not now"
+    override val lyricsSyncPromptNever = "Don’t show again"
+    override val lyricsSyncPromptSettings = "Unsynced lyrics suggestions"
+    override val lyricsSyncPromptSettingsDesc = "Show a sync offer when a song has lyrics without timestamps."
     override val lyricsSyncDownloadingModel = "Downloading TinyASR model..."
     override val lyricsSyncModelReady = "TinyASR model is ready."
     override val upNext = "Up Next"
@@ -788,9 +808,19 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val lyricsSyncGenerated = "لیریک ساخته‌شده ذخیره شد."
     override val lyricsSyncNoText = "این آهنگ متن لیریک برای هم‌زمان‌سازی ندارد."
     override val lyricsSyncFailed = "هم‌زمان‌سازی لیریک ناموفق بود: %s"
+    override val lyricsSyncDownloadFailed = "مدل گفتار دانلود نشد. اتصال اینترنت را بررسی کن و دوباره تلاش کن."
     override val lyricsSyncModelMissing = "ابتدا مدل TinyASR را دانلود کنید (تنظیمات > هم‌زمان‌سازی لیریک)."
     override val lyricsSyncNativeMissing = "کتابخانه بومی tinyasr روی این سیستم در دسترس نیست."
     override val lyricsSyncDownloadModel = "دانلود مدل TinyASR"
+    override val lyricsSyncPromptTitle = "لیریک را با موسیقی سینک کنیم؟"
+    override val lyricsSyncPromptMessage = "متن این آهنگ تایم‌استمپ ندارد. آن را روی همین دستگاه با موسیقی تطبیق بده؛ متن اصلی دست‌نخورده می‌ماند."
+    override val lyricsSyncPromptDownloadNote = "فقط بار اول دانلود حدود ۳۲ مگابایت مدل لازم است؛ بعد از آن سینک آفلاین انجام می‌شود."
+    override val lyricsSyncPromptConfirmDownload = "دانلود و سینک"
+    override val lyricsSyncPromptConfirmSync = "شروع سینک"
+    override val lyricsSyncPromptLater = "فعلاً نه"
+    override val lyricsSyncPromptNever = "دیگر نشان نده"
+    override val lyricsSyncPromptSettings = "پیشنهاد سینک برای لیریک ساده"
+    override val lyricsSyncPromptSettingsDesc = "وقتی متن آهنگ تایم‌استمپ ندارد، پیشنهاد سینک نمایش داده شود."
     override val lyricsSyncDownloadingModel = "در حال دانلود مدل TinyASR..."
     override val lyricsSyncModelReady = "مدل TinyASR آماده است."
     override val upNext = "در ادامه صف"

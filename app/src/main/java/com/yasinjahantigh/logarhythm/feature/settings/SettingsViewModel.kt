@@ -448,8 +448,10 @@ class SettingsViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val isLyricsSyncFallbackEnabled: StateFlow<Boolean> = preferencesManager.isLyricsSyncFallbackEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
-    val isTinyasrModelDownloaded: StateFlow<Boolean> = preferencesManager.isTinyasrModelDownloaded
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val isLyricsSyncPromptEnabled: StateFlow<Boolean> = preferencesManager.isLyricsSyncPromptEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val isTinyasrModelDownloaded: StateFlow<Boolean> = lyricsSyncManager.modelAvailability
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), lyricsSyncManager.isModelAvailable)
     val tinyasrModelPath: StateFlow<String?> = preferencesManager.tinyasrModelPath
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
@@ -612,6 +614,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setLyricsSyncFallbackEnabled(enabled: Boolean) {
         viewModelScope.launch { preferencesManager.setLyricsSyncFallbackEnabled(enabled) }
+    }
+
+    fun setLyricsSyncPromptEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesManager.setLyricsSyncPromptEnabled(enabled) }
     }
 
     fun downloadTinyasrModel() {

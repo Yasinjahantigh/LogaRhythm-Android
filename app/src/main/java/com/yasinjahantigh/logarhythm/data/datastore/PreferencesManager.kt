@@ -165,6 +165,7 @@ class PreferencesManager @Inject constructor(
     // ---- Lyrics Sync (TinyASR) ----------------------------------------------------------------
     private val keyLyricsSyncEnabled = booleanPreferencesKey("key_lyrics_sync_enabled")
     private val keyLyricsSyncFallbackEnabled = booleanPreferencesKey("key_lyrics_sync_fallback_enabled")
+    private val keyLyricsSyncPromptEnabled = booleanPreferencesKey("key_lyrics_sync_prompt_enabled")
     private val keyTinyasrModelDownloaded = booleanPreferencesKey("key_tinyasr_model_downloaded")
     private val keyTinyasrModelPath = stringPreferencesKey("key_tinyasr_model_path")
 
@@ -790,6 +791,7 @@ class PreferencesManager @Inject constructor(
     val isLyricsSyncEnabled: Flow<Boolean> = dataStore.data.map { it[keyLyricsSyncEnabled] ?: false }.distinctUntilChanged()
     /** Whether fallback auto-sync for songs without lyrics is enabled. */
     val isLyricsSyncFallbackEnabled: Flow<Boolean> = dataStore.data.map { it[keyLyricsSyncFallbackEnabled] ?: false }.distinctUntilChanged()
+    val isLyricsSyncPromptEnabled: Flow<Boolean> = dataStore.data.map { it[keyLyricsSyncPromptEnabled] ?: true }.distinctUntilChanged()
     /** Whether the TinyASR model has been downloaded. */
     val isTinyasrModelDownloaded: Flow<Boolean> = dataStore.data.map { it[keyTinyasrModelDownloaded] ?: false }.distinctUntilChanged()
     /** Path to the downloaded TinyASR model directory. */
@@ -797,6 +799,7 @@ class PreferencesManager @Inject constructor(
 
     suspend fun setLyricsSyncEnabled(enabled: Boolean) { dataStore.edit { it[keyLyricsSyncEnabled] = enabled } }
     suspend fun setLyricsSyncFallbackEnabled(enabled: Boolean) { dataStore.edit { it[keyLyricsSyncFallbackEnabled] = enabled } }
+    suspend fun setLyricsSyncPromptEnabled(enabled: Boolean) { dataStore.edit { it[keyLyricsSyncPromptEnabled] = enabled } }
     suspend fun setTinyasrModelDownloaded(downloaded: Boolean) { dataStore.edit { it[keyTinyasrModelDownloaded] = downloaded } }
     suspend fun setTinyasrModelPath(path: String?) { dataStore.edit { prefs -> if (path.isNullOrBlank()) prefs.remove(keyTinyasrModelPath) else prefs[keyTinyasrModelPath] = path } }
 

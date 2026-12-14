@@ -31,8 +31,7 @@ import com.yasinjahantigh.logarhythm.desktop.lyrics.DesktopLyricsSyncState
  * On-device lyrics-sync controls shown in the full-player lyrics tab.
  *
  * "Sync" aligns the existing plain lyrics with the audio; "Generate" is the fallback for tracks
- * that have no lyrics at all. Both are disabled until the TinyASR model and the native library
- * are available.
+ * that have no lyrics at all. Sync can download a missing model; generation requires a ready model.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -61,11 +60,11 @@ fun DesktopLyricsSyncRow(
                     Icon(Icons.Filled.AutoFixHigh, null, modifier = Modifier.size(18.dp))
                 }
                 Spacer(Modifier.width(6.dp))
-                Text(strings.lyricsSyncAction)
+                Text(if (state.isModelAvailable) strings.lyricsSyncAction else strings.lyricsSyncPromptConfirmDownload)
             }
             OutlinedButton(
                 onClick = onGenerate,
-                enabled = enabled && !state.isRunning,
+                enabled = enabled && state.isModelAvailable && !state.isRunning,
                 modifier = Modifier.testTag("lyrics_generate_button")
             ) {
                 Icon(Icons.Filled.GraphicEq, null, modifier = Modifier.size(18.dp))
@@ -95,6 +94,7 @@ fun DesktopLyricsSyncRow(
 fun lyricsSyncMessageText(strings: DesktopStrings, message: String): String = when {
     message.isBlank() -> ""
     message == "no_text" -> strings.lyricsSyncNoText
+    message == "download_failed" -> strings.lyricsSyncDownloadFailed
     message == "not_found" -> strings.lyricsNotFound
     else -> strings.lyricsSyncFailed.replace("%s", message)
 }

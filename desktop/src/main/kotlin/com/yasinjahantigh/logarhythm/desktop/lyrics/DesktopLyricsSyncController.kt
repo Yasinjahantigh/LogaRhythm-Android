@@ -52,9 +52,37 @@ class DesktopLyricsSyncController(
         return ok
     }
 
+    /** Downloads the pretrained model when needed, then immediately aligns the current lyrics. */
+    suspend fun downloadModelAndSync(track: Track): Boolean {
+        if (_state.value.isRunning) return false
+        val needsDownload = !syncManager.isModelAvailable
+        return runSync {
+            if (needsDownload) {
+                val downloaded = downloadModel { ratio -> publishProgress(ratio * 0.2f) }
+                if (!downloaded) {
+                    _state.value = _state.value.copy(message = "download_failed")
+                    return@runSync false
+                }
+            }
+            syncExistingLyrics(
+                track = track,
+                progressOffset = if (needsDownload) 0.2f else 0f,
+                progressScale = if (needsDownload) 0.8f else 1f
+            )
+        }
+    }
+
     /** Aligns the track's existing plain lyrics with its audio and stores the LRC. */
     suspend fun syncExistingLyrics(track: Track): Boolean {
         if (_state.value.isRunning) return false
+        return runSync { syncExistingLyrics(track, progressOffset = 0f, progressScale = 1f) }
+    }
+
+    private suspend fun syncExistingLyrics(
+        track: Track,
+        progressOffset: Float,
+        progressScale: Float
+    ): Boolean {
         val plain = withContext(Dispatchers.IO) {
             val record = database.getLyricsRecord(track.id)
             record?.lyrics?.plainText?.takeIf { it.isNotBlank() }
@@ -65,25 +93,27 @@ class DesktopLyricsSyncController(
             _state.value = _state.value.copy(message = "no_text")
             return false
         }
-        return runSync {
-            when (val result = syncManager.syncExistingLyrics(track, plain) { ratio -> publishProgress(ratio) }) {
-                is LyricsSyncResult.Success -> {
-                    withContext(Dispatchers.IO) {
-                        database.saveLyrics(
-                            trackId = track.id,
-                            lrcText = result.lrcContent,
-                            plainText = plain,
-                            source = "tinyasr_sync",
-                            offsetMs = 0L
-                        )
-                    }
-                    onLyricsSaved(track)
-                    true
+        return when (
+            val result = syncManager.syncExistingLyrics(track, plain) { ratio ->
+                publishProgress(progressOffset + ratio * progressScale)
+            }
+        ) {
+            is LyricsSyncResult.Success -> {
+                withContext(Dispatchers.IO) {
+                    database.saveLyrics(
+                        trackId = track.id,
+                        lrcText = result.lrcContent,
+                        plainText = plain,
+                        source = "tinyasr_sync",
+                        offsetMs = 0L
+                    )
                 }
-                is LyricsSyncResult.Failure -> {
-                    _state.value = _state.value.copy(message = result.error)
-                    false
-                }
+                onLyricsSaved(track)
+                true
+            }
+            is LyricsSyncResult.Failure -> {
+                _state.value = _state.value.copy(message = result.error)
+                false
             }
         }
     }

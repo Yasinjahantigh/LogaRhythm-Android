@@ -774,6 +774,7 @@ private fun DesktopLyricsSyncSettingsCard(container: DesktopAppContainer) {
     val strings = LocalDesktopStrings.current
     val scope = rememberCoroutineScope()
     val syncState by container.lyricsSyncController.state.collectAsState()
+    val settings by container.settingsStore.settings.collectAsState()
     var isDownloading by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableStateOf(0f) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -801,6 +802,16 @@ private fun DesktopLyricsSyncSettingsCard(container: DesktopAppContainer) {
                 }
             }
 
+            SyncSettingToggleRow(
+                label = strings.lyricsSyncPromptSettings,
+                subtitle = strings.lyricsSyncPromptSettingsDesc,
+                checked = settings.lyricsSyncPromptEnabled,
+                onCheckedChange = { enabled ->
+                    container.settingsStore.update { it.copy(lyricsSyncPromptEnabled = enabled) }
+                },
+                modifier = Modifier.testTag("desktop_lyrics_sync_prompt_switch")
+            )
+
             if (syncState.isModelAvailable) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -821,7 +832,7 @@ private fun DesktopLyricsSyncSettingsCard(container: DesktopAppContainer) {
                         scope.launch {
                             val ok = container.lyricsSyncController.downloadModel { ratio -> downloadProgress = ratio }
                             isDownloading = false
-                            statusMessage = if (ok) strings.lyricsSyncModelReady else strings.lyricsSyncFailed.replace("%s", "download")
+                            statusMessage = if (ok) strings.lyricsSyncModelReady else strings.lyricsSyncDownloadFailed
                         }
                     },
                     enabled = !isDownloading,

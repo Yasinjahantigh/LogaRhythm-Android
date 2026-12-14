@@ -174,6 +174,7 @@ fun SettingsScreen(
     val isTestingSources by viewModel.isTestingSources.collectAsStateWithLifecycle()
     val isLyricsSyncEnabled by viewModel.isLyricsSyncEnabled.collectAsStateWithLifecycle()
     val isLyricsSyncFallbackEnabled by viewModel.isLyricsSyncFallbackEnabled.collectAsStateWithLifecycle()
+    val isLyricsSyncPromptEnabled by viewModel.isLyricsSyncPromptEnabled.collectAsStateWithLifecycle()
     val isTinyasrModelDownloaded by viewModel.isTinyasrModelDownloaded.collectAsStateWithLifecycle()
     val tinyasrDownloadProgress by viewModel.tinyasrDownloadProgress.collectAsStateWithLifecycle()
     val isDownloadingModel by viewModel.isDownloadingModel.collectAsStateWithLifecycle()
@@ -1291,6 +1292,15 @@ fun SettingsScreen(
                                         onCheckedChange = viewModel::setLyricsSyncEnabled,
                                         rowTag = "settings_lyrics_sync_enabled_item",
                                         switchTag = "settings_lyrics_sync_enabled_switch"
+                                    )
+                                    SettingsSwitchItem(
+                                        title = stringResource(R.string.settings_lyrics_sync_prompt_title),
+                                        subtitle = stringResource(R.string.settings_lyrics_sync_prompt_desc),
+                                        icon = Icons.Filled.Lyrics,
+                                        checked = isLyricsSyncPromptEnabled,
+                                        onCheckedChange = viewModel::setLyricsSyncPromptEnabled,
+                                        rowTag = "settings_lyrics_sync_prompt_item",
+                                        switchTag = "settings_lyrics_sync_prompt_switch"
                                     )
                                     SettingsSwitchItem(
                                         title = stringResource(R.string.settings_lyrics_sync_fallback_title),

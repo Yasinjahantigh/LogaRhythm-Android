@@ -1761,7 +1761,9 @@
     <string name="settings_lyrics_sync_enabled_desc">به‌صورت خودکار تایم‌استمپ به متن‌های ساده اضافه می‌کند با تشخیص گفتار روی دستگاه (TinyASR). کاملاً آفلاین اجرا می‌شود.</string>
     <string name="settings_lyrics_sync_fallback_title">تولید لیریک برای آهنگ‌های بدون متن</string>
     <string name="settings_lyrics_sync_fallback_desc">هنگامی که آهنگ هیچ متنی نداشته باشد، صدا رونویسی می‌شود تا پیش‌نویس همگام‌سازی ساخته شود. نیازمند دانلود مدل است.</string>
-    <string name="settings_lyrics_sync_download_model_title">دانلود مدل TinyASR (~۱۲ مگابایت)</string>
+    <string name="settings_lyrics_sync_prompt_title">پیشنهاد سینک برای لیریک ساده</string>
+    <string name="settings_lyrics_sync_prompt_desc">وقتی متن آهنگ تایم‌استمپ ندارد، پیشنهاد سینک نمایش داده شود.</string>
+    <string name="settings_lyrics_sync_download_model_title">دانلود مدل TinyASR (~۳۲ مگابایت)</string>
     <string name="settings_lyrics_sync_download_model_desc">مدل چندزبانه (انگلیسی + فارسی) برای تشخیص گفتار روی دستگاه دانلود می‌شود. فقط یکبار دانلود لازم است.</string>
     <string name="settings_lyrics_sync_model_downloaded_title">مدل آماده است</string>
     <string name="settings_lyrics_sync_model_downloaded_desc">مدل TinyASR نصب شده. همگام‌سازی و تولید پیش‌نویس لیریک در دسترس است.</string>
@@ -1778,6 +1780,17 @@
     <string name="lyrics_sync_generated_cached">لیریک از صدا تولید و در حافظه ذخیره شد</string>
     <string name="lyrics_sync_no_text">متنی برای این آهنگ پیدا نشد</string>
     <string name="lyrics_sync_failed">همگام‌سازی لیریک ناموفق بود: %1$s</string>
+    <string name="lyrics_sync_download_failed">دانلود مدل انجام نشد. اتصال اینترنت را بررسی کن و دوباره تلاش کن.</string>
+    <string name="lyrics_sync_downloading">در حال دانلود مدل تشخیص گفتار…</string>
+    <string name="lyrics_sync_prompt_title">لیریک را با موسیقی سینک کنیم؟</string>
+    <string name="lyrics_sync_prompt_message">متن «%1$s» تایم‌استمپ ندارد. می‌توانیم آن را روی همین دستگاه با موسیقی تطبیق بدهیم؛ متن اصلی تو دست‌نخورده می‌ماند.</string>
+    <string name="lyrics_sync_prompt_download_note">فقط بار اول دانلود حدود ۳۲ مگابایت مدل لازم است؛ بعد از آن سینک آفلاین انجام می‌شود.</string>
+    <string name="lyrics_sync_prompt_confirm_download">دانلود و سینک</string>
+    <string name="lyrics_sync_prompt_confirm_sync">شروع سینک</string>
+    <string name="lyrics_sync_prompt_later">فعلاً نه</string>
+    <string name="lyrics_sync_prompt_never">دیگر نشان نده</string>
+    <string name="lyrics_sync_inline_download">دانلود مدل و سینک لیریک</string>
+    <string name="lyrics_sync_inline_ready">سینک این لیریک</string>
 
     <string name="settings_reco_consent_title">به بهتر شدن پیشنهادها کمک کن</string>
     <string name="settings_reco_consent_desc">اطلاعات شنیدن (چی می‌گذاری و چه واکنشی داری) به‌صورت ناشناس برای بهترشدن پیشنهادها فرستاده می‌شه. فایل موسیقی و مسیر فایل‌ها ارسال نمی‌شن. هر وقت بخوای می‌تونی خاموشش کنی.</string>

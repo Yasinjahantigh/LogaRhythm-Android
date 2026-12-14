@@ -294,8 +294,56 @@ fun LyricsView(
     val translationFailed by viewModel.translationFailed.collectAsStateWithLifecycle()
     val isLyricsSyncRunning by viewModel.isLyricsSyncRunning.collectAsStateWithLifecycle()
     val isLyricsSyncAvailable by viewModel.isLyricsSyncAvailable.collectAsStateWithLifecycle()
+    val isLyricsSyncModelAvailable by viewModel.isLyricsSyncModelAvailable.collectAsStateWithLifecycle()
     val lyricsSyncProgress by viewModel.lyricsSyncProgress.collectAsStateWithLifecycle()
     val lyricsSyncMessage by viewModel.lyricsSyncMessage.collectAsStateWithLifecycle()
+    val isLyricsSyncModelDownloading by viewModel.isLyricsSyncModelDownloading.collectAsStateWithLifecycle()
+    val lyricsSyncPrompt by viewModel.lyricsSyncPrompt.collectAsStateWithLifecycle()
+
+    lyricsSyncPrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissLyricsSyncPrompt() },
+            icon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null) },
+            title = { Text(stringResource(R.string.lyrics_sync_prompt_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.lyrics_sync_prompt_message, prompt.trackTitle))
+                    if (!prompt.isModelAvailable) {
+                        Text(
+                            text = stringResource(R.string.lyrics_sync_prompt_download_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(
+                        onClick = { viewModel.dismissLyricsSyncPrompt(permanently = true) },
+                        modifier = Modifier.testTag("lyrics_sync_prompt_never")
+                    ) {
+                        Text(stringResource(R.string.lyrics_sync_prompt_never))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::confirmLyricsSyncPrompt,
+                    modifier = Modifier.testTag("lyrics_sync_prompt_confirm")
+                ) {
+                    Text(
+                        stringResource(
+                            if (prompt.isModelAvailable) R.string.lyrics_sync_prompt_confirm_sync
+                            else R.string.lyrics_sync_prompt_confirm_download
+                        )
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissLyricsSyncPrompt() }) {
+                    Text(stringResource(R.string.lyrics_sync_prompt_later))
+                }
+            },
+            modifier = Modifier.testTag("lyrics_sync_prompt_dialog")
+        )
+    }
 
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var showLineSpacingDialog by remember { mutableStateOf(false) }
@@ -346,6 +394,7 @@ fun LyricsView(
         val raw = lyricsSyncMessage ?: return@LaunchedEffect
         val message = when {
             raw == "lyrics_sync_no_text" -> context.getString(R.string.lyrics_sync_no_text)
+            raw == "lyrics_sync_download_failed" -> context.getString(R.string.lyrics_sync_download_failed)
             raw == "lyrics_sync_saved" -> context.getString(R.string.lyrics_sync_saved)
             raw == "lyrics_sync_cached" -> context.getString(R.string.lyrics_sync_cached)
             raw == "lyrics_sync_generated_saved" -> context.getString(R.string.lyrics_sync_generated_saved)
@@ -830,26 +879,6 @@ fun LyricsView(
                                     modifier = Modifier.testTag("lyrics_lrc_editor_button")
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.lyrics_sync_action)) },
-                                    leadingIcon = {
-                                        if (isLyricsSyncRunning) {
-                                            CircularProgressIndicator(
-                                                progress = { 0f },
-                                                modifier = Modifier.size(18.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                        } else {
-                                            Icon(Icons.Default.AutoFixHigh, contentDescription = null)
-                                        }
-                                    },
-                                    enabled = !isLyricsSyncRunning && isLyricsSyncAvailable,
-                                    onClick = {
-                                        showLyricsMenu = false
-                                        viewModel.syncCurrentLyrics()
-                                    },
-                                    modifier = Modifier.testTag("lyrics_sync_button")
-                                )
-                                DropdownMenuItem(
                                     text = { Text(stringResource(R.string.lyrics_generate_action)) },
                                     leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null) },
                                     enabled = !isLyricsSyncRunning && isLyricsSyncAvailable,
@@ -925,6 +954,29 @@ fun LyricsView(
                 }
             }
 
+            if (!isLyricsSyncRunning &&
+                currentTrack?.sourceType == com.yasinjahantigh.logarhythm.domain.model.SourceType.LOCAL &&
+                currentTrack?.uri?.isNotBlank() == true &&
+                lyrics?.let { !it.isEmpty && !it.isSynced } == true
+            ) {
+                FilledTonalButton(
+                    onClick = viewModel::requestLyricsSyncPrompt,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("lyrics_sync_inline_button")
+                ) {
+                    Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        stringResource(
+                            if (isLyricsSyncModelAvailable) R.string.lyrics_sync_inline_ready
+                            else R.string.lyrics_sync_inline_download
+                        )
+                    )
+                }
+            }
+
             if (isLyricsSyncRunning) {
                 Column(
                     modifier = Modifier
@@ -934,7 +986,10 @@ fun LyricsView(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = stringResource(R.string.lyrics_sync_running),
+                        text = stringResource(
+                            if (isLyricsSyncModelDownloading) R.string.lyrics_sync_downloading
+                            else R.string.lyrics_sync_running
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

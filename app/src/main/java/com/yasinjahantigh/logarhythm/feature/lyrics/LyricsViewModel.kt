@@ -13,6 +13,8 @@ import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.lyrics.LrcParser
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsInstrumentalDetector
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsMismatch
+import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncPrompt
+import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncPromptPolicy
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.repository.LyricsRepository
 import com.yasinjahantigh.logarhythm.domain.repository.TrackRepository
@@ -140,6 +142,16 @@ class LyricsViewModel @Inject constructor(
     private val _lyricsSyncMessage = MutableStateFlow<String?>(null)
     val lyricsSyncMessage: StateFlow<String?> = _lyricsSyncMessage.asStateFlow()
 
+    private val _isLyricsSyncModelDownloading = MutableStateFlow(false)
+    val isLyricsSyncModelDownloading: StateFlow<Boolean> = _isLyricsSyncModelDownloading.asStateFlow()
+
+    private val _lyricsSyncPrompt = MutableStateFlow<LyricsSyncPrompt?>(null)
+    val lyricsSyncPrompt: StateFlow<LyricsSyncPrompt?> = _lyricsSyncPrompt.asStateFlow()
+    private val lyricsSyncPromptPolicy = LyricsSyncPromptPolicy()
+
+    val isLyricsSyncModelAvailable: StateFlow<Boolean> = lyricsSyncManager.modelAvailability
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), lyricsSyncManager.isModelAvailable)
+
     /** True when the TinyASR model is downloaded and the native engine can run. */
     val isLyricsSyncAvailable: StateFlow<Boolean> =
         combine(lyricsSyncManager.modelAvailability, preferencesManager.isLyricsSyncEnabled) { model, enabled ->
@@ -178,6 +190,68 @@ class LyricsViewModel @Inject constructor(
     val isHidden: StateFlow<Boolean> = combine(currentTrack, lyricsRepository.getHiddenTrackIds()) { track, hidden ->
         track != null && track.id in hidden
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    init {
+        viewModelScope.launch {
+            combine(
+                currentTrack,
+                currentLyrics,
+                preferencesManager.isLyricsSyncPromptEnabled,
+                _isLyricsSyncRunning,
+                _isLoading
+            ) { track, lyrics, promptsEnabled, isRunning, isLoading ->
+                val hasUnsyncedLyrics = track?.sourceType == SourceType.LOCAL &&
+                    track.uri.isNotBlank() && lyrics != null && !lyrics.isEmpty && !lyrics.isSynced
+                PromptUpdate(track, hasUnsyncedLyrics, promptsEnabled, isRunning || isLoading)
+            }.collect { update ->
+                val active = _lyricsSyncPrompt.value
+                if (active != null && (active.trackId != update.track?.id || !update.hasUnsyncedLyrics)) {
+                    _lyricsSyncPrompt.value = null
+                }
+                val track = update.track
+                if (track != null && lyricsSyncPromptPolicy.shouldOffer(
+                        trackId = track.id,
+                        hasUnsyncedLyrics = update.hasUnsyncedLyrics,
+                        promptsEnabled = update.promptsEnabled,
+                        isBusy = update.isBusy
+                    )
+                ) {
+                    _lyricsSyncPrompt.value = LyricsSyncPrompt(
+                        track.id,
+                        track.title,
+                        lyricsSyncManager.isModelAvailable
+                    )
+                }
+            }
+        }
+    }
+
+    private data class PromptUpdate(
+        val track: Track?,
+        val hasUnsyncedLyrics: Boolean,
+        val promptsEnabled: Boolean,
+        val isBusy: Boolean
+    )
+
+    fun requestLyricsSyncPrompt() {
+        val track = currentTrack.value ?: return
+        val lyrics = currentLyrics.value ?: return
+        if (track.sourceType != SourceType.LOCAL || track.uri.isBlank() || lyrics.isEmpty || lyrics.isSynced) return
+        _lyricsSyncPrompt.value = LyricsSyncPrompt(track.id, track.title, lyricsSyncManager.isModelAvailable)
+    }
+
+    fun dismissLyricsSyncPrompt(permanently: Boolean = false) {
+        _lyricsSyncPrompt.value = null
+        if (permanently) {
+            viewModelScope.launch { preferencesManager.setLyricsSyncPromptEnabled(false) }
+        }
+    }
+
+    fun confirmLyricsSyncPrompt() {
+        val trackId = _lyricsSyncPrompt.value?.trackId ?: return
+        _lyricsSyncPrompt.value = null
+        downloadModelAndSyncCurrentLyrics(currentTrack.value?.takeIf { it.id == trackId })
+    }
 
     /** Synced lyrics whose timestamps cannot fit this song's length: probably the wrong song. */
     val lyricsMismatch: StateFlow<Boolean> = combine(currentLyrics, currentTrack) { lyrics, track ->
@@ -406,6 +480,14 @@ class LyricsViewModel @Inject constructor(
      * engine and stores the resulting LRC.
      */
     fun syncCurrentLyrics(targetTrack: Track? = currentTrack.value) {
+        startLyricsSync(targetTrack, downloadModel = false)
+    }
+
+    fun downloadModelAndSyncCurrentLyrics(targetTrack: Track? = currentTrack.value) {
+        startLyricsSync(targetTrack, downloadModel = true)
+    }
+
+    private fun startLyricsSync(targetTrack: Track?, downloadModel: Boolean) {
         val track = targetTrack ?: return
         if (_isLyricsSyncRunning.value) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -413,6 +495,23 @@ class LyricsViewModel @Inject constructor(
             _lyricsSyncProgress.value = 0f
             _lyricsSyncMessage.value = null
             try {
+                if (downloadModel) {
+                    if (!lyricsSyncManager.isModelAvailable) {
+                        _isLyricsSyncModelDownloading.value = true
+                        val downloaded = lyricsSyncManager.downloadModel { ratio ->
+                            _lyricsSyncProgress.value = ratio * 0.2f
+                        }
+                        preferencesManager.setTinyasrModelDownloaded(downloaded)
+                        lyricsSyncManager.modelPath?.let { preferencesManager.setTinyasrModelPath(it) }
+                        _isLyricsSyncModelDownloading.value = false
+                        if (!downloaded) {
+                            _lyricsSyncMessage.value = "lyrics_sync_download_failed"
+                            return@launch
+                        }
+                    }
+                    preferencesManager.setLyricsSyncEnabled(true)
+                }
+
                 val existing = lyricsRepository.loadLyrics(track)
                 val plain = existing?.plainText?.takeIf { it.isNotBlank() }
                     ?: existing?.lines?.joinToString("\n") { it.text }
@@ -424,7 +523,7 @@ class LyricsViewModel @Inject constructor(
 
                 when (
                     val result = lyricsSyncManager.syncExistingLyrics(track, plain) { ratio ->
-                        _lyricsSyncProgress.value = ratio
+                        _lyricsSyncProgress.value = if (downloadModel) 0.2f + ratio * 0.8f else ratio
                     }
                 ) {
                     is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncResult.Success -> {
@@ -445,6 +544,7 @@ class LyricsViewModel @Inject constructor(
             } catch (error: Exception) {
                 _lyricsSyncMessage.value = "lyrics_sync_failed:${error.message ?: "unknown"}"
             } finally {
+                _isLyricsSyncModelDownloading.value = false
                 _isLyricsSyncRunning.value = false
                 _lyricsSyncProgress.value = 1f
             }

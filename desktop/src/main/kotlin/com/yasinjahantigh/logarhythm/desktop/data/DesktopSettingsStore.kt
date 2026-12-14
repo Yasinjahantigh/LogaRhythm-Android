@@ -33,6 +33,7 @@ data class DesktopSettings(
     val shuffleEnabled: Boolean = false,
     val repeatMode: String = "OFF",
     val customLyricsUrl: String = "",
+    val lyricsSyncPromptEnabled: Boolean = true,
     val syncDeviceId: String = "",
     val syncDeviceName: String = "",
     val syncRoomId: String? = null,
@@ -165,6 +166,7 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
                 shuffleEnabled = json.optBoolean("shuffleEnabled", false),
                 repeatMode = json.optString("repeatMode", "OFF").ifBlank { "OFF" },
                 customLyricsUrl = json.optString("customLyricsUrl", "").trim(),
+                lyricsSyncPromptEnabled = json.optBoolean("lyricsSyncPromptEnabled", true),
                 syncDeviceId = deviceId,
                 syncDeviceName = deviceName,
                 syncRoomId = json.optString("syncRoomId").trim().takeIf { it.isNotBlank() },
@@ -233,6 +235,7 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
                 put("shuffleEnabled", state.shuffleEnabled)
                 put("repeatMode", state.repeatMode)
                 put("customLyricsUrl", state.customLyricsUrl)
+                put("lyricsSyncPromptEnabled", state.lyricsSyncPromptEnabled)
                 put("syncDeviceId", state.syncDeviceId)
                 put("syncDeviceName", state.syncDeviceName)
                 put("syncRoomId", state.syncRoomId.orEmpty())

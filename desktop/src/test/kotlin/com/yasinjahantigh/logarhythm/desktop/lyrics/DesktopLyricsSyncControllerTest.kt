@@ -110,6 +110,41 @@ class DesktopLyricsSyncControllerTest {
     }
 
     @Test
+    fun download_and_sync_skips_download_when_model_is_ready() = runBlocking {
+        database.saveLyrics(track.id, lrcText = null, plainText = "First line", source = "lrclib")
+        val manager = FakeLyricsSyncManager(initialModelAvailable = true)
+        val controller = DesktopLyricsSyncController(manager, database)
+
+        assertTrue(controller.downloadModelAndSync(track))
+        assertEquals(0, manager.downloadCount)
+        assertEquals(1, manager.syncCount)
+    }
+
+    @Test
+    fun download_and_sync_downloads_missing_model_before_syncing() = runBlocking {
+        database.saveLyrics(track.id, lrcText = null, plainText = "First line", source = "lrclib")
+        val manager = FakeLyricsSyncManager(initialModelAvailable = false)
+        val controller = DesktopLyricsSyncController(manager, database)
+
+        assertTrue(controller.downloadModelAndSync(track))
+        assertEquals(1, manager.downloadCount)
+        assertEquals(1, manager.syncCount)
+    }
+
+    @Test
+    fun failed_download_does_not_start_sync() = runBlocking {
+        database.saveLyrics(track.id, lrcText = null, plainText = "First line", source = "lrclib")
+        val manager = FakeLyricsSyncManager(initialModelAvailable = false, downloadResult = false)
+        val controller = DesktopLyricsSyncController(manager, database)
+
+        assertFalse(controller.downloadModelAndSync(track))
+        assertEquals(1, manager.downloadCount)
+        assertEquals(0, manager.syncCount)
+        assertEquals("download_failed", controller.state.value.message)
+        assertFalse(database.getLyricsRecord(track.id)?.lyrics?.isSynced == true)
+    }
+
+    @Test
     fun generated_draft_is_stored_as_plain_text_with_tinyasr_generated_source() = runBlocking {
         val controller = DesktopLyricsSyncController(FakeLyricsSyncManager(), database)
 
@@ -123,19 +158,26 @@ class DesktopLyricsSyncControllerTest {
     }
 
     private class FakeLyricsSyncManager(
-        private val syncFailure: String? = null
+        private val syncFailure: String? = null,
+        initialModelAvailable: Boolean = true,
+        private val downloadResult: Boolean = true
     ) : LyricsSyncManager {
-        override var isModelAvailable: Boolean = true
+        override var isModelAvailable: Boolean = initialModelAvailable
         override var isNativeEngineAvailable: Boolean = true
         override val modelPath: String? = "/tmp/tinyasr"
         override val downloadProgress: Flow<Float> = flowOf(1f)
-        override val modelAvailability: Flow<Boolean> = flowOf(true)
+        override val modelAvailability: Flow<Boolean> = flowOf(initialModelAvailable)
+        var downloadCount: Int = 0
+            private set
+        var syncCount: Int = 0
+            private set
 
         override suspend fun syncExistingLyrics(
             track: Track,
             plainTextLyrics: String,
             onProgress: (Float) -> Unit
         ): LyricsSyncResult {
+            syncCount++
             onProgress(0.5f)
             syncFailure?.let { return LyricsSyncResult.Failure(it) }
             val lines = plainTextLyrics.lines().filter { it.isNotBlank() }
@@ -194,8 +236,10 @@ class DesktopLyricsSyncControllerTest {
         ): LyricsSyncResult = LyricsSyncResult.Failure("not_implemented")
 
         override suspend fun downloadModel(onProgress: (Float) -> Unit): Boolean {
+            downloadCount++
             onProgress(1f)
-            return true
+            if (downloadResult) isModelAvailable = true
+            return downloadResult
         }
     }
 }
