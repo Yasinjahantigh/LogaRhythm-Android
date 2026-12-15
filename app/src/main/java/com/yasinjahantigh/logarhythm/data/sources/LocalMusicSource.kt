@@ -4,7 +4,10 @@ import android.content.ContentUris
 import android.content.Context
 import android.os.Build
 import android.provider.MediaStore
+import com.yasinjahantigh.logarhythm.R
 import com.yasinjahantigh.logarhythm.core.library.AudioLibraryFilter
+import com.yasinjahantigh.logarhythm.core.library.TrackerArtwork
+import com.yasinjahantigh.logarhythm.data.audio.TrackerWavRenderer
 import com.yasinjahantigh.logarhythm.data.room.TrackEntity
 import com.yasinjahantigh.logarhythm.data.tagger.engine.TagEngines
 import com.yasinjahantigh.logarhythm.domain.library.MetadataNormalizer
@@ -325,7 +328,53 @@ class LocalMusicSource @Inject constructor(
             }
         }
 
+        tracks.addAll(scanTrackerModules())
+
         tracks
+    }
+
+    /**
+     * Modules imported through "Open with → Add to library" live in the app's own folder, because
+     * MediaStore does not index tracker files and raw shared-storage paths are not readable on
+     * Android 10+. Parsing is cheap; the audio is rendered later, when the player needs it.
+     */
+    private fun scanTrackerModules(): List<Track> {
+        val dir = File(context.filesDir, "tracker-library")
+        val files = dir.listFiles()
+            ?.filter { it.isFile && TrackerWavRenderer.isTrackerFile(it.name) }
+            ?.sortedBy { it.name.lowercase() }
+            ?: return emptyList()
+
+        val result = ArrayList<Track>(files.size)
+        for (file in files) {
+            val track = runCatching {
+                if (file.length() <= 0L || file.length() > TrackerWavRenderer.MAX_MODULE_BYTES) {
+                    return@runCatching null
+                }
+                val info = TrackerWavRenderer.inspect(file.readBytes(), file.nameWithoutExtension)
+                    ?: return@runCatching null
+                val canonical = file.canonicalPath
+                val stamp = Integer.toHexString(canonical.lowercase().hashCode())
+                val label = TrackerWavRenderer.formatLabel(file.name)
+                val modified = (file.lastModified() / 1000L).coerceAtLeast(0L)
+                Track(
+                    id = "tracker:$stamp",
+                    title = info.title,
+                    artist = context.getString(R.string.incoming_audio_tracker_artist, label),
+                    album = context.getString(R.string.tracker_library_album),
+                    durationMs = info.durationMs,
+                    artworkUri = TrackerArtwork.create(context, info.title, label, canonical),
+                    sourceType = SourceType.LOCAL,
+                    uri = file.toURI().toString(),
+                    dateModified = modified,
+                    dateAdded = modified,
+                    folder = "LogaRhythm",
+                    filePath = canonical
+                )
+            }.getOrNull()
+            if (track != null) result.add(track)
+        }
+        return result
     }
 
     private fun parseYear(rawYear: String?): Int {

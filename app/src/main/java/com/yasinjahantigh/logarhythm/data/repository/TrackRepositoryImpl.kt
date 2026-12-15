@@ -401,6 +401,8 @@ class TrackRepositoryImpl @Inject constructor(
             }
         }
 
+        // Tracker rows are part of the scan result too, so a module that is gone from disk is dropped
+        // here like any other missing file.
         val toDeleteIds = existing.map { it.id }.filter { it !in seenIds }
 
         musicDao.syncLocalTracks(toInsert, toUpdate, toDeleteIds)

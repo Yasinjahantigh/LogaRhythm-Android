@@ -1833,4 +1833,18 @@
     <string name="error_load_tracks">بارگذاری آهنگ‌ها ناموفق بود.</string>
     <string name="error_load_album_tracks">بارگذاری آهنگ‌های آلبوم ناموفق بود.</string>
     <string name="web_track_fallback_title">آهنگ وب</string>
+<string name="incoming_audio_dialog_title">باز کردن با LogaRhythm</string>
+    <string name="incoming_audio_play">پخش</string>
+    <string name="incoming_audio_preparing">دارم آماده‌ش می‌کنم…</string>
+    <string name="incoming_audio_importing">دارم توی کتابخانه نگهش می‌دارم…</string>
+    <string name="incoming_audio_cancel">انصراف</string>
+    <string name="incoming_audio_add">افزودن به کتابخانه</string>
+    <string name="incoming_audio_added">به کتابخانه‌ات اضافه شد</string>
+    <string name="incoming_audio_failed">افزودن فایل به کتابخانه ممکن نشد</string>
+    <string name="incoming_audio_cannot_play">این فایل قابل پخش نیست</string>
+    <string name="incoming_audio_permission_needed">برای افزودن این فایل به کتابخانه، اجازهٔ دسترسی به حافظه لازمه</string>
+    <string name="incoming_audio_unknown_title">قطعهٔ ناشناس</string>
+    <string name="incoming_audio_tracker_artist">ماژول ترکر %1$s</string>
+    <string name="incoming_audio_files_count">%1$d فایل</string>
+    <string name="tracker_library_album">ماژول‌های ترکر</string>
 </resources>

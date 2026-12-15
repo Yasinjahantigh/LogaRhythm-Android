@@ -14,11 +14,8 @@ import com.yasinjahantigh.logarhythm.domain.model.TrackStat
 import com.yasinjahantigh.logarhythm.domain.playback.PlaySession
 import com.yasinjahantigh.logarhythm.domain.repository.PlaySessionRepository
 import com.yasinjahantigh.logarhythm.domain.repository.StatsRepository
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -29,7 +26,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 
-@OptIn(ExperimentalCoroutinesApi::class)
+/**
+ * These tests drive the scrobbler synchronously (its API is plain, non-suspending) and poll
+ * for the repository writes its internal scope performs. They deliberately avoid runTest:
+ * its virtual-time harness collects uncaught exceptions from earlier tests and reports them
+ * as UncaughtExceptionsBeforeTest on a later test, which made CI flaky for no real reason.
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PlayScrobblerTest {
@@ -74,7 +76,7 @@ class PlayScrobblerTest {
     }
 
     @Test
-    fun singlePlay_recordsPlayOnceThresholdReached() = runTest {
+    fun singlePlay_recordsPlayOnceThresholdReached() {
         scrobbler.onTrackChanged(sampleTrack.id, force = true)
 
         // Tick past threshold (150s = 150_000ms for a 300s track)
@@ -96,7 +98,7 @@ class PlayScrobblerTest {
     }
 
     @Test
-    fun repeatOne_loopingMultipleTimes_recordsPlayForEveryRepetition() = runTest {
+    fun repeatOne_loopingMultipleTimes_recordsPlayForEveryRepetition() {
         scrobbler.onTrackChanged(sampleTrack.id, force = true)
 
         // Loop 1: Play past threshold to 160s
@@ -145,7 +147,7 @@ class PlayScrobblerTest {
     }
 
     @Test
-    fun positionWrapAroundInTicker_automaticallyTriggersLoop() = runTest {
+    fun positionWrapAroundInTicker_automaticallyTriggersLoop() {
         scrobbler.onTrackChanged(sampleTrack.id, force = true)
 
         // Play past threshold
@@ -193,7 +195,7 @@ class PlayScrobblerTest {
     }
 
     @Test
-    fun debounce_doesNotDuplicateLoopWhenBothDiscontinuityAndTransitionFire() = runTest {
+    fun debounce_doesNotDuplicateLoopWhenBothDiscontinuityAndTransitionFire() {
         scrobbler.onTrackChanged(sampleTrack.id, force = true)
 
         for (sec in 1..160) {

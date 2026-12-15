@@ -40,6 +40,11 @@ Source code is published at:
    en-fa.tzf.gz / silero_vad.onnx.gz model in-app; the native archive is built
    from source by the packager (see docs/LYRICS_SYNC.md).
 
+8. IBXM (tracker module replay for MOD/XM/S3M/IT), bundled as Java sources in shared-core/src/main/java/ibxm
+   Author: Martin Cameron (mumart@gmail.com)
+   Project family: https://github.com/martincameron/micromod
+   License: BSD 3-Clause (c) 2021 Martin Cameron — retained in the source headers.
+
 The full GPL-3.0 text is available at https://www.gnu.org/licenses/gpl-3.0.txt
 and bundled inside the application package under assets/licenses/.
 

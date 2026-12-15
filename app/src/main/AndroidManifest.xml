@@ -57,6 +57,107 @@
             </intent-filter>
         </activity>
 
+        <!-- "Open with LogaRhythm": a small dialog activity, so the app itself stays closed. -->
+        <activity
+            android:name="com.yasinjahantigh.logarhythm.IncomingAudioActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.LogaRhythm.IncomingAudio">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/ogg" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="application/ogg" />
+                <data android:mimeType="audio/x-mod" />
+                <data android:mimeType="audio/x-xm" />
+                <data android:mimeType="audio/x-s3m" />
+                <data android:mimeType="audio/x-it" />
+                <data android:mimeType="audio/x-mptm" />
+                <data android:mimeType="audio/x-mtm" />
+                <data android:mimeType="application/x-mod" />
+                <data android:mimeType="application/x-xm" />
+                <data android:mimeType="application/x-s3m" />
+                <data android:mimeType="application/x-it" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="application/ogg" />
+                <data android:mimeType="audio/x-mod" />
+                <data android:mimeType="audio/x-xm" />
+                <data android:mimeType="audio/x-s3m" />
+                <data android:mimeType="audio/x-it" />
+                <data android:mimeType="audio/x-mptm" />
+                <data android:mimeType="audio/x-mtm" />
+                <data android:mimeType="application/x-mod" />
+                <data android:mimeType="application/x-xm" />
+                <data android:mimeType="application/x-s3m" />
+                <data android:mimeType="application/x-it" />
+            </intent-filter>
+            <!-- Tracker mime types reported by file managers. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="audio/x-mod" />
+                <data android:mimeType="audio/mod" />
+                <data android:mimeType="audio/x-xm" />
+                <data android:mimeType="audio/xm" />
+                <data android:mimeType="audio/x-s3m" />
+                <data android:mimeType="audio/s3m" />
+                <data android:mimeType="audio/x-it" />
+                <data android:mimeType="audio/it" />
+                <data android:mimeType="audio/x-mptm" />
+                <data android:mimeType="audio/x-mtm" />
+                <data android:mimeType="application/x-mod" />
+                <data android:mimeType="application/x-xm" />
+                <data android:mimeType="application/x-s3m" />
+                <data android:mimeType="application/x-it" />
+            </intent-filter>
+            <!-- Providers that keep the extension in the path. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="application/octet-stream" android:pathPattern=".*\\.mod" />
+                <data android:scheme="content" android:mimeType="application/octet-stream" android:pathPattern=".*\\.xm" />
+                <data android:scheme="content" android:mimeType="application/octet-stream" android:pathPattern=".*\\.s3m" />
+                <data android:scheme="content" android:mimeType="application/octet-stream" android:pathPattern=".*\\.it" />
+                <data android:scheme="content" android:mimeType="application/octet-stream" android:pathPattern=".*\\.mptm" />
+                <data android:scheme="content" android:mimeType="application/octet-stream" android:pathPattern=".*\\.mtm" />
+                <data android:scheme="file" android:pathPattern=".*\\.mod" />
+                <data android:scheme="file" android:pathPattern=".*\\.xm" />
+                <data android:scheme="file" android:pathPattern=".*\\.s3m" />
+                <data android:scheme="file" android:pathPattern=".*\\.it" />
+                <data android:scheme="file" android:pathPattern=".*\\.mptm" />
+                <data android:scheme="file" android:pathPattern=".*\\.mtm" />
+            </intent-filter>
+            <!-- Last resort: some providers send a generic binary type and no file name in the
+                 uri path, so the extension can only be checked inside the dialog itself. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="application/octet-stream" />
+                <data android:scheme="file" android:mimeType="application/octet-stream" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name="com.yasinjahantigh.logarhythm.playback.PlaybackService"
             android:exported="true"

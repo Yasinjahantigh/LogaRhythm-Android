@@ -57,6 +57,7 @@ class LogaRhythmApp : Application(), ImageLoaderFactory, Configuration.Provider 
     override fun onCreate() {
         super.onCreate()
         appLogBuffer.initPersistence(this)
+        com.yasinjahantigh.logarhythm.playback.TrackerPlayback.init(this)
         SharedLog.sink = SharedLog.Sink { level, tag, message, throwable ->
             when (level) {
                 SharedLog.Level.DEBUG -> AppLog.d(tag, message)

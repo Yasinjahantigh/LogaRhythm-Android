@@ -8,6 +8,11 @@
 - A shared layer (on by default, one switch in **Settings → Privacy → Help improve recommendations**) sends anonymous sessions under a random install token — no audio, no file paths — kept on the server for at most a year. Turning it off clears the local queue and deletes the server rows. Listeners with similar taste only nudge your local score, never replace it.
 - Desktop gets the same tracking, the same opt-in switch, an outbox and cohort-aware Smart Mixes.
 
+### Open With & Tracker Modules
+- Opening a file from another app now shows a small dialog — play it now, or keep a copy in `Music/LogaRhythm` — instead of bringing the whole library to the front; multi-file shares and Android 9-and-below imports are handled, and files already in the media index keep their `local:` id so playback, stats and sync treat them like any other track
+- Desktop registers itself in the Windows "Open with" menu for audio and tracker extensions (per-user, without taking over the default player) and shows the same play/import dialog, with a one-click copy into `Music/LogaRhythm`
+- Tracker modules (MOD, XM, S3M, IT, MPTM and the rest of the demoscene family) are indexed in the library — cover, title and real duration come from a cheap header parse — and their audio is rendered to a cached WAV on first play, on Media3's loading thread, so nothing blocks the UI and no large files are generated up front
+
 ### Desktop App (Windows & Linux)
 - New native desktop player built with Compose Multiplatform, sharing a new `shared-core` module with Android (lyrics engine, tag writers, sync client, download routing, smart mixes)
 - Plays MP3, FLAC, M4A, AAC, OGG, Opus, and WAV with crossfade, 0.5–2.0× speed, sleep timer, and a waveform seek bar

@@ -2,6 +2,7 @@ package com.yasinjahantigh.logarhythm.playback
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -9,12 +10,15 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -176,7 +180,20 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
+        // Tracker modules are the only tracks Media3 cannot decode. Their data source is swapped for
+        // a cached WAV on the loading thread, so nothing blocks the main thread and the module in
+        // the library stays untouched. Rendering the next item happens during normal pre-buffering.
+        val dataSourceFactory = ResolvingDataSource.Factory(DefaultDataSource.Factory(this)) { spec ->
+            if (TrackerPlayback.isModuleUri(spec.uri)) {
+                val rendered = TrackerPlayback.renderBlocking(this, spec.uri)
+                if (rendered != null) spec.withUri(Uri.parse(rendered)) else spec
+            } else {
+                spec
+            }
+        }
+
         val player = ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setLoadControl(loadControl)

@@ -64,6 +64,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,16 +89,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindow
 import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberDialogState
 import androidx.compose.ui.window.rememberWindowState
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopPaths
 import com.yasinjahantigh.logarhythm.desktop.i18n.AppLanguage
 import com.yasinjahantigh.logarhythm.desktop.i18n.LocalDesktopStrings
 import com.yasinjahantigh.logarhythm.desktop.i18n.stringsFor
+import com.yasinjahantigh.logarhythm.desktop.openwith.DesktopIncomingAudio
 import com.yasinjahantigh.logarhythm.desktop.playback.DesktopActivePlaybackTarget
 import com.yasinjahantigh.logarhythm.desktop.theme.DesktopRadii
 import com.yasinjahantigh.logarhythm.desktop.theme.DesktopSpacing
@@ -111,17 +116,23 @@ import com.yasinjahantigh.logarhythm.desktop.ui.FullPlayerOverlay
 import com.yasinjahantigh.logarhythm.desktop.ui.FullPlayerRightTab
 import com.yasinjahantigh.logarhythm.desktop.ui.HomeScreen
 import com.yasinjahantigh.logarhythm.desktop.ui.LibraryScreen
+import com.yasinjahantigh.logarhythm.desktop.ui.OpenWithDialogContent
 import com.yasinjahantigh.logarhythm.desktop.ui.SettingsScreen
 import com.yasinjahantigh.logarhythm.desktop.ui.SmartMixesScreen
 import com.yasinjahantigh.logarhythm.desktop.ui.SyncJamScreen
+import com.yasinjahantigh.logarhythm.desktop.windows.WindowsFileAssociations
 import com.yasinjahantigh.logarhythm.desktop.windows.WindowsTaskbarMediaBridge
 import com.yasinjahantigh.logarhythm.domain.sync.SyncDeviceSnapshot
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.awt.Dimension
+import java.io.File
 import javax.imageio.ImageIO
 
 private fun loadDesktopWindowIcon(): BitmapPainter? = runCatching {
@@ -130,11 +141,39 @@ private fun loadDesktopWindowIcon(): BitmapPainter? = runCatching {
     }
 }.getOrNull()
 
+fun main(args: Array<String>) {
+    val initialFile = args.asSequence().map(::File).firstOrNull { it.isFile }
+    val instance = DesktopSingleInstance(DesktopPaths.defaultDataDir())
+    if (!instance.acquire()) {
+        // Another LogaRhythm is already running: hand the file over and step aside.
+        instance.sendToRunningInstance(initialFile)
+        return
+    }
+    runApp(initialFile, instance)
+}
+
 @OptIn(FlowPreview::class)
-fun main() = application {
+private fun runApp(initialFile: File?, instance: DesktopSingleInstance) = application {
     val container = remember { DesktopAppContainer() }
     DisposableEffect(Unit) {
-        onDispose { container.close() }
+        onDispose {
+            container.close()
+            instance.close()
+        }
+    }
+    LaunchedEffect(Unit) {
+        WindowsFileAssociations.register(container.paths.dataDir)
+    }
+
+    // "Open with LogaRhythm" hands the file over as a command-line argument (or through the
+    // request folder when the app is already running).
+    var pendingFile by remember { mutableStateOf(initialFile) }
+    var launchedForFile by remember { mutableStateOf(initialFile != null) }
+    val openRequests = remember { MutableSharedFlow<File?>(extraBufferCapacity = 8) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            instance.watch { requested -> openRequests.tryEmit(requested) }
+        }
     }
 
     val settings by container.settingsStore.settings.collectAsState()
@@ -142,7 +181,21 @@ fun main() = application {
     val appLanguage = AppLanguage.fromCode(settings.language)
     val strings = remember(appLanguage) { stringsFor(appLanguage) }
     var showFullPlayer by remember { mutableStateOf(false) }
-    var isWindowVisible by remember { mutableStateOf(true) }
+    // When a file is opened from Explorer only the small dialog appears; the library window stays
+    // hidden until the user picks "Play" or "Add to library".
+    var isWindowVisible by remember { mutableStateOf(initialFile == null) }
+
+    LaunchedEffect(Unit) {
+        openRequests.collect { requested ->
+            if (requested != null) {
+                launchedForFile = false
+                pendingFile = requested
+            } else {
+                // A plain second launch (no file) just brings the running window back.
+                isWindowVisible = true
+            }
+        }
+    }
     var showFloatingWindow by remember { mutableStateOf(false) }
     var controlledRemoteDeviceId by remember { mutableStateOf<String?>(null) }
     var destination by remember { mutableStateOf(DesktopNavDestination.HOME) }
@@ -369,6 +422,89 @@ fun main() = application {
                     onShowFullPlayerChange = { showFullPlayer = it },
                     onToggleFloatingWindow = { showFloatingWindow = !showFloatingWindow }
                 )
+            }
+        }
+    }
+
+    val openWithFile = pendingFile
+    if (openWithFile != null) {
+        key(openWithFile) {
+            var openedFile by remember { mutableStateOf<DesktopIncomingAudio.Opened?>(null) }
+            var openWithFailed by remember { mutableStateOf(false) }
+            val incomingAudio = remember(appLanguage) {
+                DesktopIncomingAudio(
+                    paths = container.paths,
+                    scanner = container.scanner,
+                    trackerArtistLabel = strings.trackerArtistLabel
+                )
+            }
+
+            LaunchedEffect(openWithFile) {
+                openedFile = null
+                openWithFailed = false
+                val inspected = incomingAudio.inspect(openWithFile)
+                if (inspected == null) openWithFailed = true else openedFile = inspected
+            }
+
+            val dismissDialog: (Boolean) -> Unit = { showWindow ->
+                pendingFile = null
+                if (showWindow) {
+                    launchedForFile = false
+                    isWindowVisible = true
+                } else if (launchedForFile && !isWindowVisible) {
+                    exitApplication()
+                } else {
+                    launchedForFile = false
+                }
+            }
+
+            DialogWindow(
+                onCloseRequest = { dismissDialog(false) },
+                state = rememberDialogState(size = DpSize(470.dp, 260.dp)),
+                title = strings.openWithTitle,
+                resizable = false
+            ) {
+                CompositionLocalProvider(LocalDesktopStrings provides strings) {
+                    LogaRhythmDesktopTheme(
+                        themeMode = settings.themeMode,
+                        themeStyle = settings.themeStyle,
+                        themePresetId = settings.themePresetId,
+                        cornerRoundness = settings.cornerRoundness,
+                        appFont = settings.appFont,
+                        isRtl = appLanguage.isRtl,
+                        seedArtworkColor = seedArtworkColor,
+                        customAccentColor = Color(settings.customAccentHex)
+                    ) {
+                        OpenWithDialogContent(
+                            fileName = openWithFile.name,
+                            trackTitle = openedFile?.track?.title,
+                            trackArtist = openedFile?.track?.artist,
+                            isLoading = openedFile == null && !openWithFailed,
+                            failed = openWithFailed,
+                            canAddToLibrary = openedFile?.canAddToLibrary == true,
+                            onPlay = {
+                                openedFile?.let { container.playbackController.play(listOf(it.track)) }
+                                dismissDialog(true)
+                            },
+                            onAddToLibrary = {
+                                val opened = openedFile
+                                if (opened != null) {
+                                    appScope.launch {
+                                        val copied = incomingAudio.importToLibrary(opened)
+                                        if (copied != null) {
+                                            container.addMusicFolder(copied.parentFile?.absolutePath.orEmpty())
+                                            container.showSnack(strings.addedToLibrary)
+                                        } else {
+                                            container.showSnack(strings.cannotPlayFile)
+                                        }
+                                    }
+                                    dismissDialog(true)
+                                }
+                            },
+                            onCancel = { dismissDialog(false) }
+                        )
+                    }
+                }
             }
         }
     }

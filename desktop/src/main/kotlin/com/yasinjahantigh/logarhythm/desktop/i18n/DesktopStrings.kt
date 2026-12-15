@@ -358,6 +358,13 @@ interface DesktopStrings {
     val copiedToClipboard: String
     val invalidHttpsUrlHint: String
     val systemDefaultFontLabel: String
+    val openWithTitle: String
+    val openWithHint: String
+    val addToLibrary: String
+    val cannotPlayFile: String
+    val preparingFile: String
+    val addedToLibrary: String
+    val trackerArtistLabel: (String) -> String
 }
 
 val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
@@ -697,6 +704,13 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val copiedToClipboard = "Copied to clipboard"
     override val invalidHttpsUrlHint = "Server URL must start with https://"
     override val systemDefaultFontLabel = "System Default"
+    override val openWithTitle = "Open with LogaRhythm"
+    override val openWithHint = "Play this file now, or keep a copy in your library."
+    override val addToLibrary = "Add to library"
+    override val cannotPlayFile = "This file cannot be played"
+    override val preparingFile = "Preparing…"
+    override val addedToLibrary = "Added to your library"
+    override val trackerArtistLabel: (String) -> String = { "$it tracker module" }
 }
 
 val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
@@ -1036,6 +1050,13 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val copiedToClipboard = "در کلیپ‌بورد کپی شد"
     override val invalidHttpsUrlHint = "آدرس سرور باید با https:// شروع شود"
     override val systemDefaultFontLabel = "پیش‌فرض سیستم"
+    override val openWithTitle = "باز کردن با لوگاریتم"
+    override val openWithHint = "همین حالا پخش شود، یا یک نسخه در کتابخانه بماند."
+    override val addToLibrary = "افزودن به کتابخانه"
+    override val cannotPlayFile = "این فایل قابل پخش نیست"
+    override val preparingFile = "در حال آماده‌سازی…"
+    override val addedToLibrary = "به کتابخانه اضافه شد"
+    override val trackerArtistLabel: (String) -> String = { "ماژول ترکر $it" }
 }
 
 fun stringsFor(language: AppLanguage): DesktopStrings = when (language) {

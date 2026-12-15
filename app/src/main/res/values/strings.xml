@@ -1832,4 +1832,18 @@
     <string name="error_load_tracks">Could not load tracks.</string>
     <string name="error_load_album_tracks">Could not load album tracks.</string>
     <string name="web_track_fallback_title">Web Track</string>
+<string name="incoming_audio_dialog_title">Open with LogaRhythm</string>
+    <string name="incoming_audio_play">Play</string>
+    <string name="incoming_audio_preparing">Preparing the track…</string>
+    <string name="incoming_audio_importing">Keeping a copy in your library…</string>
+    <string name="incoming_audio_cancel">Cancel</string>
+    <string name="incoming_audio_add">Add to library</string>
+    <string name="incoming_audio_added">Added to your library</string>
+    <string name="incoming_audio_failed">Could not add the file to your library</string>
+    <string name="incoming_audio_cannot_play">This file cannot be played</string>
+    <string name="incoming_audio_permission_needed">Storage access is needed to add this file to your library</string>
+    <string name="incoming_audio_unknown_title">Unknown track</string>
+    <string name="incoming_audio_tracker_artist">%1$s tracker module</string>
+    <string name="incoming_audio_files_count">%1$d files</string>
+    <string name="tracker_library_album">Tracker modules</string>
 </resources>

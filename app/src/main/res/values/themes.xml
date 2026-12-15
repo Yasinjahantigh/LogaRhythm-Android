@@ -2,4 +2,13 @@
 <resources>
 
     <style name="Theme.LogaRhythm" parent="android:Theme.DeviceDefault.NoActionBar" />
+
+    <!-- Dialog window for "Open with LogaRhythm": transparent, no title, dimmed background. -->
+    <style name="Theme.LogaRhythm.IncomingAudio" parent="android:Theme.DeviceDefault.Dialog.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowAnimationStyle">@android:style/Animation.Dialog</item>
+    </style>
 </resources>
