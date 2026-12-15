@@ -186,6 +186,25 @@ class LyricsAlignerTest {
         assertEquals(4000L, parsed.lines[1].timestampMs)
     }
 
+    @Test
+    fun `toLrc keeps unmatched lines and interpolates only their timestamps`() {
+        val lines = listOf("first line", "unmatched middle line", "last line")
+        val transcript = speech(
+            "first" to 1_000L,
+            "line" to 1_300L,
+            "last" to 5_000L,
+            "line" to 5_300L
+        )
+        val result = LyricsAligner.alignAndBuild(lines, transcript, 8_000L)
+
+        assertTrue(result.unmatchedLineIndices.contains(1))
+        val parsed = LrcParser.parse(result.toLrc())
+        assertEquals(lines, parsed.lines.map { it.text })
+        assertEquals(1_000L, parsed.lines[0].timestampMs)
+        assertEquals(5_000L, parsed.lines[2].timestampMs)
+        assertTrue(parsed.lines[1].timestampMs in 1_001L until 5_000L)
+    }
+
     // --- JSON report ---
 
     @Test

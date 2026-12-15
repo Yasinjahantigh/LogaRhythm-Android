@@ -16,8 +16,9 @@ data class SyncedLine(
 
 /**
  * Synchronized lyrics output. The original line texts are always preserved verbatim; only the
- * timing metadata is derived. Lines with no matched tokens carry `startMs = null` and are
- * excluded from the generated LRC.
+ * timing metadata is derived. Lines with no matched tokens carry `startMs = null` in [lines] and
+ * are reported through [unmatchedLineIndices]; [toLrc] still emits every line, filling those gaps
+ * with interpolated timestamps so no lyric text is ever lost.
  */
 data class SyncedLyricsResult(
     val lines: List<SyncedLine>,
@@ -40,14 +41,58 @@ data class SyncedLyricsResult(
         get() = lines.filter { it.startMs == null }.map { it.lineIndex }
 
     val reviewRequired: Boolean
-        get() = coverage < 0.6 || matchedLineCount == 0
+        get() = coverage < 0.5 || matchedLineCount == 0
 
     val isSynced: Boolean
         get() = matchedLineCount > 0
 
     fun toLrc(): String {
-        val timed = lines.filter { it.startMs != null }.sortedBy { it.startMs }
-        return LrcParser.formatLines(timed.map { LyricLine(it.startMs!!, it.originalText) })
+        val filled = interpolateMissingTimes(lines)
+        val emitted = filled.filter { it.startMs != null }.sortedWith(
+            compareBy({ it.startMs }, { it.lineIndex })
+        )
+        return LrcParser.formatLines(emitted.map { LyricLine(it.startMs!!, it.originalText) })
+    }
+
+    /**
+     * Assigns estimated timestamps to lines the aligner could not match, spreading them inside
+     * the gap bounded by their nearest matched neighbours (or the song edges). Matched lines keep
+     * their measured timing untouched.
+     */
+    private fun interpolateMissingTimes(lines: List<SyncedLine>): List<SyncedLine> {
+        if (lines.none { it.startMs == null }) return lines
+        val matched = lines.filter { it.startMs != null }
+        if (matched.isEmpty()) return lines
+
+        val result = lines.toMutableList()
+
+        fun spread(fromIndex: Int, toIndex: Int, rangeStart: Long, rangeEnd: Long) {
+            val count = toIndex - fromIndex + 1
+            if (count <= 0) return
+            val span = (rangeEnd - rangeStart).coerceAtLeast(0L)
+            val step = span.toDouble() / (count + 1)
+            for (offset in 0 until count) {
+                val t = (rangeStart + ((offset + 1) * step).toLong()).coerceIn(0L, durationMs)
+                val index = fromIndex + offset
+                result[index] = result[index].copy(startMs = t, endMs = t + 1_000L)
+            }
+        }
+
+        val first = matched.first()
+        spread(0, first.lineIndex - 1, 0L, first.startMs!!)
+
+        var previous = first
+        for (current in matched.drop(1)) {
+            val rangeStart = (previous.endMs ?: previous.startMs!!)
+                .coerceAtMost(current.startMs!!)
+            spread(previous.lineIndex + 1, current.lineIndex - 1, rangeStart, current.startMs!!)
+            previous = current
+        }
+
+        val last = matched.last()
+        spread(last.lineIndex + 1, lines.lastIndex, last.endMs ?: last.startMs!!, durationMs)
+
+        return result
     }
 
     fun toJsonReport(): String {

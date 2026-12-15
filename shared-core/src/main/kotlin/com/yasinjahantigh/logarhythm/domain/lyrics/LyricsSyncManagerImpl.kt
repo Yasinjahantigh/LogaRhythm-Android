@@ -85,7 +85,8 @@ class LyricsSyncManagerImpl @Inject constructor(
         val textLines = plainTextLyrics
             .split('\n')
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
+            // [Verse], [ورس], album banners, etc. are structure, not sung lyric lines.
+            .filter { it.isNotEmpty() && !SECTION_HEADER.matches(it) }
         if (textLines.isEmpty()) {
             return LyricsSyncResult.Failure("There is no lyric text to synchronize.")
         }
@@ -185,5 +186,9 @@ class LyricsSyncManagerImpl @Inject constructor(
             "The tinyasr native engine is not available on this device."
         else ->
             "The tinyasr engine could not be initialized."
+    }
+
+    private companion object {
+        val SECTION_HEADER = Regex("^\\[[^\\]]+]$")
     }
 }

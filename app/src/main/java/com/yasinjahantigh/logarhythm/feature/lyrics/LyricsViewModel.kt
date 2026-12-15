@@ -515,10 +515,7 @@ class LyricsViewModel @Inject constructor(
                     preferencesManager.setLyricsSyncEnabled(true)
                 }
 
-                val existing = lyricsRepository.loadLyrics(track)
-                val plain = existing?.plainText?.takeIf { it.isNotBlank() }
-                    ?: existing?.lines?.joinToString("\n") { it.text }
-                    ?: ""
+                val plain = lyricsRepository.loadSyncSourceText(track)
                 if (plain.isBlank()) {
                     _lyricsSyncMessage.value = "lyrics_sync_no_text"
                     return@launch
@@ -530,9 +527,13 @@ class LyricsViewModel @Inject constructor(
                     }
                 ) {
                     is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncResult.Success -> {
-                        val saved = lyricsRepository.saveLyrics(track, result.lrcContent, "tinyasr_sync")
-                        _saveMessage.value = if (saved) "embedded" else "cached_only"
-                        _lyricsSyncMessage.value = if (saved) {
+                        val embedded = lyricsRepository.saveSyncedLyrics(
+                            track = track,
+                            lrcContent = result.lrcContent,
+                            originalText = plain,
+                            source = "tinyasr_sync"
+                        )
+                        _lyricsSyncMessage.value = if (embedded) {
                             "lyrics_sync_saved"
                         } else {
                             "lyrics_sync_cached"
@@ -576,13 +577,14 @@ class LyricsViewModel @Inject constructor(
                     }
                 ) {
                     is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsDraftResult.Success -> {
-                        val saved = lyricsRepository.saveLyrics(
-                            track,
-                            result.draft.lines.joinToString("\n"),
-                            "tinyasr_generated"
+                        val draftText = result.draft.lines.joinToString("\n")
+                        val embedded = lyricsRepository.saveSyncedLyrics(
+                            track = track,
+                            lrcContent = draftText,
+                            originalText = draftText,
+                            source = "tinyasr_generated"
                         )
-                        _saveMessage.value = if (saved) "embedded" else "cached_only"
-                        _lyricsSyncMessage.value = if (saved) {
+                        _lyricsSyncMessage.value = if (embedded) {
                             "lyrics_sync_generated_saved"
                         } else {
                             "lyrics_sync_generated_cached"

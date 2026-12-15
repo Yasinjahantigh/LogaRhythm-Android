@@ -10,6 +10,22 @@ interface LyricsRepository {
     fun getLyrics(track: Track): Flow<Lyrics?>
     suspend fun loadLyrics(track: Track): Lyrics?
     suspend fun saveLyrics(track: Track, content: String, source: String): Boolean
+
+    /**
+     * Stores an on-device sync/transcription result together with the plain text it was derived
+     * from, so re-running sync never aligns an already truncated transcript. The timed LRC is
+     * also embedded in the audio file when its format supports lyrics; the return value reports
+     * whether that embedded write succeeded.
+     */
+    suspend fun saveSyncedLyrics(track: Track, lrcContent: String, originalText: String, source: String): Boolean =
+        saveLyrics(track, lrcContent, source)
+
+    /** Text a (re)sync should align: the stored pre-sync original when available. */
+    suspend fun loadSyncSourceText(track: Track): String {
+        val lyrics = loadLyrics(track) ?: return ""
+        return lyrics.plainText?.takeIf { it.isNotBlank() }
+            ?: lyrics.lines.joinToString("\n") { it.text }
+    }
     /** Saves a picked search result; marks it manual so refreshes never overwrite it. */
     suspend fun saveCandidate(track: Track, candidate: LyricsCandidate): Boolean
     suspend fun deleteLyrics(trackId: String)

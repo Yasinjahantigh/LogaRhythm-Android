@@ -10,5 +10,7 @@ data class LyricsEntity(
     val content: String,
     val isSynced: Boolean,
     val source: String,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /** Plain lyrics as they were before an on-device sync, kept so re-syncs use the full text. */
+    val originalContent: String? = null
 )

@@ -6,7 +6,8 @@
  * The expected input is plain lyric lines (the user's source text, one line per song line,
  * e.g. one verse per entry). The output preserves every original line verbatim; only the
  * timing metadata is derived. Lines whose tokens were not aligned to the speech are left
- * untimed (`startMs = null`), reported, and excluded from LRC output.
+ * untimed (`startMs = null`) and reported; the LRC writer later estimates their timestamps
+ * without discarding their text.
  */
 object LyricsAligner {
 

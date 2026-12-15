@@ -1774,10 +1774,10 @@
     <string name="lyrics_generate_action">Generate lyrics from audio</string>
     <string name="lyrics_sync_running">Synchronizing lyrics…</string>
     <string name="lyrics_sync_saved">Lyrics synchronized and saved</string>
-    <string name="lyrics_sync_cached">Lyrics synchronized and cached</string>
+    <string name="lyrics_sync_cached">Lyrics synchronized and saved in the app, but could not be embedded in the audio file</string>
     <string name="lyrics_sync_generated_saved">Lyrics generated from audio and saved</string>
-    <string name="lyrics_sync_generated_cached">Lyrics generated from audio and cached</string>
-    <string name="lyrics_sync_no_text">No lyrics text found for this track</string>
+    <string name="lyrics_sync_generated_cached">Lyrics generated and saved in the app, but could not be embedded in the audio file</string>
+    <string name="lyrics_sync_no_text">Complete plain lyrics are required. Paste or edit the full lyrics, then sync again.</string>
     <string name="lyrics_sync_failed">Lyrics sync failed: %1$s</string>
     <string name="lyrics_sync_download_failed">Model download failed. Check your connection and try again.</string>
     <string name="lyrics_sync_downloading">Downloading speech model…</string>

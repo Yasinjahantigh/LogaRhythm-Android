@@ -1775,10 +1775,10 @@
     <string name="lyrics_generate_action">تولید لیریک از صدای آهنگ</string>
     <string name="lyrics_sync_running">در حال همگام‌سازی لیریک…</string>
     <string name="lyrics_sync_saved">لیریک همگام و ذخیره شد</string>
-    <string name="lyrics_sync_cached">لیریک همگام و در حافظه ذخیره شد</string>
+    <string name="lyrics_sync_cached">لیریک همگام و در اپ ذخیره شد، اما نوشتن آن داخل فایل صوتی ممکن نشد</string>
     <string name="lyrics_sync_generated_saved">لیریک از صدا تولید و ذخیره شد</string>
-    <string name="lyrics_sync_generated_cached">لیریک از صدا تولید و در حافظه ذخیره شد</string>
-    <string name="lyrics_sync_no_text">متنی برای این آهنگ پیدا نشد</string>
+    <string name="lyrics_sync_generated_cached">لیریک تولید و در اپ ذخیره شد، اما نوشتن آن داخل فایل صوتی ممکن نشد</string>
+    <string name="lyrics_sync_no_text">متن کامل و بدون زمان‌بندی لازم است؛ لیریک کامل را Paste یا ویرایش کن و دوباره سینک بزن.</string>
     <string name="lyrics_sync_failed">همگام‌سازی لیریک ناموفق بود: %1$s</string>
     <string name="lyrics_sync_download_failed">دانلود مدل انجام نشد. اتصال اینترنت را بررسی کن و دوباره تلاش کن.</string>
     <string name="lyrics_sync_downloading">در حال دانلود مدل تشخیص گفتار…</string>

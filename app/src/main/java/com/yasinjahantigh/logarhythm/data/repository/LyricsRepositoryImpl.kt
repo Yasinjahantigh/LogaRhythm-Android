@@ -251,6 +251,50 @@ class LyricsRepositoryImpl @Inject constructor(
             savedEmbedded
         }
 
+    override suspend fun saveSyncedLyrics(
+        track: Track,
+        lrcContent: String,
+        originalText: String,
+        source: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanContent = lrcContent.trim()
+        if (cleanContent.isBlank()) return@withContext false
+        val previous = lyricsDao.getLyricsForTrackOnce(track.id)
+        val previousOriginal = previous?.originalContent?.takeIf { it.isNotBlank() }
+        val candidateOriginal = originalText.trim().takeIf { it.isNotBlank() }
+        // Manual lyric edits clear this field. Preferring the fuller text here only protects
+        // against an older truncated sync becoming the permanent source for later attempts.
+        val original = if (candidateOriginal != null &&
+            (previousOriginal == null || candidateOriginal.length > previousOriginal.length)
+        ) candidateOriginal else previousOriginal
+        val parsed = LrcParser.parse(cleanContent)
+        lyricsDao.insertLyrics(
+            LyricsEntity(
+                trackId = track.id,
+                content = cleanContent,
+                isSynced = parsed.isSynced,
+                source = source,
+                updatedAt = System.currentTimeMillis(),
+                originalContent = original
+            )
+        )
+        // The plain pre-sync text remains in originalContent even though the audio tag now
+        // contains the timed LRC, so a later sync never reuses a truncated result as its input.
+        localFileLyricsSource.saveEmbeddedLyrics(track, cleanContent)
+    }
+
+    override suspend fun loadSyncSourceText(track: Track): String = withContext(Dispatchers.IO) {
+        val cached = lyricsDao.getLyricsForTrackOnce(track.id)
+        if (cached?.source == "deleted") return@withContext ""
+        cached?.originalContent?.takeIf { it.isNotBlank() }?.let { return@withContext it }
+        // Old builds did not retain the plain input. Aligning their already-truncated LRC again
+        // would only reproduce the same missing lines, so ask for the complete text instead.
+        if (cached?.source == "tinyasr_sync") return@withContext ""
+        val lyrics = loadLyrics(track) ?: return@withContext ""
+        lyrics.plainText?.takeIf { it.isNotBlank() }
+            ?: lyrics.lines.joinToString("\n") { it.text }
+    }
+
     override suspend fun deleteLyrics(trackId: String) = withContext(Dispatchers.IO) {
         lyricsDao.insertLyrics(
             LyricsEntity(
@@ -323,7 +367,9 @@ class LyricsRepositoryImpl @Inject constructor(
         if (entity.source.startsWith("manual") ||
             entity.source == "user_manual" ||
             entity.source == "user_clipboard" ||
-            entity.source == "imported_file"
+            entity.source == "imported_file" ||
+            // On-device results are user work, not a provider cache: never expire them.
+            entity.source.startsWith("tinyasr_")
         ) return true
         if (entity.updatedAt <= 0L) return false
         return System.currentTimeMillis() - entity.updatedAt < CACHE_TTL_MS
