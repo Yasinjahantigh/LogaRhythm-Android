@@ -48,10 +48,17 @@ data class SyncedLyricsResult(
 
     fun toLrc(): String {
         val filled = interpolateMissingTimes(lines)
-        val emitted = filled.filter { it.startMs != null }.sortedWith(
-            compareBy({ it.startMs }, { it.lineIndex })
-        )
-        return LrcParser.formatLines(emitted.map { LyricLine(it.startMs!!, it.originalText) })
+        if (filled.none { it.startMs != null }) return ""
+        // Emit every line in the original lyric order. Interpolation already places estimated
+        // lines between their neighbours, and clamping any out-of-order measured anchors keeps
+        // timestamps monotonic so LrcParser.formatLines cannot reorder or drop user text.
+        var previousMs = 0L
+        val emitted = filled.map { line ->
+            val timestamp = maxOf(line.startMs ?: 0L, previousMs).coerceAtLeast(0L)
+            previousMs = timestamp
+            LyricLine(timestamp, line.originalText)
+        }
+        return LrcParser.formatLines(emitted)
     }
 
     /**
@@ -60,37 +67,53 @@ data class SyncedLyricsResult(
      * their measured timing untouched.
      */
     private fun interpolateMissingTimes(lines: List<SyncedLine>): List<SyncedLine> {
+        if (lines.isEmpty()) return lines
         if (lines.none { it.startMs == null }) return lines
-        val matched = lines.filter { it.startMs != null }
-        if (matched.isEmpty()) return lines
+        if (lines.none { it.startMs != null }) return lines
 
         val result = lines.toMutableList()
 
-        fun spread(fromIndex: Int, toIndex: Int, rangeStart: Long, rangeEnd: Long) {
-            val count = toIndex - fromIndex + 1
-            if (count <= 0) return
-            val span = (rangeEnd - rangeStart).coerceAtLeast(0L)
+        fun spread(fromPosition: Int, toPosition: Int, rangeStart: Long, rangeEnd: Long) {
+            if (toPosition < fromPosition) return
+            val count = toPosition - fromPosition + 1
+            val start = rangeStart.coerceAtLeast(0L)
+            val end = rangeEnd.coerceAtLeast(start)
+            val span = end - start
             val step = span.toDouble() / (count + 1)
             for (offset in 0 until count) {
-                val t = (rangeStart + ((offset + 1) * step).toLong()).coerceIn(0L, durationMs)
-                val index = fromIndex + offset
-                result[index] = result[index].copy(startMs = t, endMs = t + 1_000L)
+                val t = (start + ((offset + 1) * step).toLong()).coerceIn(start, end)
+                val position = fromPosition + offset
+                result[position] = result[position].copy(startMs = t, endMs = t)
             }
         }
 
-        val first = matched.first()
-        spread(0, first.lineIndex - 1, 0L, first.startMs!!)
+        val firstPosition = lines.indexOfFirst { it.startMs != null }
+        val firstStart = lines[firstPosition].startMs!!
+        spread(0, firstPosition - 1, 0L, firstStart)
 
-        var previous = first
-        for (current in matched.drop(1)) {
-            val rangeStart = (previous.endMs ?: previous.startMs!!)
-                .coerceAtMost(current.startMs!!)
-            spread(previous.lineIndex + 1, current.lineIndex - 1, rangeStart, current.startMs!!)
-            previous = current
+        var previousPosition = firstPosition
+        for (position in firstPosition + 1..lines.lastIndex) {
+            val current = lines[position]
+            val nextStart = current.startMs ?: continue
+            val previous = lines[previousPosition]
+            val previousStart = previous.startMs!!
+            val previousEnd = (previous.endMs ?: previousStart).coerceAtLeast(previousStart)
+            // If anchors are out of order or the previous line's measured end overlaps the next
+            // start there is no room to invent distinct timestamps; place the gap at the previous
+            // anchor so line order is still preserved by the timestamp clamp in [toLrc].
+            val gapStart = previousEnd.coerceAtMost(nextStart).coerceAtLeast(previousStart)
+            val gapEnd = maxOf(gapStart, nextStart)
+            spread(previousPosition + 1, position - 1, gapStart, gapEnd)
+            previousPosition = position
         }
 
-        val last = matched.last()
-        spread(last.lineIndex + 1, lines.lastIndex, last.endMs ?: last.startMs!!, durationMs)
+        val last = lines[previousPosition]
+        val lastStart = last.startMs!!
+        val lastEnd = (last.endMs ?: lastStart).coerceAtLeast(lastStart)
+        // Unknown/zero song duration or an end-of-song transcript must not put trailing lines back
+        // at timestamp 0 (which would sort them before the song and scramble the lyric order).
+        val endAnchor = maxOf(durationMs, lastEnd)
+        spread(previousPosition + 1, lines.lastIndex, lastEnd.coerceAtMost(endAnchor), endAnchor)
 
         return result
     }

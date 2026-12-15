@@ -14,8 +14,7 @@ data class SpeechTranscript(
     val engine: String? = null
 ) {
     val durationMs: Long
-        get() = if (tokens.isEmpty()) 0L
-        else (tokens.maxOf { it.endMs } - tokens.minOf { it.startMs }).coerceAtLeast(0L)
+        get() = tokens.maxOfOrNull { it.endMs }?.coerceAtLeast(0L) ?: 0L
 
     val totalTokens: Int get() = tokens.size
 }

@@ -2,6 +2,7 @@ package com.yasinjahantigh.logarhythm.desktop.lyrics
 
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopDatabase
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopPaths
+import com.yasinjahantigh.logarhythm.desktop.data.DesktopSettingsStore
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsDraft
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsDraftResult
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncManager
@@ -28,18 +29,18 @@ import java.nio.file.Files
 class DesktopLyricsSyncControllerTest {
 
     private lateinit var tempRoot: File
+    private lateinit var paths: DesktopPaths
     private lateinit var database: DesktopDatabase
     private lateinit var track: Track
 
     @Before
     fun setUp() {
         tempRoot = Files.createTempDirectory("logarhythm_lyrics_sync_test").toFile()
-        database = DesktopDatabase(
-            DesktopPaths(
-                baseDataDir = File(tempRoot, "AppData"),
-                defaultMusicBaseDir = File(tempRoot, "Music").apply { mkdirs() }
-            )
+        paths = DesktopPaths(
+            baseDataDir = File(tempRoot, "AppData"),
+            defaultMusicBaseDir = File(tempRoot, "Music").apply { mkdirs() }
         )
+        database = DesktopDatabase(paths)
         track = Track(
             id = "local:1",
             title = "Electric Echo",
@@ -145,22 +146,108 @@ class DesktopLyricsSyncControllerTest {
     }
 
     @Test
-    fun generated_draft_is_stored_as_plain_text_with_tinyasr_generated_source() = runBlocking {
-        val controller = DesktopLyricsSyncController(FakeLyricsSyncManager(), database)
+    fun generated_draft_is_aligned_and_stored_with_tinyasr_generated_source() = runBlocking {
+        val manager = FakeLyricsSyncManager()
+        val controller = DesktopLyricsSyncController(manager, database)
 
         val generated = controller.generateLyricsFromAudio(track)
 
         assertTrue(generated)
+        assertEquals(1, manager.reAlignCount)
         val record = database.getLyricsRecord(track.id)
         assertEquals("tinyasr_generated", record?.source)
-        assertEquals("Hello world", record?.lyrics?.plainText)
+        assertTrue(record?.lyrics?.isSynced == true)
+        assertEquals(listOf("Hello world"), record?.lyrics?.lines?.map { it.text })
+        assertEquals("Hello world", record?.storedPlainText)
+    }
+
+    @Test
+    fun generate_downloads_missing_model_before_transcribing() = runBlocking {
+        val manager = FakeLyricsSyncManager(initialModelAvailable = false)
+        val controller = DesktopLyricsSyncController(manager, database)
+
+        assertTrue(controller.generateLyricsFromAudio(track))
+        assertEquals(1, manager.downloadCount)
+        assertEquals(1, manager.generateCount)
+        assertTrue(controller.state.value.isModelAvailable)
+    }
+
+    @Test
+    fun failed_generate_download_does_not_transcribe_or_save() = runBlocking {
+        val manager = FakeLyricsSyncManager(initialModelAvailable = false, downloadResult = false)
+        val controller = DesktopLyricsSyncController(manager, database)
+
+        assertFalse(controller.generateLyricsFromAudio(track))
+        assertEquals(0, manager.generateCount)
+        assertEquals("download_failed", controller.state.value.message)
+        assertNull(database.getLyricsRecord(track.id))
+    }
+
+    @Test
+    fun generate_does_not_overwrite_existing_lyrics() = runBlocking {
+        database.saveLyrics(track.id, lrcText = null, plainText = "My lyrics", source = "user_manual")
+        val manager = FakeLyricsSyncManager()
+        val controller = DesktopLyricsSyncController(manager, database)
+
+        assertFalse(controller.generateLyricsFromAudio(track))
+        assertEquals(0, manager.generateCount)
+        assertEquals("already_has_lyrics", controller.state.value.message)
+        assertEquals("My lyrics", database.getLyricsRecord(track.id)?.storedPlainText)
+    }
+
+    @Test
+    fun generated_fallback_uses_plain_text_when_realign_fails() = runBlocking {
+        val controller = DesktopLyricsSyncController(
+            FakeLyricsSyncManager(reAlignFailure = "not_implemented"),
+            database
+        )
+
+        assertTrue(controller.generateLyricsFromAudio(track))
+        val record = database.getLyricsRecord(track.id)
+        assertEquals("tinyasr_generated", record?.source)
         assertFalse(record?.lyrics?.isSynced == true)
+        assertEquals("Hello world", record?.lyrics?.plainText)
+    }
+
+    @Test
+    fun sync_reuses_stored_plain_text_instead_of_truncated_lrc() = runBlocking {
+        database.saveLyrics(
+            track.id,
+            lrcText = "[00:00.00]First line",
+            plainText = "First line\nSecond line",
+            source = "lrclib"
+        )
+        val manager = FakeLyricsSyncManager()
+        val controller = DesktopLyricsSyncController(manager, database)
+
+        assertTrue(controller.syncExistingLyrics(track))
+        assertEquals("First line\nSecond line", manager.lastSyncPlainText)
+    }
+
+    @Test
+    fun stored_on_device_generation_is_not_replaced_by_online_lookup() = runBlocking {
+        database.saveLyrics(
+            track.id,
+            lrcText = "[00:00.21]Hello world",
+            plainText = "Hello world",
+            source = "tinyasr_generated"
+        )
+        val manager = com.yasinjahantigh.logarhythm.desktop.lyrics.DesktopLyricsManager(
+            database,
+            DesktopSettingsStore(paths)
+        )
+
+        manager.loadForTrack(track)
+
+        assertEquals("tinyasr_generated", manager.state.value.lyrics?.source)
+        assertEquals(listOf("Hello world"), manager.state.value.lyrics?.lines?.map { it.text })
     }
 
     private class FakeLyricsSyncManager(
         private val syncFailure: String? = null,
         initialModelAvailable: Boolean = true,
-        private val downloadResult: Boolean = true
+        private val downloadResult: Boolean = true,
+        private val reAlignFailure: String? = null
     ) : LyricsSyncManager {
         override var isModelAvailable: Boolean = initialModelAvailable
         override var isNativeEngineAvailable: Boolean = true
@@ -171,6 +258,12 @@ class DesktopLyricsSyncControllerTest {
             private set
         var syncCount: Int = 0
             private set
+        var generateCount: Int = 0
+            private set
+        var reAlignCount: Int = 0
+            private set
+        var lastSyncPlainText: String? = null
+            private set
 
         override suspend fun syncExistingLyrics(
             track: Track,
@@ -178,6 +271,7 @@ class DesktopLyricsSyncControllerTest {
             onProgress: (Float) -> Unit
         ): LyricsSyncResult {
             syncCount++
+            lastSyncPlainText = plainTextLyrics
             onProgress(0.5f)
             syncFailure?.let { return LyricsSyncResult.Failure(it) }
             val lines = plainTextLyrics.lines().filter { it.isNotBlank() }
@@ -212,6 +306,7 @@ class DesktopLyricsSyncControllerTest {
             track: Track,
             onProgress: (Float) -> Unit
         ): LyricsDraftResult {
+            generateCount++
             onProgress(1f)
             return LyricsDraftResult.Success(
                 draft = LyricsDraft(
@@ -233,7 +328,36 @@ class DesktopLyricsSyncControllerTest {
             track: Track,
             draft: LyricsDraft,
             onProgress: (Float) -> Unit
-        ): LyricsSyncResult = LyricsSyncResult.Failure("not_implemented")
+        ): LyricsSyncResult {
+            reAlignCount++
+            reAlignFailure?.let { return LyricsSyncResult.Failure(it) }
+            val lrc = draft.lines.joinToString("\n") { "[00:00.21]$it" }
+            return LyricsSyncResult.Success(
+                lrcContent = lrc,
+                result = SyncedLyricsResult(
+                    lines = draft.lines.mapIndexed { index, text ->
+                        SyncedLine(
+                            lineIndex = index,
+                            originalText = text,
+                            startMs = 211L,
+                            endMs = 1_211L,
+                            matchedTokens = 2,
+                            textTokens = 2,
+                            coverage = 1.0,
+                            reviewRequired = false
+                        )
+                    },
+                    plainText = draft.lines.joinToString("\n"),
+                    totalTextTokens = 4,
+                    matchedTokenCount = 4,
+                    totalSpeechTokens = 4,
+                    unmappedSpeechTokens = 0,
+                    engine = "tinyasr",
+                    durationMs = 1_000L,
+                    warnings = emptyList()
+                )
+            )
+        }
 
         override suspend fun downloadModel(onProgress: (Float) -> Unit): Boolean {
             downloadCount++

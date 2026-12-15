@@ -85,9 +85,14 @@ class DesktopLyricsSyncController(
     ): Boolean {
         val plain = withContext(Dispatchers.IO) {
             val record = database.getLyricsRecord(track.id)
-            record?.lyrics?.plainText?.takeIf { it.isNotBlank() }
-                ?: record?.lyrics?.lines?.joinToString("\n") { it.text }
-                ?: ""
+            if (record?.isDeleted == true) {
+                ""
+            } else {
+                record?.storedPlainText?.takeIf { it.isNotBlank() }
+                    ?: record?.lyrics?.plainText?.takeIf { it.isNotBlank() }
+                    ?: record?.lyrics?.lines?.joinToString("\n") { it.text }
+                    ?: ""
+            }
         }
         if (plain.isBlank()) {
             _state.value = _state.value.copy(message = "no_text")
@@ -99,6 +104,10 @@ class DesktopLyricsSyncController(
             }
         ) {
             is LyricsSyncResult.Success -> {
+                if (result.lrcContent.isBlank()) {
+                    _state.value = _state.value.copy(message = "No lyric lines could be aligned with the audio.")
+                    return false
+                }
                 withContext(Dispatchers.IO) {
                     database.saveLyrics(
                         trackId = track.id,
@@ -118,17 +127,56 @@ class DesktopLyricsSyncController(
         }
     }
 
-    /** Fallback path for tracks without lyrics: transcribe the audio into a draft. */
+    /**
+     * Fallback path for tracks without lyrics: transcribe the audio into a draft (downloading
+     * the model when needed) and persist the timed alignment without overwriting existing lyrics.
+     */
     suspend fun generateLyricsFromAudio(track: Track): Boolean {
         if (_state.value.isRunning) return false
         return runSync {
-            when (val result = syncManager.generateLyricsFromAudio(track) { ratio -> publishProgress(ratio) }) {
+            val existing = withContext(Dispatchers.IO) { database.getLyrics(track.id) }
+            if (existing != null && !existing.isEmpty) {
+                _state.value = _state.value.copy(message = "already_has_lyrics")
+                return@runSync false
+            }
+
+            val needsDownload = !syncManager.isModelAvailable
+            if (needsDownload) {
+                val downloaded = downloadModel { ratio -> publishProgress(ratio * 0.2f) }
+                if (!downloaded) {
+                    _state.value = _state.value.copy(message = "download_failed")
+                    return@runSync false
+                }
+            }
+            val progressOffset = if (needsDownload) 0.2f else 0f
+            val progressScale = if (needsDownload) 0.8f else 1f
+
+            when (
+                val result = syncManager.generateLyricsFromAudio(track) { ratio ->
+                    publishProgress(progressOffset + ratio * progressScale)
+                }
+            ) {
                 is LyricsDraftResult.Success -> {
-                    val text = result.draft.lines.joinToString("\n")
+                    val text = result.draft.lines.joinToString("\n").trim()
+                    if (text.isBlank()) {
+                        _state.value = _state.value.copy(message = "no_speech")
+                        return@runSync false
+                    }
+                    // Reuse the kept transcript timing so the generated draft starts out synced.
+                    val aligned = try {
+                        syncManager.reAlignDraft(track, result.draft)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val syncedLrc = (aligned as? LyricsSyncResult.Success)
+                        ?.lrcContent
+                        ?.takeIf { it.isNotBlank() }
                     withContext(Dispatchers.IO) {
                         database.saveLyrics(
                             trackId = track.id,
-                            lrcText = null,
+                            lrcText = syncedLrc,
                             plainText = text,
                             source = "tinyasr_generated",
                             offsetMs = 0L

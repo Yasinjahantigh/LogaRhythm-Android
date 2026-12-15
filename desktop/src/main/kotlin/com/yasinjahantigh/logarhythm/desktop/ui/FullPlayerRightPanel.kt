@@ -67,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -209,6 +210,10 @@ fun RowScope.FullPlayerRightPanel(
                         localTrack?.sourceType == SourceType.LOCAL && localTrack.uri.isNotBlank() &&
                         lyricsTargetId == localTrack.id && lyr != null && !lyr.isEmpty && !lyr.isSynced
 
+                    LaunchedEffect(localTrack?.id) {
+                        container.lyricsSyncController.consumeMessage()
+                    }
+
                     LaunchedEffect(
                         localTrack?.id,
                         hasUnsyncedLyrics,
@@ -259,6 +264,7 @@ fun RowScope.FullPlayerRightPanel(
                             strings = strings,
                             state = syncState2,
                             hasPlainLyrics = hasUnsyncedLyrics,
+                            hasLyrics = lyricsTargetId == localTrack.id && lyr != null && !lyr.isEmpty,
                             enabled = syncState2.isNativeEngineAvailable,
                             onSync = {
                                 if (hasUnsyncedLyrics) {
@@ -273,6 +279,15 @@ fun RowScope.FullPlayerRightPanel(
                                 scope.launch { container.lyricsSyncController.generateLyricsFromAudio(localTrack) }
                             }
                         )
+                        if (!syncState2.isRunning && !syncState2.message.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = lyricsSyncMessageText(strings, syncState2.message),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.82f),
+                                modifier = Modifier.testTag("desktop_lyrics_sync_message")
+                            )
+                        }
                         Spacer(Modifier.height(10.dp))
                     }
 

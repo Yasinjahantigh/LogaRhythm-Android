@@ -104,11 +104,12 @@ class DesktopLyricsManager(
             return
         }
         val cached = record?.lyrics
+        val isUserWork = record != null && (record.isManual || record.isOnDeviceResult)
         val isFresh = record != null && (
-            record.isManual ||
+            isUserWork ||
                 (record.updatedAtMs > 0L && System.currentTimeMillis() - record.updatedAtMs < CACHE_TTL_MS)
             )
-        if (cached != null && !forceOnline && (record?.isManual == true || (cached.isSynced && isFresh))) {
+        if (cached != null && !forceOnline && (isUserWork || (cached.isSynced && isFresh))) {
             _state.value = DesktopLyricsState(
                 trackId = trackId,
                 lyrics = cached,

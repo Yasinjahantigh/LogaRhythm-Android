@@ -67,7 +67,7 @@ interface LyricsSyncManager {
  */
 sealed interface LyricsSyncResult {
     data class Success(
-        /** Generated LRC content; only lines that were matched carry a timestamp. */
+        /** Generated LRC content containing every input line; unmatched lines get estimated timestamps. */
         val lrcContent: String,
         /** Full alignment report, including lines that stayed untimed. */
         val result: SyncedLyricsResult

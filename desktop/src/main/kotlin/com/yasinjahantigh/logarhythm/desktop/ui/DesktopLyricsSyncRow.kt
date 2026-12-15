@@ -30,8 +30,8 @@ import com.yasinjahantigh.logarhythm.desktop.lyrics.DesktopLyricsSyncState
 /**
  * On-device lyrics-sync controls shown in the full-player lyrics tab.
  *
- * "Sync" aligns the existing plain lyrics with the audio; "Generate" is the fallback for tracks
- * that have no lyrics at all. Sync can download a missing model; generation requires a ready model.
+ * "Sync" aligns the existing plain lyrics with the audio; "Generate" transcribes a track that has
+ * no lyrics at all. Both paths download the model when it is missing.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -39,6 +39,7 @@ fun DesktopLyricsSyncRow(
     strings: DesktopStrings,
     state: DesktopLyricsSyncState,
     hasPlainLyrics: Boolean,
+    hasLyrics: Boolean,
     enabled: Boolean,
     onSync: () -> Unit,
     onGenerate: () -> Unit
@@ -64,12 +65,15 @@ fun DesktopLyricsSyncRow(
             }
             OutlinedButton(
                 onClick = onGenerate,
-                enabled = enabled && state.isModelAvailable && !state.isRunning,
+                enabled = enabled && !state.isRunning && !hasLyrics,
                 modifier = Modifier.testTag("lyrics_generate_button")
             ) {
                 Icon(Icons.Filled.GraphicEq, null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(strings.lyricsGenerateAction)
+                Text(
+                    if (state.isModelAvailable) strings.lyricsGenerateAction
+                    else strings.lyricsGenerateDownloadAction
+                )
             }
         }
 
@@ -96,5 +100,7 @@ fun lyricsSyncMessageText(strings: DesktopStrings, message: String): String = wh
     message == "no_text" -> strings.lyricsSyncNoText
     message == "download_failed" -> strings.lyricsSyncDownloadFailed
     message == "not_found" -> strings.lyricsNotFound
+    message == "already_has_lyrics" -> strings.lyricsSyncAlreadyHasLyrics
+    message == "no_speech" -> strings.lyricsSyncNoSpeech
     else -> strings.lyricsSyncFailed.replace("%s", message)
 }

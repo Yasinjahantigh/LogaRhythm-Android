@@ -126,8 +126,11 @@ class LyricsRepositoryImpl @Inject constructor(
             cached.source == "user_clipboard" ||
             cached.source == "imported_file"
         )
-        // Manual/imported lyrics or already synced fresh cache wins immediately
-        if (cachedLyrics != null && (isManual || (cachedLyrics.isSynced && isFresh(cached)))) {
+        // On-device sync/transcription is user work, not a provider cache: keep it even when it
+        // is an unsynced draft so an automatic online lookup cannot replace it.
+        val isOnDeviceResult = cached != null && cached.source.startsWith("tinyasr_")
+        // Manual/imported/on-device lyrics or already synced fresh cache wins immediately
+        if (cachedLyrics != null && (isManual || isOnDeviceResult || (cachedLyrics.isSynced && isFresh(cached)))) {
             return@withContext cachedLyrics
         }
 

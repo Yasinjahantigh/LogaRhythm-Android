@@ -1109,7 +1109,9 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
     data class CachedLyricsRecord(
         val lyrics: Lyrics?,
         val source: String?,
-        val updatedAtMs: Long
+        val updatedAtMs: Long,
+        /** Plain text stored alongside timed LRC so re-syncs never align a truncated result. */
+        val storedPlainText: String? = null
     ) {
         val isDeleted: Boolean get() = source == "deleted"
         val isManual: Boolean
@@ -1119,6 +1121,9 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
                     source == "user_clipboard" ||
                     source == "imported_file"
                 )
+        /** On-device sync/transcription results are user work, not an expiring provider cache. */
+        val isOnDeviceResult: Boolean
+            get() = source != null && source.startsWith("tinyasr_")
     }
 
     fun getLyricsRecord(trackId: String): CachedLyricsRecord? {
@@ -1146,7 +1151,12 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
                         offsetMs = offset,
                         source = source
                     ).takeUnless { it.isEmpty }
-                    CachedLyricsRecord(lyrics = resolved, source = source, updatedAtMs = updatedAt)
+                    CachedLyricsRecord(
+                        lyrics = resolved,
+                        source = source,
+                        updatedAtMs = updatedAt,
+                        storedPlainText = plain?.takeIf { it.isNotBlank() }
+                    )
                 }
             }
         }

@@ -205,6 +205,71 @@ class LyricsAlignerTest {
         assertTrue(parsed.lines[1].timestampMs in 1_001L until 5_000L)
     }
 
+    @Test
+    fun `toLrc interpolates leading and trailing unmatched lines without reordering`() {
+        val lines = listOf("intro line", "matched line", "outro line")
+        val transcript = speech(
+            "matched" to 2_000L,
+            "line" to 2_300L
+        )
+        val result = LyricsAligner.alignAndBuild(lines, transcript, 8_000L)
+
+        assertEquals(listOf(0, 2), result.unmatchedLineIndices)
+        val parsed = LrcParser.parse(result.toLrc())
+        assertEquals(lines, parsed.lines.map { it.text })
+        val timestamps = parsed.lines.map { it.timestampMs }
+        assertEquals(timestamps.sorted(), timestamps)
+        assertEquals(2_000L, timestamps[1])
+        assertTrue(timestamps[0] in 1L until 2_000L)
+        assertTrue(timestamps[2] in 2_301L..8_000L)
+    }
+
+    @Test
+    fun `toLrc keeps trailing unmatched lines ordered when duration is zero`() {
+        val lines = listOf("matched line", "trailing line")
+        val transcript = speech("matched" to 1_000L, "line" to 1_300L)
+        val result = LyricsAligner.alignAndBuild(lines, transcript, 0L)
+
+        val parsed = LrcParser.parse(result.toLrc())
+        assertEquals(lines, parsed.lines.map { it.text })
+        val timestamps = parsed.lines.map { it.timestampMs }
+        assertEquals(timestamps.sorted(), timestamps)
+        assertTrue(timestamps[1] >= timestamps[0])
+    }
+
+    @Test
+    fun `toLrc preserves order when matched anchors overlap or arrive out of order`() {
+        val result = SyncedLyricsResult(
+            lines = listOf(
+                SyncedLine(0, "first", 5_000L, 6_000L, 1, 1, 1.0, false),
+                SyncedLine(1, "middle unmatched", null, null, 0, 2, 0.0, true),
+                SyncedLine(2, "last", 1_000L, 1_500L, 1, 1, 1.0, false)
+            ),
+            plainText = "first\nmiddle unmatched\nlast",
+            totalTextTokens = 4,
+            matchedTokenCount = 2,
+            totalSpeechTokens = 2,
+            unmappedSpeechTokens = 0,
+            engine = "test-engine",
+            durationMs = 8_000L,
+            warnings = emptyList()
+        )
+
+        val parsed = LrcParser.parse(result.toLrc())
+        assertEquals(listOf("first", "middle unmatched", "last"), parsed.lines.map { it.text })
+        val timestamps = parsed.lines.map { it.timestampMs }
+        assertEquals(timestamps.sorted(), timestamps)
+    }
+
+    @Test
+    fun `SpeechTranscript duration uses end of last token not span`() {
+        val transcript = SpeechTranscript(
+            listOf(SpeechToken("late", 10_000L, 12_500L)),
+            language = "en"
+        )
+        assertEquals(12_500L, transcript.durationMs)
+    }
+
     // --- JSON report ---
 
     @Test

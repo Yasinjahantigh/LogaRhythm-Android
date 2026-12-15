@@ -85,8 +85,9 @@ class LyricsSyncManagerImpl @Inject constructor(
         val textLines = plainTextLyrics
             .split('\n')
             .map { it.trim() }
-            // [Verse], [ورس], album banners, etc. are structure, not sung lyric lines.
-            .filter { it.isNotEmpty() && !SECTION_HEADER.matches(it) }
+            // Keep every non-blank line verbatim, including [Verse]/[Chorus]-style headers.
+            // The aligner interpolates any line it cannot match instead of dropping user text.
+            .filter { it.isNotEmpty() }
         if (textLines.isEmpty()) {
             return LyricsSyncResult.Failure("There is no lyric text to synchronize.")
         }
@@ -106,7 +107,13 @@ class LyricsSyncManagerImpl @Inject constructor(
                 languageHint = null,
                 onProgress = onProgress
             )
-            LyricsSyncResult.Success(lrcContent = result.toLrc(), result = result)
+            val lrc = result.toLrc()
+            if (lrc.isBlank()) {
+                // Never report success with an empty LRC: callers would overwrite the user's
+                // existing plain lyrics with nothing.
+                return LyricsSyncResult.Failure("No lyric lines could be aligned with the audio.")
+            }
+            LyricsSyncResult.Success(lrcContent = lrc, result = result)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -153,8 +160,12 @@ class LyricsSyncManagerImpl @Inject constructor(
                 draft = draft,
                 songDurationMs = track.durationMs.takeIf { it > 0L } ?: draft.durationMs
             )
+            val lrc = result.toLrc()
+            if (lrc.isBlank()) {
+                return LyricsSyncResult.Failure("No lyric lines could be aligned with the audio.")
+            }
             onProgress(1f)
-            LyricsSyncResult.Success(lrcContent = result.toLrc(), result = result)
+            LyricsSyncResult.Success(lrcContent = lrc, result = result)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -186,9 +197,5 @@ class LyricsSyncManagerImpl @Inject constructor(
             "The tinyasr native engine is not available on this device."
         else ->
             "The tinyasr engine could not be initialized."
-    }
-
-    private companion object {
-        val SECTION_HEADER = Regex("^\\[[^\\]]+]$")
     }
 }

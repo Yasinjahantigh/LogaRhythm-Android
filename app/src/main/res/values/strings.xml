@@ -1773,13 +1773,19 @@
 
     <!-- Lyrics Sync actions -->
     <string name="lyrics_sync_action">Sync lyrics on device</string>
-    <string name="lyrics_generate_action">Generate lyrics from audio</string>
+    <string name="lyrics_generate_action">Transcribe song to text</string>
+    <string name="lyrics_empty_transcribe_button">Convert song to text (on-device)</string>
+    <string name="lyrics_empty_transcribe_hint">Transcribe this song’s audio with on-device speech recognition. First use downloads a ~32 MB model.</string>
+    <string name="lyrics_transcribe_running">Transcribing song to text…</string>
     <string name="lyrics_sync_running">Synchronizing lyrics…</string>
     <string name="lyrics_sync_saved">Lyrics synchronized and saved</string>
     <string name="lyrics_sync_cached">Lyrics synchronized and saved in the app, but could not be embedded in the audio file</string>
     <string name="lyrics_sync_generated_saved">Lyrics generated from audio and saved</string>
     <string name="lyrics_sync_generated_cached">Lyrics generated and saved in the app, but could not be embedded in the audio file</string>
     <string name="lyrics_sync_no_text">Complete plain lyrics are required. Paste or edit the full lyrics, then sync again.</string>
+    <string name="lyrics_sync_no_local_audio">Transcription is only available for local audio tracks on this device.</string>
+    <string name="lyrics_sync_already_has_lyrics">This track already has lyrics. Delete or edit the current lyrics before transcribing to avoid overwriting them.</string>
+    <string name="lyrics_sync_no_speech">No speech could be recognized in this audio.</string>
     <string name="lyrics_sync_failed">Lyrics sync failed: %1$s</string>
     <string name="lyrics_sync_download_failed">Model download failed. Check your connection and try again.</string>
     <string name="lyrics_sync_downloading">Downloading speech model…</string>

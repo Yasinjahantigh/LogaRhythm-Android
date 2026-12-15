@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -135,6 +136,9 @@ class LyricsViewModel @Inject constructor(
 
     private val _isLyricsSyncRunning = MutableStateFlow(false)
     val isLyricsSyncRunning: StateFlow<Boolean> = _isLyricsSyncRunning.asStateFlow()
+
+    private val _isGeneratingLyrics = MutableStateFlow(false)
+    val isGeneratingLyrics: StateFlow<Boolean> = _isGeneratingLyrics.asStateFlow()
 
     private val _lyricsSyncProgress = MutableStateFlow(0f)
     val lyricsSyncProgress: StateFlow<Float> = _lyricsSyncProgress.asStateFlow()
@@ -239,6 +243,7 @@ class LyricsViewModel @Inject constructor(
         if (track.id.isBlank()) return
         if (track.sourceType != SourceType.LOCAL || track.uri.isBlank()) {
             _lyricsSyncMessage.value = "lyrics_sync_no_local_audio"
+            return
         }
         _lyricsSyncPrompt.value = LyricsSyncPrompt(track.id, track.title, lyricsSyncManager.isModelAvailable)
     }
@@ -498,6 +503,8 @@ class LyricsViewModel @Inject constructor(
             _lyricsSyncProgress.value = 0f
             _lyricsSyncMessage.value = null
             try {
+                var progressOffset = 0f
+                var progressScale = 1f
                 if (downloadModel) {
                     if (!lyricsSyncManager.isModelAvailable) {
                         _isLyricsSyncModelDownloading.value = true
@@ -511,6 +518,8 @@ class LyricsViewModel @Inject constructor(
                             _lyricsSyncMessage.value = "lyrics_sync_download_failed"
                             return@launch
                         }
+                        progressOffset = 0.2f
+                        progressScale = 0.8f
                     }
                     preferencesManager.setLyricsSyncEnabled(true)
                 }
@@ -523,10 +532,15 @@ class LyricsViewModel @Inject constructor(
 
                 when (
                     val result = lyricsSyncManager.syncExistingLyrics(track, plain) { ratio ->
-                        _lyricsSyncProgress.value = if (downloadModel) 0.2f + ratio * 0.8f else ratio
+                        _lyricsSyncProgress.value = progressOffset + ratio * progressScale
                     }
                 ) {
                     is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncResult.Success -> {
+                        if (result.lrcContent.isBlank()) {
+                            _lyricsSyncMessage.value =
+                                "lyrics_sync_failed:No lyric lines could be aligned with the audio."
+                            return@launch
+                        }
                         val embedded = lyricsRepository.saveSyncedLyrics(
                             track = track,
                             lrcContent = result.lrcContent,
@@ -556,8 +570,8 @@ class LyricsViewModel @Inject constructor(
     }
 
     /**
-     * Fallback path for tracks without lyrics: transcribe the audio into a draft the user can
-     * review before it is stored.
+     * Fallback path for tracks without lyrics: transcribe the audio on-device, align the kept
+     * transcript timings, and store the result without overwriting existing lyrics.
      */
     fun generateLyricsFromAudio(targetTrack: Track? = currentTrack.value) {
         val track = targetTrack ?: return
@@ -568,19 +582,62 @@ class LyricsViewModel @Inject constructor(
         }
         viewModelScope.launch(Dispatchers.IO) {
             _isLyricsSyncRunning.value = true
+            _isGeneratingLyrics.value = true
             _lyricsSyncProgress.value = 0f
             _lyricsSyncMessage.value = null
             try {
+                // Never replace existing lyrics with a transcription. The user can delete/edit
+                // the current lyrics first if they explicitly want a fresh draft.
+                val existing = lyricsRepository.getLyrics(track).first()
+                if (existing != null && !existing.isEmpty) {
+                    _lyricsSyncMessage.value = "lyrics_sync_already_has_lyrics"
+                    return@launch
+                }
+
+                var progressOffset = 0f
+                var progressScale = 1f
+                if (!lyricsSyncManager.isModelAvailable) {
+                    _isLyricsSyncModelDownloading.value = true
+                    val downloaded = lyricsSyncManager.downloadModel { ratio ->
+                        _lyricsSyncProgress.value = ratio * 0.2f
+                    }
+                    preferencesManager.setTinyasrModelDownloaded(downloaded)
+                    lyricsSyncManager.modelPath?.let { preferencesManager.setTinyasrModelPath(it) }
+                    _isLyricsSyncModelDownloading.value = false
+                    if (!downloaded) {
+                        _lyricsSyncMessage.value = "lyrics_sync_download_failed"
+                        return@launch
+                    }
+                    progressOffset = 0.2f
+                    progressScale = 0.8f
+                }
+
                 when (
                     val result = lyricsSyncManager.generateLyricsFromAudio(track) { ratio ->
-                        _lyricsSyncProgress.value = ratio
+                        _lyricsSyncProgress.value = progressOffset + ratio * progressScale
                     }
                 ) {
                     is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsDraftResult.Success -> {
-                        val draftText = result.draft.lines.joinToString("\n")
+                        val draftText = result.draft.lines.joinToString("\n").trim()
+                        if (draftText.isBlank()) {
+                            _lyricsSyncMessage.value = "lyrics_sync_no_speech"
+                            return@launch
+                        }
+                        // The draft already carries the ASR transcript; re-aligning it against
+                        // those timings produces a synced draft without running the engine again.
+                        val aligned = try {
+                            lyricsSyncManager.reAlignDraft(track, result.draft)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                        val syncedLrc = (aligned as? com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncResult.Success)
+                            ?.lrcContent
+                            ?.takeIf { it.isNotBlank() }
                         val embedded = lyricsRepository.saveSyncedLyrics(
                             track = track,
-                            lrcContent = draftText,
+                            lrcContent = syncedLrc ?: draftText,
                             originalText = draftText,
                             source = "tinyasr_generated"
                         )
@@ -599,6 +656,8 @@ class LyricsViewModel @Inject constructor(
             } catch (error: Exception) {
                 _lyricsSyncMessage.value = "lyrics_sync_failed:${error.message ?: "unknown"}"
             } finally {
+                _isLyricsSyncModelDownloading.value = false
+                _isGeneratingLyrics.value = false
                 _isLyricsSyncRunning.value = false
                 _lyricsSyncProgress.value = 1f
             }

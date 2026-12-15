@@ -91,6 +91,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -293,12 +294,15 @@ fun LyricsView(
     val isTranslating by viewModel.isTranslating.collectAsStateWithLifecycle()
     val translationFailed by viewModel.translationFailed.collectAsStateWithLifecycle()
     val isLyricsSyncRunning by viewModel.isLyricsSyncRunning.collectAsStateWithLifecycle()
+    val isGeneratingLyrics by viewModel.isGeneratingLyrics.collectAsStateWithLifecycle()
     val isLyricsSyncAvailable by viewModel.isLyricsSyncAvailable.collectAsStateWithLifecycle()
     val isLyricsSyncModelAvailable by viewModel.isLyricsSyncModelAvailable.collectAsStateWithLifecycle()
     val lyricsSyncProgress by viewModel.lyricsSyncProgress.collectAsStateWithLifecycle()
     val lyricsSyncMessage by viewModel.lyricsSyncMessage.collectAsStateWithLifecycle()
     val isLyricsSyncModelDownloading by viewModel.isLyricsSyncModelDownloading.collectAsStateWithLifecycle()
     val lyricsSyncPrompt by viewModel.lyricsSyncPrompt.collectAsStateWithLifecycle()
+    val canTranscribeAudio = currentTrack?.sourceType == com.yasinjahantigh.logarhythm.domain.model.SourceType.LOCAL &&
+        currentTrack?.uri?.isNotBlank() == true
 
     lyricsSyncPrompt?.let { prompt ->
         AlertDialog(
@@ -395,6 +399,9 @@ fun LyricsView(
         val message = when {
             raw == "lyrics_sync_no_text" -> context.getString(R.string.lyrics_sync_no_text)
             raw == "lyrics_sync_download_failed" -> context.getString(R.string.lyrics_sync_download_failed)
+            raw == "lyrics_sync_no_local_audio" -> context.getString(R.string.lyrics_sync_no_local_audio)
+            raw == "lyrics_sync_already_has_lyrics" -> context.getString(R.string.lyrics_sync_already_has_lyrics)
+            raw == "lyrics_sync_no_speech" -> context.getString(R.string.lyrics_sync_no_speech)
             raw == "lyrics_sync_saved" -> context.getString(R.string.lyrics_sync_saved)
             raw == "lyrics_sync_cached" -> context.getString(R.string.lyrics_sync_cached)
             raw == "lyrics_sync_generated_saved" -> context.getString(R.string.lyrics_sync_generated_saved)
@@ -891,7 +898,7 @@ fun LyricsView(
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.lyrics_generate_action)) },
                                     leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null) },
-                                    enabled = !isLyricsSyncRunning,
+                                    enabled = !isLyricsSyncRunning && canTranscribeAudio,
                                     onClick = {
                                         showLyricsMenu = false
                                         viewModel.generateLyricsFromAudio()
@@ -987,7 +994,7 @@ fun LyricsView(
                 }
             }
 
-            if (isLyricsSyncRunning) {
+            if (isLyricsSyncRunning && lyrics?.let { !it.isEmpty } == true) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -997,8 +1004,11 @@ fun LyricsView(
                 ) {
                     Text(
                         text = stringResource(
-                            if (isLyricsSyncModelDownloading) R.string.lyrics_sync_downloading
-                            else R.string.lyrics_sync_running
+                            when {
+                                isLyricsSyncModelDownloading -> R.string.lyrics_sync_downloading
+                                isGeneratingLyrics -> R.string.lyrics_transcribe_running
+                                else -> R.string.lyrics_sync_running
+                            }
                         ),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1035,6 +1045,11 @@ fun LyricsView(
                 lyrics == null || lyrics?.isEmpty == true -> {
                     LyricsEmptyContent(
                         isOnlineEnabled = isAnyOnlineEnabled,
+                        canTranscribeAudio = canTranscribeAudio,
+                        isTranscribing = isLyricsSyncRunning,
+                        isModelDownloading = isLyricsSyncModelDownloading,
+                        transcribeProgress = lyricsSyncProgress,
+                        onTranscribeClick = { viewModel.generateLyricsFromAudio() },
                         onImportClick = { filePicker.launch(arrayOf("*/*", "text/*")) },
                         onFetchOnlineClick = { viewModel.retryOnlineLyrics() },
                         onSearchGoogleClick = onSearchGoogleLyrics,
@@ -1730,6 +1745,11 @@ private fun PlainLyricsContent(
 @Composable
 private fun LyricsEmptyContent(
     isOnlineEnabled: Boolean,
+    canTranscribeAudio: Boolean,
+    isTranscribing: Boolean,
+    isModelDownloading: Boolean,
+    transcribeProgress: Float,
+    onTranscribeClick: () -> Unit,
     onImportClick: () -> Unit,
     onFetchOnlineClick: () -> Unit,
     onSearchGoogleClick: () -> Unit,
@@ -1829,6 +1849,57 @@ private fun LyricsEmptyContent(
                     text = stringResource(R.string.action_search_lyrics_google),
                     style = MaterialTheme.typography.labelLarge
                 )
+            }
+
+            if (canTranscribeAudio) {
+                FilledTonalButton(
+                    onClick = onTranscribeClick,
+                    enabled = !isTranscribing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("lyrics_transcribe_button")
+                ) {
+                    if (isTranscribing) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.GraphicEq,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.lyrics_empty_transcribe_button),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+                if (isTranscribing) {
+                    LinearProgressIndicator(
+                        progress = { transcribeProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("lyrics_transcribe_progress")
+                    )
+                    Text(
+                        text = stringResource(
+                            if (isModelDownloading) R.string.lyrics_sync_downloading
+                            else R.string.lyrics_transcribe_running
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.lyrics_empty_transcribe_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    )
+                }
             }
 
             OutlinedButton(

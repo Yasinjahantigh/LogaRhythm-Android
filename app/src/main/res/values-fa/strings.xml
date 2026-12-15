@@ -1774,13 +1774,19 @@
 
     <!-- Lyrics Sync actions -->
     <string name="lyrics_sync_action">همگام‌سازی لیریک روی دستگاه</string>
-    <string name="lyrics_generate_action">تولید لیریک از صدای آهنگ</string>
+    <string name="lyrics_generate_action">تبدیل آهنگ به متن</string>
+    <string name="lyrics_empty_transcribe_button">تبدیل آهنگ به متن روی دستگاه</string>
+    <string name="lyrics_empty_transcribe_hint">صدای این آهنگ روی همین دستگاه با تشخیص گفتار رونویسی می‌شود. بار اول حدود ۳۲ مگابایت مدل دانلود می‌شود.</string>
+    <string name="lyrics_transcribe_running">در حال تبدیل آهنگ به متن…</string>
     <string name="lyrics_sync_running">در حال همگام‌سازی لیریک…</string>
     <string name="lyrics_sync_saved">لیریک همگام و ذخیره شد</string>
     <string name="lyrics_sync_cached">لیریک همگام و در اپ ذخیره شد، اما نوشتن آن داخل فایل صوتی ممکن نشد</string>
     <string name="lyrics_sync_generated_saved">لیریک از صدا تولید و ذخیره شد</string>
     <string name="lyrics_sync_generated_cached">لیریک تولید و در اپ ذخیره شد، اما نوشتن آن داخل فایل صوتی ممکن نشد</string>
     <string name="lyrics_sync_no_text">متن کامل و بدون زمان‌بندی لازم است؛ لیریک کامل را Paste یا ویرایش کن و دوباره سینک بزن.</string>
+    <string name="lyrics_sync_no_local_audio">تبدیل به متن فقط برای آهنگ‌های محلی روی همین دستگاه در دسترس است.</string>
+    <string name="lyrics_sync_already_has_lyrics">این آهنگ از قبل متن دارد؛ برای جلوگیری از پاک‌شدن آن، ابتدا متن فعلی را حذف یا ویرایش کن.</string>
+    <string name="lyrics_sync_no_speech">در این صدا گفتاری برای تشخیص پیدا نشد.</string>
     <string name="lyrics_sync_failed">همگام‌سازی لیریک ناموفق بود: %1$s</string>
     <string name="lyrics_sync_download_failed">دانلود مدل انجام نشد. اتصال اینترنت را بررسی کن و دوباره تلاش کن.</string>
     <string name="lyrics_sync_downloading">در حال دانلود مدل تشخیص گفتار…</string>
