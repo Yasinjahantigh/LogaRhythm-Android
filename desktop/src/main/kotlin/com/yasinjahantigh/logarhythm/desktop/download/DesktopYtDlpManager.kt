@@ -11,6 +11,7 @@ import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,7 +25,10 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class YtDlpStatus {
     NOT_INSTALLED,
@@ -158,7 +162,9 @@ class DesktopYtDlpManager(
             runSearch("scsearch8:$query", DownloadSource.SOUNDCLOUD)
         }
 
-    private fun runSearch(searchTerm: String, source: DownloadSource): ExternalSearchOutcome {
+    private suspend fun runSearch(searchTerm: String, source: DownloadSource): ExternalSearchOutcome {
+        var proc: Process? = null
+        var watchdogs: List<ScheduledFuture<*>> = emptyList()
         return try {
             val pb = ProcessBuilder(
                 paths.ytDlpExecutable.absolutePath,
@@ -167,11 +173,22 @@ class DesktopYtDlpManager(
                 "--no-warnings",
                 searchTerm
             )
-            pb.redirectErrorStream(false)
-            val proc = pb.start()
-            val stdout = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
-            proc.waitFor(20, TimeUnit.SECONDS)
-            if (proc.isAlive) proc.destroyForcibly()
+            pb.redirectErrorStream(true)
+            val child = pb.start()
+            proc = child
+            val timedOut = AtomicBoolean(false)
+            watchdogs = watchProcess(
+                process = child,
+                ownerJob = currentCoroutineContext()[Job],
+                timeoutMs = SEARCH_TIMEOUT_MS,
+                timedOut = timedOut
+            )
+            val stdout = child.inputStream.bufferedReader(Charsets.UTF_8).readText()
+            if (!child.waitFor(PROCESS_EXIT_GRACE_MS, TimeUnit.MILLISECONDS)) {
+                child.destroyForcibly()
+                child.waitFor(PROCESS_EXIT_GRACE_MS, TimeUnit.MILLISECONDS)
+            }
+            if (timedOut.get()) return ExternalSearchOutcome(emptyList(), DownloadErrorKind.NETWORK)
 
             val results = stdout.lineSequence()
                 .map { it.trim() }
@@ -205,10 +222,22 @@ class DesktopYtDlpManager(
                 }
                 .toList()
             ExternalSearchOutcome(results, null)
+        } catch (cancelled: CancellationException) {
+            proc?.destroyForcibly()
+            proc?.inputStream?.close()
+            throw cancelled
         } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
             ExternalSearchOutcome(emptyList(), DownloadErrorKind.NETWORK)
         } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
             ExternalSearchOutcome(emptyList(), DownloadErrorKind.RUNTIME)
+        } finally {
+            watchdogs.forEach { it.cancel(false) }
+            if (proc?.isAlive == true) {
+                proc.destroyForcibly()
+                proc.waitFor(PROCESS_EXIT_GRACE_MS, TimeUnit.MILLISECONDS)
+            }
         }
     }
 
@@ -234,6 +263,13 @@ class DesktopYtDlpManager(
         )
         pb.redirectErrorStream(true)
         val proc = pb.start()
+        val timedOut = AtomicBoolean(false)
+        val watchdogs = watchProcess(
+            process = proc,
+            ownerJob = currentCoroutineContext()[Job],
+            timeoutMs = DOWNLOAD_TIMEOUT_MS,
+            timedOut = timedOut
+        )
         val progressRegex = Regex("""(\d+(?:\.\d+)?)%""")
         val lines = ArrayList<String>()
         try {
@@ -249,7 +285,16 @@ class DesktopYtDlpManager(
                     }
                 }
             }
-            val code = proc.waitFor()
+            val exited = proc.waitFor(PROCESS_EXIT_GRACE_MS, TimeUnit.MILLISECONDS)
+            if (!exited) {
+                proc.destroyForcibly()
+                proc.waitFor(PROCESS_EXIT_GRACE_MS, TimeUnit.MILLISECONDS)
+            }
+            if (timedOut.get()) {
+                throw DownloadPipelineException(DownloadErrorKind.NETWORK, "yt-dlp timed out.")
+            }
+            currentCoroutineContext().ensureActive()
+            val code = proc.exitValue()
             if (code != 0) {
                 val tail = lines.takeLast(3).joinToString(" | ")
                 val kind = com.yasinjahantigh.logarhythm.domain.download.DownloadErrorClassifier.classify(tail)
@@ -270,6 +315,15 @@ class DesktopYtDlpManager(
         } catch (c: CancellationException) {
             proc.destroyForcibly()
             throw c
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            watchdogs.forEach { it.cancel(false) }
+            if (proc.isAlive) {
+                proc.destroyForcibly()
+                proc.waitFor(PROCESS_EXIT_GRACE_MS, TimeUnit.MILLISECONDS)
+            }
         }
 
         val produced = workspace.listFiles()
@@ -277,5 +331,36 @@ class DesktopYtDlpManager(
             ?.maxByOrNull { it.lastModified() }
             ?: throw DownloadPipelineException(DownloadErrorKind.CONTENT, "yt-dlp produced no audio file.")
         produced
+    }
+
+    internal fun watchProcess(
+        process: Process,
+        ownerJob: Job?,
+        timeoutMs: Long,
+        timedOut: AtomicBoolean
+    ): List<ScheduledFuture<*>> {
+        val timeout = processWatchdog.schedule({
+            if (process.isAlive) {
+                timedOut.set(true)
+                process.destroyForcibly()
+            }
+        }, timeoutMs, TimeUnit.MILLISECONDS)
+        val cancellation = processWatchdog.scheduleAtFixedRate({
+            if (ownerJob?.isActive == false && process.isAlive) {
+                process.destroyForcibly()
+            }
+        }, PROCESS_WATCH_INTERVAL_MS, PROCESS_WATCH_INTERVAL_MS, TimeUnit.MILLISECONDS)
+        return listOf(timeout, cancellation)
+    }
+
+    private companion object {
+        const val SEARCH_TIMEOUT_MS = 20_000L
+        const val DOWNLOAD_TIMEOUT_MS = 10L * 60L * 1000L
+        const val PROCESS_EXIT_GRACE_MS = 2_000L
+        const val PROCESS_WATCH_INTERVAL_MS = 100L
+
+        val processWatchdog = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "LogaRhythm-yt-dlp-watchdog").apply { isDaemon = true }
+        }
     }
 }

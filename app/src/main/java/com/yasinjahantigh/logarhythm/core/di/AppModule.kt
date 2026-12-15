@@ -12,6 +12,8 @@ import com.yasinjahantigh.logarhythm.data.room.MusicDao
 import com.yasinjahantigh.logarhythm.data.room.MusicDatabase
 import com.yasinjahantigh.logarhythm.data.room.PlaySessionDao
 import com.yasinjahantigh.logarhythm.data.room.PlaylistDao
+import com.yasinjahantigh.logarhythm.data.room.SyncPendingActionDao
+import com.yasinjahantigh.logarhythm.data.room.SyncProtocolStateDao
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -88,6 +90,16 @@ object AppModule {
     @Provides
     fun providePlaySessionDao(database: MusicDatabase): PlaySessionDao {
         return database.playSessionDao()
+    }
+
+    @Provides
+    fun provideSyncPendingActionDao(database: MusicDatabase): SyncPendingActionDao {
+        return database.syncPendingActionDao()
+    }
+
+    @Provides
+    fun provideSyncProtocolStateDao(database: MusicDatabase): SyncProtocolStateDao {
+        return database.syncProtocolStateDao()
     }
 
     @Provides

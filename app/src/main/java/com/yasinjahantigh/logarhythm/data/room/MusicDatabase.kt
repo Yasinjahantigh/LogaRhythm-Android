@@ -21,9 +21,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SavedQueueEntity::class,
         DeviceEqProfileEntity::class,
         SongMomentEntity::class,
-        PlaySessionEntity::class
+        PlaySessionEntity::class,
+        SyncPendingActionEntity::class,
+        SyncCursorEntity::class,
+        SyncEntityMappingEntity::class,
+        SyncPendingCommandAckEntity::class,
+        SyncAppliedTombstoneEntity::class
     ],
-    version = 17,
+    version = 19,
     exportSchema = true
 )
 abstract class MusicDatabase : RoomDatabase() {
@@ -37,6 +42,8 @@ abstract class MusicDatabase : RoomDatabase() {
     abstract fun deviceEqDao(): DeviceEqDao
     abstract fun songMomentDao(): SongMomentDao
     abstract fun playSessionDao(): PlaySessionDao
+    abstract fun syncPendingActionDao(): SyncPendingActionDao
+    abstract fun syncProtocolStateDao(): SyncProtocolStateDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -253,8 +260,55 @@ abstract class MusicDatabase : RoomDatabase() {
             }
         }
 
-        /** Keeps the pre-sync lyric text beside the synced LRC so re-syncs use the full text. */
         val MIGRATION_16_17: Migration = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS sync_pending_actions (" +
+                        "commandId TEXT NOT NULL, action TEXT NOT NULL, title TEXT NOT NULL, " +
+                        "artist TEXT NOT NULL, album TEXT NOT NULL, durationMs INTEGER NOT NULL, " +
+                        "positionMs INTEGER NOT NULL, createdAtMs INTEGER NOT NULL, PRIMARY KEY(commandId))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_sync_pending_actions_createdAtMs ON sync_pending_actions (createdAtMs)")
+            }
+        }
+
+        val MIGRATION_17_18: Migration = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS sync_cursors (" +
+                        "roomId TEXT NOT NULL, deviceId TEXT NOT NULL, cursor INTEGER NOT NULL, " +
+                        "ackPending INTEGER NOT NULL, PRIMARY KEY(roomId, deviceId))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS sync_entity_mappings (" +
+                        "roomId TEXT NOT NULL, entityType TEXT NOT NULL, entityId TEXT NOT NULL, " +
+                        "localEntityId TEXT NOT NULL, revision INTEGER, cursor INTEGER, " +
+                        "PRIMARY KEY(roomId, entityType, entityId))"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_sync_entity_mappings_roomId_entityType_localEntityId " +
+                        "ON sync_entity_mappings (roomId, entityType, localEntityId)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS sync_pending_command_acks (" +
+                        "roomId TEXT NOT NULL, commandId TEXT NOT NULL, targetDeviceId TEXT NOT NULL, " +
+                        "outcome TEXT NOT NULL, detail TEXT, PRIMARY KEY(roomId, commandId))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS sync_applied_tombstones (" +
+                        "roomId TEXT NOT NULL, entityType TEXT NOT NULL, entityId TEXT NOT NULL, " +
+                        "localEntityId TEXT, tombstoneId TEXT NOT NULL, cursor INTEGER NOT NULL, " +
+                        "PRIMARY KEY(roomId, entityType, entityId))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_sync_applied_tombstones_roomId_entityType_localEntityId " +
+                        "ON sync_applied_tombstones (roomId, entityType, localEntityId)"
+                )
+            }
+        }
+
+        /** Keeps the pre-sync lyric text beside the synced LRC so re-syncs use the full text. */
+        val MIGRATION_18_19: Migration = object : Migration(18, 19) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE track_lyrics ADD COLUMN originalContent TEXT")
             }
@@ -276,7 +330,9 @@ abstract class MusicDatabase : RoomDatabase() {
             MIGRATION_13_14,
             MIGRATION_14_15,
             MIGRATION_15_16,
-            MIGRATION_16_17
+            MIGRATION_16_17,
+            MIGRATION_17_18,
+            MIGRATION_18_19
         )
     }
 }

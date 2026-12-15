@@ -66,6 +66,25 @@ CREATE TABLE IF NOT EXISTS account_track_tags (
   PRIMARY KEY (account_id, track_key)
 );
 
+CREATE TABLE IF NOT EXISTS account_sync_state (
+  account_id TEXT PRIMARY KEY,
+  cursor INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS account_sync_entities (
+  account_id TEXT NOT NULL,
+  entity_type TEXT NOT NULL,
+  entity_key TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  cursor INTEGER NOT NULL,
+  data_json TEXT NOT NULL,
+  PRIMARY KEY (account_id, entity_type, entity_key),
+  UNIQUE (account_id, entity_id)
+);
+CREATE INDEX IF NOT EXISTS idx_account_sync_entities_cursor
+  ON account_sync_entities(account_id, cursor);
+
 CREATE TABLE IF NOT EXISTS crowdsourced_lyrics (
   track_key TEXT PRIMARY KEY,
   title TEXT NOT NULL,
@@ -76,6 +95,29 @@ CREATE TABLE IF NOT EXISTS crowdsourced_lyrics (
   synced INTEGER NOT NULL DEFAULT 1,
   contributor_count INTEGER NOT NULL DEFAULT 1,
   updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS weekly_stats (
+  week TEXT PRIMARY KEY,
+  reporters INTEGER NOT NULL DEFAULT 0,
+  total_plays INTEGER NOT NULL DEFAULT 0,
+  total_minutes INTEGER NOT NULL DEFAULT 0,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS weekly_submissions (
+  week TEXT NOT NULL,
+  install_id TEXT NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (week, install_id)
+);
+
+CREATE TABLE IF NOT EXISTS weekly_tracks (
+  week TEXT NOT NULL,
+  track_label TEXT NOT NULL,
+  plays INTEGER NOT NULL DEFAULT 0,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (week, track_label)
 );
 
 -- Collective learning (anonymous contributors; never linked to accounts). Keep in sync with ensureD1Schema in worker.js.

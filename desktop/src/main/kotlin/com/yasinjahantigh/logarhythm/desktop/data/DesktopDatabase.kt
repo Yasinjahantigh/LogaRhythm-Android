@@ -15,11 +15,15 @@ import com.yasinjahantigh.logarhythm.domain.model.Playlist
 import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.model.TrackPlayStat
+import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckOutcome
+import com.yasinjahantigh.logarhythm.domain.sync.SyncIncrementalPullResponse
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPlayEventDto
+import com.yasinjahantigh.logarhythm.domain.sync.SyncTombstone
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.Closeable
+import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.Statement
@@ -28,6 +32,12 @@ data class ScannedTrackRecord(
     val track: Track,
     val embeddedLyrics: String? = null,
     val isDownloaded: Boolean = false
+)
+
+data class DesktopSyncEntityMetadata(
+    val entityId: String,
+    val revision: Long? = null,
+    val cursor: Long? = null
 )
 
 class DesktopDatabase(paths: DesktopPaths) : Closeable {
@@ -218,6 +228,43 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
                     );
                     """.trimIndent()
                 )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_entity_metadata (
+                        entity_type TEXT NOT NULL,
+                        local_id TEXT NOT NULL,
+                        entity_id TEXT NOT NULL,
+                        revision INTEGER,
+                        cursor INTEGER,
+                        PRIMARY KEY (entity_type, local_id)
+                    );
+                    """.trimIndent()
+                )
+                st.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_sync_entity_metadata_entity ON sync_entity_metadata(entity_type, entity_id)"
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_cursors (
+                        room_id TEXT NOT NULL,
+                        device_id TEXT NOT NULL,
+                        cursor INTEGER NOT NULL,
+                        PRIMARY KEY (room_id, device_id)
+                    );
+                    """.trimIndent()
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_command_receipts (
+                        room_id TEXT NOT NULL,
+                        device_id TEXT NOT NULL,
+                        command_id TEXT NOT NULL,
+                        outcome TEXT NOT NULL,
+                        recorded_at_ms INTEGER NOT NULL,
+                        PRIMARY KEY (room_id, device_id, command_id)
+                    );
+                    """.trimIndent()
+                )
             }
             listOf(
                 "ALTER TABLE tracks ADD COLUMN mood TEXT NOT NULL DEFAULT ''",
@@ -233,11 +280,27 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
         }
     }
 
-    fun replaceScannedTracks(records: List<ScannedTrackRecord>) {
+    fun replaceScannedTracks(
+        records: List<ScannedTrackRecord>,
+        preserveExistingUnderRoots: Set<String> = emptySet()
+    ) {
         synchronized(lock) {
             val prevAutoCommit = connection.autoCommit
             connection.autoCommit = false
             try {
+                val preservedRecords = _tracks.value
+                    .filter { track -> preserveExistingUnderRoots.any { root -> isUnderPath(track.filePath, root) } }
+                    .map { track ->
+                        ScannedTrackRecord(
+                            track = track,
+                            isDownloaded = track.uri in _downloadedUris.value
+                        )
+                    }
+                val recordsByPath = LinkedHashMap<String, ScannedTrackRecord>()
+                (records + preservedRecords).forEach { record ->
+                    recordsByPath.putIfAbsent(record.track.filePath, record)
+                }
+                val recordsToWrite = recordsByPath.values.toList()
                 val existingDownloaded = HashSet<String>()
                 connection.createStatement().use { st ->
                     st.executeQuery("SELECT file_path FROM tracks WHERE is_downloaded = 1").use { rs ->
@@ -255,7 +318,7 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """.trimIndent()
                 ).use { ps ->
-                    for (rec in records) {
+                    for (rec in recordsToWrite) {
                         val t = rec.track
                         ps.setString(1, t.id)
                         ps.setString(2, t.title)
@@ -291,7 +354,7 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
                     """.trimIndent()
                 ).use { ps ->
                     var added = 0
-                    for (rec in records) {
+                    for (rec in recordsToWrite) {
                         val raw = rec.embeddedLyrics?.takeIf { it.isNotBlank() } ?: continue
                         val parsed = LrcParser.parse(raw)
                         if (parsed.isEmpty) continue
@@ -325,6 +388,16 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
             }
             refreshAllLocked()
         }
+    }
+
+    private fun isUnderPath(candidate: String, root: String): Boolean {
+        val normalizedCandidate = runCatching { File(candidate).canonicalPath }.getOrElse { File(candidate).absolutePath }
+        val normalizedRoot = runCatching { File(root).canonicalPath }.getOrElse { File(root).absolutePath }
+        return normalizedCandidate.equals(normalizedRoot, ignoreCase = DesktopPaths.isWindows()) ||
+            normalizedCandidate.startsWith(
+                normalizedRoot.trimEnd(File.separatorChar) + File.separator,
+                ignoreCase = DesktopPaths.isWindows()
+            )
     }
 
     fun upsertTrack(record: ScannedTrackRecord) {
@@ -448,6 +521,361 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
             }
             refreshFavoritesLocked()
         }
+    }
+
+    fun trackSyncMetadata(trackId: String): DesktopSyncEntityMetadata? =
+        syncEntityMetadata(SYNC_TRACK_TYPE, trackId)
+
+    fun playlistSyncMetadata(playlistId: Long): DesktopSyncEntityMetadata? =
+        syncEntityMetadata(SYNC_PLAYLIST_TYPE, playlistId.toString())
+
+    fun setTrackSyncMetadata(trackId: String, metadata: DesktopSyncEntityMetadata) =
+        setSyncEntityMetadata(SYNC_TRACK_TYPE, trackId, metadata)
+
+    fun setPlaylistSyncMetadata(playlistId: Long, metadata: DesktopSyncEntityMetadata) =
+        setSyncEntityMetadata(SYNC_PLAYLIST_TYPE, playlistId.toString(), metadata)
+
+    fun trackSyncEntityIds(): Map<String, String> = synchronized(lock) {
+        val result = LinkedHashMap<String, String>()
+        connection.prepareStatement(
+            "SELECT local_id, entity_id FROM sync_entity_metadata WHERE entity_type = ? ORDER BY local_id"
+        ).use { ps ->
+            ps.setString(1, SYNC_TRACK_TYPE)
+            ps.executeQuery().use { rs ->
+                while (rs.next()) result[rs.getString("local_id")] = rs.getString("entity_id")
+            }
+        }
+        result
+    }
+
+    fun findTrackIdBySyncEntityId(entityId: String): String? =
+        findLocalIdBySyncEntityId(SYNC_TRACK_TYPE, entityId)
+
+    fun findPlaylistIdBySyncEntityId(entityId: String): Long? =
+        findLocalIdBySyncEntityId(SYNC_PLAYLIST_TYPE, entityId)?.toLongOrNull()
+
+    fun syncCursor(roomId: String, deviceId: String): Long = synchronized(lock) {
+        connection.prepareStatement(
+            "SELECT cursor FROM sync_cursors WHERE room_id = ? AND device_id = ?"
+        ).use { ps ->
+            ps.setString(1, roomId)
+            ps.setString(2, deviceId)
+            ps.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+        }
+    }
+
+    fun applySyncDeltaAndAdvanceCursor(
+        roomId: String,
+        deviceId: String,
+        delta: SyncIncrementalPullResponse,
+        fullSnapshotTrackEntityIds: Set<String>? = null,
+        fullSnapshotPlaylistEntityIds: Set<String>? = null,
+        fullSnapshotFavoriteEntityIds: Set<String>? = null
+    ) {
+        require(roomId.isNotBlank())
+        require(deviceId.isNotBlank())
+        require(delta.nextCursor in 0..com.yasinjahantigh.logarhythm.domain.sync.SyncProtocol.MAX_SAFE_INTEGER)
+        synchronized(lock) {
+            val previousAutoCommit = connection.autoCommit
+            connection.autoCommit = false
+            try {
+                val currentCursor = querySyncCursorLocked(roomId, deviceId)
+                require(delta.nextCursor >= currentCursor) {
+                    "Sync cursor cannot move backwards from $currentCursor to ${delta.nextCursor}."
+                }
+                for (tombstone in delta.tombstones) {
+                    require(tombstone.cursor <= delta.nextCursor) {
+                        "Tombstone cursor ${tombstone.cursor} is beyond next cursor ${delta.nextCursor}."
+                    }
+                    if (tombstone.cursor <= currentCursor) continue
+                    applyTombstoneLocked(tombstone)
+                }
+
+                if (delta.fullSnapshotRequired) {
+                    fullSnapshotTrackEntityIds?.let(::removeTracksOutsideSnapshotLocked)
+                    fullSnapshotPlaylistEntityIds?.let(::removePlaylistsOutsideSnapshotLocked)
+                    fullSnapshotFavoriteEntityIds?.let(::replaceSnapshotFavoritesLocked)
+                }
+
+                connection.prepareStatement(
+                    """
+                    INSERT INTO sync_cursors (room_id, device_id, cursor) VALUES (?, ?, ?)
+                    ON CONFLICT(room_id, device_id) DO UPDATE SET cursor = excluded.cursor
+                    """.trimIndent()
+                ).use { ps ->
+                    ps.setString(1, roomId)
+                    ps.setString(2, deviceId)
+                    ps.setLong(3, delta.nextCursor)
+                    ps.executeUpdate()
+                }
+                connection.commit()
+            } catch (error: Throwable) {
+                runCatching { connection.rollback() }
+                throw error
+            } finally {
+                connection.autoCommit = previousAutoCommit
+            }
+            refreshAllLocked()
+        }
+    }
+
+    private fun querySyncCursorLocked(roomId: String, deviceId: String): Long =
+        connection.prepareStatement(
+            "SELECT cursor FROM sync_cursors WHERE room_id = ? AND device_id = ?"
+        ).use { ps ->
+            ps.setString(1, roomId)
+            ps.setString(2, deviceId)
+            ps.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+        }
+
+    private fun applyTombstoneLocked(tombstone: SyncTombstone) {
+        require(tombstone.entityId.isNotBlank())
+        require(tombstone.cursor >= 0L)
+        when (tombstone.entityType.lowercase()) {
+            SYNC_TRACK_TYPE -> {
+                val localIds = localIdsForEntityLocked(SYNC_TRACK_TYPE, tombstone.entityId)
+                localIds.forEach(::deleteTrackLocalIdLocked)
+            }
+            SYNC_PLAYLIST_TYPE -> {
+                val localIds = localIdsForEntityLocked(SYNC_PLAYLIST_TYPE, tombstone.entityId)
+                localIds.mapNotNull { it.toLongOrNull() }.forEach { localId ->
+                    connection.prepareStatement("DELETE FROM playlists WHERE id = ?").use { ps ->
+                        ps.setLong(1, localId)
+                        ps.executeUpdate()
+                    }
+                }
+                deleteSyncEntityMetadataLocked(SYNC_PLAYLIST_TYPE, tombstone.entityId)
+            }
+            "favorite" -> throw IllegalArgumentException("Favorite tombstones are invalid; favorites use versioned state.")
+            else -> throw IllegalArgumentException("Unsupported sync tombstone type: ${tombstone.entityType}")
+        }
+    }
+
+    private fun localIdsForEntityLocked(entityType: String, entityId: String): List<String> =
+        connection.prepareStatement(
+            "SELECT local_id FROM sync_entity_metadata WHERE entity_type = ? AND entity_id = ?"
+        ).use { ps ->
+            ps.setString(1, entityType)
+            ps.setString(2, entityId)
+            ps.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+        }
+
+    private fun deleteTrackLocalIdLocked(trackId: String) {
+        listOf(
+            "DELETE FROM playlist_tracks WHERE track_id = ?",
+            "DELETE FROM favorites WHERE track_id = ?",
+            "DELETE FROM lyrics_cache WHERE track_id = ?",
+            "DELETE FROM play_events WHERE track_id = ?",
+            "DELETE FROM play_sessions WHERE track_id = ?",
+            "DELETE FROM tracks WHERE id = ?"
+        ).forEach { sql ->
+            connection.prepareStatement(sql).use { ps ->
+                ps.setString(1, trackId)
+                ps.executeUpdate()
+            }
+        }
+        connection.prepareStatement(
+            "DELETE FROM sync_entity_metadata WHERE entity_type = ? AND local_id = ?"
+        ).use { ps ->
+            ps.setString(1, SYNC_TRACK_TYPE)
+            ps.setString(2, trackId)
+            ps.executeUpdate()
+        }
+    }
+
+    private fun deleteSyncEntityMetadataLocked(entityType: String, entityId: String) {
+        connection.prepareStatement(
+            "DELETE FROM sync_entity_metadata WHERE entity_type = ? AND entity_id = ?"
+        ).use { ps ->
+            ps.setString(1, entityType)
+            ps.setString(2, entityId)
+            ps.executeUpdate()
+        }
+    }
+
+    private fun removeTracksOutsideSnapshotLocked(snapshotEntityIds: Set<String>) {
+        val mapped = connection.prepareStatement(
+            "SELECT local_id, entity_id FROM sync_entity_metadata WHERE entity_type = ?"
+        ).use { ps ->
+            ps.setString(1, SYNC_TRACK_TYPE)
+            ps.executeQuery().use { rs ->
+                buildList { while (rs.next()) add(rs.getString("local_id") to rs.getString("entity_id")) }
+            }
+        }
+        mapped.filterNot { (_, entityId) -> entityId in snapshotEntityIds }
+            .forEach { (localId, _) -> deleteTrackLocalIdLocked(localId) }
+    }
+
+    private fun removePlaylistsOutsideSnapshotLocked(snapshotEntityIds: Set<String>) {
+        val mapped = connection.prepareStatement(
+            "SELECT local_id, entity_id FROM sync_entity_metadata WHERE entity_type = ?"
+        ).use { ps ->
+            ps.setString(1, SYNC_PLAYLIST_TYPE)
+            ps.executeQuery().use { rs ->
+                buildList { while (rs.next()) add(rs.getString("local_id") to rs.getString("entity_id")) }
+            }
+        }
+        mapped.filterNot { (_, entityId) -> entityId in snapshotEntityIds }.forEach { (localId, _) ->
+            localId.toLongOrNull()?.let { playlistId ->
+                connection.prepareStatement("DELETE FROM playlists WHERE id = ?").use { ps ->
+                    ps.setLong(1, playlistId)
+                    ps.executeUpdate()
+                }
+            }
+            connection.prepareStatement(
+                "DELETE FROM sync_entity_metadata WHERE entity_type = ? AND local_id = ?"
+            ).use { ps ->
+                ps.setString(1, SYNC_PLAYLIST_TYPE)
+                ps.setString(2, localId)
+                ps.executeUpdate()
+            }
+        }
+    }
+
+    private fun replaceSnapshotFavoritesLocked(favoriteEntityIds: Set<String>) {
+        val localTracks = connection.prepareStatement(
+            "SELECT local_id, entity_id FROM sync_entity_metadata WHERE entity_type = ?"
+        ).use { ps ->
+            ps.setString(1, SYNC_TRACK_TYPE)
+            ps.executeQuery().use { rs ->
+                buildList { while (rs.next()) add(rs.getString("local_id") to rs.getString("entity_id")) }
+            }
+        }
+        for ((localId, entityId) in localTracks) {
+            if (entityId in favoriteEntityIds) {
+                connection.prepareStatement(
+                    "INSERT OR IGNORE INTO favorites (track_id, created_at) VALUES (?, ?)"
+                ).use { ps ->
+                    ps.setString(1, localId)
+                    ps.setLong(2, System.currentTimeMillis())
+                    ps.executeUpdate()
+                }
+            } else {
+                connection.prepareStatement("DELETE FROM favorites WHERE track_id = ?").use { ps ->
+                    ps.setString(1, localId)
+                    ps.executeUpdate()
+                }
+            }
+        }
+    }
+
+    fun syncCommandReceipt(
+        roomId: String,
+        deviceId: String,
+        commandId: String
+    ): SyncCommandAckOutcome? = synchronized(lock) {
+        connection.prepareStatement(
+            """
+            SELECT outcome FROM sync_command_receipts
+            WHERE room_id = ? AND device_id = ? AND command_id = ?
+            """.trimIndent()
+        ).use { ps ->
+            ps.setString(1, roomId)
+            ps.setString(2, deviceId)
+            ps.setString(3, commandId)
+            ps.executeQuery().use { rs ->
+                if (!rs.next()) return@synchronized null
+                SyncCommandAckOutcome.fromWire(rs.getString("outcome"))
+            }
+        }
+    }
+
+    fun storeSyncCommandReceipt(
+        roomId: String,
+        deviceId: String,
+        commandId: String,
+        outcome: SyncCommandAckOutcome
+    ) {
+        require(roomId.isNotBlank())
+        require(deviceId.isNotBlank())
+        require(commandId.isNotBlank())
+        synchronized(lock) {
+            connection.prepareStatement(
+                """
+                INSERT OR IGNORE INTO sync_command_receipts
+                    (room_id, device_id, command_id, outcome, recorded_at_ms)
+                VALUES (?, ?, ?, ?, ?)
+                """.trimIndent()
+            ).use { ps ->
+                ps.setString(1, roomId)
+                ps.setString(2, deviceId)
+                ps.setString(3, commandId)
+                ps.setString(4, outcome.wireValue)
+                ps.setLong(5, System.currentTimeMillis())
+                ps.executeUpdate()
+            }
+        }
+    }
+
+    private fun syncEntityMetadata(entityType: String, localId: String): DesktopSyncEntityMetadata? =
+        synchronized(lock) {
+            connection.prepareStatement(
+                """
+                SELECT entity_id, revision, cursor FROM sync_entity_metadata
+                WHERE entity_type = ? AND local_id = ?
+                """.trimIndent()
+            ).use { ps ->
+                ps.setString(1, entityType)
+                ps.setString(2, localId)
+                ps.executeQuery().use { rs ->
+                    if (!rs.next()) return@synchronized null
+                    DesktopSyncEntityMetadata(
+                        entityId = rs.getString("entity_id"),
+                        revision = rs.getLong("revision").let { if (rs.wasNull()) null else it },
+                        cursor = rs.getLong("cursor").let { if (rs.wasNull()) null else it }
+                    )
+                }
+            }
+        }
+
+    private fun setSyncEntityMetadata(
+        entityType: String,
+        localId: String,
+        metadata: DesktopSyncEntityMetadata
+    ) {
+        require(localId.isNotBlank())
+        require(metadata.entityId.isNotBlank())
+        require(metadata.revision == null || metadata.revision >= 0L)
+        require(metadata.cursor == null || metadata.cursor >= 0L)
+        synchronized(lock) {
+            connection.prepareStatement(
+                """
+                INSERT INTO sync_entity_metadata (entity_type, local_id, entity_id, revision, cursor)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(entity_type, local_id) DO UPDATE SET
+                    entity_id = excluded.entity_id,
+                    revision = excluded.revision,
+                    cursor = excluded.cursor
+                """.trimIndent()
+            ).use { ps ->
+                ps.setString(1, entityType)
+                ps.setString(2, localId)
+                ps.setString(3, metadata.entityId)
+                metadata.revision?.let { ps.setLong(4, it) } ?: ps.setNull(4, java.sql.Types.BIGINT)
+                metadata.cursor?.let { ps.setLong(5, it) } ?: ps.setNull(5, java.sql.Types.BIGINT)
+                ps.executeUpdate()
+            }
+        }
+    }
+
+    private fun findLocalIdBySyncEntityId(entityType: String, entityId: String): String? =
+        synchronized(lock) {
+            connection.prepareStatement(
+                """
+                SELECT local_id FROM sync_entity_metadata
+                WHERE entity_type = ? AND entity_id = ?
+                ORDER BY local_id LIMIT 1
+                """.trimIndent()
+            ).use { ps ->
+                ps.setString(1, entityType)
+                ps.setString(2, entityId)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+            }
+        }
+
+    private companion object {
+        const val SYNC_TRACK_TYPE = "track"
+        const val SYNC_PLAYLIST_TYPE = "playlist"
     }
 
     fun createPlaylist(name: String): Long {

@@ -90,14 +90,24 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
     private val lock = Any()
     private val _settings = MutableStateFlow(loadOrInit())
     val settings: StateFlow<DesktopSettings> = _settings.asStateFlow()
+    private val _persistenceError = MutableStateFlow<String?>(null)
+    val persistenceError: StateFlow<String?> = _persistenceError.asStateFlow()
 
     val current: DesktopSettings get() = _settings.value
 
-    fun update(transform: (DesktopSettings) -> DesktopSettings) {
+    fun update(transform: (DesktopSettings) -> DesktopSettings): Boolean {
         synchronized(lock) {
             val next = transform(_settings.value)
-            _settings.value = next
-            persist(next)
+            try {
+                persist(next)
+                _settings.value = next
+                _persistenceError.value = null
+                return true
+            } catch (e: Exception) {
+                val message = "Could not save settings: ${e.message ?: e.javaClass.simpleName}"
+                _persistenceError.value = message
+                return false
+            }
         }
     }
 
@@ -211,9 +221,8 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
     }
 
     private fun persist(state: DesktopSettings) {
-        runCatching {
-            paths.dataDir.mkdirs()
-            val obj = JSONObject().apply {
+        paths.dataDir.mkdirs()
+        val obj = JSONObject().apply {
                 put("language", state.language)
                 put("themeMode", state.themeMode)
                 put("themeStyle", state.themeStyle)
@@ -268,13 +277,17 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
                 put("recoConsentAtMs", state.recoConsentAtMs)
                 put("recoContributorToken", state.recoContributorToken.orEmpty())
                 put("recoLastUploadAtMs", state.recoLastUploadAtMs)
-            }
-            val tmp = File(paths.dataDir, "settings.json.tmp")
+        }
+        val tmp = File(paths.dataDir, "settings.json.tmp")
+        try {
             tmp.writeText(obj.toString(2), Charsets.UTF_8)
             if (!tmp.renameTo(paths.settingsFile)) {
                 tmp.copyTo(paths.settingsFile, overwrite = true)
                 tmp.delete()
             }
+        } catch (e: Exception) {
+            runCatching { tmp.delete() }
+            throw e
         }
     }
 }

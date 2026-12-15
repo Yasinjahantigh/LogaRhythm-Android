@@ -58,27 +58,30 @@ object M3uCodec {
     private fun stem(path: String): String =
         DuplicateFinder.normalize(path.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.'))
 
-    /** Matches by file name first, then artist+title, then a title that is unique in the library. */
+    /** Matches by exact artist+title, then a unique file stem, then a unique title. */
     fun match(entries: List<M3uEntry>, library: List<Track>): M3uMatch {
-        val byStem = HashMap<String, Track>()
-        val byArtistTitle = HashMap<String, Track>()
+        val byStem = HashMap<String, MutableList<Track>>()
+        val byArtistTitle = HashMap<String, MutableList<Track>>()
         val byTitle = HashMap<String, MutableList<Track>>()
         for (track in library) {
-            if (track.filePath.isNotBlank()) byStem.putIfAbsent(stem(track.filePath), track)
-            byArtistTitle.putIfAbsent(
-                DuplicateFinder.normalize(track.artist) + "|" + DuplicateFinder.normalize(track.title), track
-            )
+            if (track.filePath.isNotBlank()) {
+                byStem.getOrPut(stem(track.filePath)) { mutableListOf() }.add(track)
+            }
+            val artistTitle = DuplicateFinder.normalize(track.artist) + "|" + DuplicateFinder.normalize(track.title)
+            byArtistTitle.getOrPut(artistTitle) { mutableListOf() }.add(track)
             byTitle.getOrPut(DuplicateFinder.normalize(track.title)) { mutableListOf() }.add(track)
         }
         val matched = mutableListOf<Track>()
         val missing = mutableListOf<M3uEntry>()
         for (entry in entries) {
             val title = entry.title?.let(DuplicateFinder::normalize).orEmpty()
-            val found = byStem[stem(entry.path)]
-                ?: if (title.isNotEmpty() && entry.artist != null) {
-                    byArtistTitle[DuplicateFinder.normalize(entry.artist) + "|" + title]
-                } else null
-                ?: byTitle[title.ifEmpty { stem(entry.path) }]?.singleOrNull()
+            val exactArtistTitle = if (title.isNotEmpty() && entry.artist != null) {
+                byArtistTitle[DuplicateFinder.normalize(entry.artist) + "|" + title]?.singleOrNull()
+            } else null
+            val entryStem = stem(entry.path)
+            val found = exactArtistTitle
+                ?: byStem[entryStem]?.singleOrNull()
+                ?: byTitle[title.ifEmpty { entryStem }]?.singleOrNull()
             if (found != null) matched += found else missing += entry
         }
         return M3uMatch(matched, missing)

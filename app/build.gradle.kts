@@ -326,6 +326,7 @@ dependencies {
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
   testImplementation(libs.mockwebserver)
+  testImplementation(libs.org.json)
 
   debugImplementation(libs.androidx.compose.ui.tooling)
 }
