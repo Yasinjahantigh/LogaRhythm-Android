@@ -879,6 +879,16 @@ fun LyricsView(
                                     modifier = Modifier.testTag("lyrics_lrc_editor_button")
                                 )
                                 DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.lyrics_sync_action)) },
+                                    leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null) },
+                                    enabled = !isLyricsSyncRunning,
+                                    onClick = {
+                                        showLyricsMenu = false
+                                        viewModel.requestLyricsSyncPrompt()
+                                    },
+                                    modifier = Modifier.testTag("lyrics_sync_button")
+                                )
+                                DropdownMenuItem(
                                     text = { Text(stringResource(R.string.lyrics_generate_action)) },
                                     leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null) },
                                     enabled = !isLyricsSyncRunning,
