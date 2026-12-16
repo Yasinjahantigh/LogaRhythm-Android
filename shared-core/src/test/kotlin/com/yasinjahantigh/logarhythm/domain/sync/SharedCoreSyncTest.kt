@@ -18,6 +18,7 @@ import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamSession
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamTrack
 import com.yasinjahantigh.logarhythm.domain.playback.QueueOrder
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -251,6 +252,184 @@ class SharedCoreSyncTest {
             query = LyricsQuery("Song", "Artist", durationMs = 180_000L)
         )
         assertEquals("good", best?.providerId)
+    }
+
+    @Test
+    fun `OnlineLyricsSearchEngine prefers confident community synced lyrics over providers`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            // Both the best-match lookup and the candidate search hit the worker, so queue one
+            // response per request instead of letting the second call wait for its read timeout.
+            val communityBody = """
+                {"found":true,"title":"Song","artist":"Artist","album":"","durationMs":180000,
+                 "lrcContent":"[00:10.00]Community line one\n[00:20.00]Community line two",
+                 "synced":true,"contributorCount":2}
+            """.trimIndent()
+            server.enqueue(MockResponse().setBody(communityBody))
+            server.enqueue(MockResponse().setBody(communityBody))
+            val api = SyncApiClient(
+                baseClient = OkHttpClient(),
+                platform = SyncPlatform.ANDROID,
+                defaultAppVersion = "3.0.0",
+                defaultHitEndpoint = server.url("/").toString()
+            )
+            val engine = OnlineLyricsSearchEngine(LyricsCircuitBreaker(), api)
+            val providerSource = object : OnlineLyricsSource {
+                override val id = "lrclib"
+                override val displayName = "LRCLIB"
+                override suspend fun search(query: LyricsQuery) = LyricsSearchResult(
+                    candidates = listOf(
+                        LyricsCandidate(
+                            id = "p1",
+                            trackName = "Song",
+                            artistName = "Artist",
+                            durationMs = 180_000L,
+                            isSynced = true,
+                            sourceName = "LRCLIB",
+                            lyrics = Lyrics(
+                                lines = listOf(
+                                    LyricLine(10_000L, "Provider line one"),
+                                    LyricLine(20_000L, "Provider line two")
+                                ),
+                                isSynced = true
+                            ),
+                            providerId = "lrclib"
+                        )
+                    )
+                )
+            }
+
+            val best = engine.findBestMatch(
+                providers = listOf(providerSource),
+                query = LyricsQuery("Song", "Artist", durationMs = 180_000L),
+                crowdsourceBaseUrl = server.url("/").toString().trimEnd('/')
+            )
+            assertEquals("community", best?.providerId)
+            assertEquals(listOf("Community line one", "Community line two"), best?.lyrics?.lines?.map { it.text })
+            assertEquals("community", best?.candidates?.firstOrNull()?.providerId)
+
+            val candidates = engine.searchCandidates(
+                providers = listOf(providerSource),
+                query = LyricsQuery("Song", "Artist", durationMs = 180_000L),
+                crowdsourceBaseUrl = server.url("/").toString().trimEnd('/')
+            )
+            assertEquals("community", candidates.firstOrNull()?.providerId)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `OnlineLyricsSearchEngine keeps synced provider lyrics over plain community text`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val communityBody = """
+                {"found":true,"title":"Song","artist":"Artist","album":"","durationMs":180000,
+                 "lrcContent":"Community line one\nCommunity line two",
+                 "synced":false,"contributorCount":1}
+            """.trimIndent()
+            server.enqueue(MockResponse().setBody(communityBody))
+            val api = SyncApiClient(
+                baseClient = OkHttpClient(),
+                platform = SyncPlatform.ANDROID,
+                defaultAppVersion = "3.0.0",
+                defaultHitEndpoint = server.url("/").toString()
+            )
+            val engine = OnlineLyricsSearchEngine(LyricsCircuitBreaker(), api)
+            val providerSource = object : OnlineLyricsSource {
+                override val id = "lrclib"
+                override val displayName = "LRCLIB"
+                override suspend fun search(query: LyricsQuery) = LyricsSearchResult(
+                    candidates = listOf(
+                        LyricsCandidate(
+                            id = "p1",
+                            trackName = "Song",
+                            artistName = "Artist",
+                            durationMs = 180_000L,
+                            isSynced = true,
+                            sourceName = "LRCLIB",
+                            lyrics = Lyrics(
+                                lines = listOf(
+                                    LyricLine(10_000L, "Provider line one"),
+                                    LyricLine(20_000L, "Provider line two")
+                                ),
+                                isSynced = true
+                            ),
+                            providerId = "lrclib"
+                        )
+                    )
+                )
+            }
+
+            val best = engine.findBestMatch(
+                providers = listOf(providerSource),
+                query = LyricsQuery("Song", "Artist", durationMs = 180_000L),
+                crowdsourceBaseUrl = server.url("/").toString().trimEnd('/')
+            )
+            assertEquals("lrclib", best?.providerId)
+            assertTrue(best?.lyrics?.isSynced == true)
+            assertTrue(best?.candidates?.any { it.providerId == "community" } == true)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `OnlineLyricsSearchEngine rejects mismatched community lyrics and keeps provider result`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse().setBody(
+                    """
+                    {"found":true,"title":"Completely Different","artist":"Someone Else","album":"","durationMs":180000,
+                     "lrcContent":"[00:10.00]Wrong line one\n[00:20.00]Wrong line two","synced":true,"contributorCount":9}
+                    """.trimIndent()
+                )
+            )
+            val api = SyncApiClient(
+                baseClient = OkHttpClient(),
+                platform = SyncPlatform.ANDROID,
+                defaultAppVersion = "3.0.0",
+                defaultHitEndpoint = server.url("/").toString()
+            )
+            val engine = OnlineLyricsSearchEngine(LyricsCircuitBreaker(), api)
+            val providerSource = object : OnlineLyricsSource {
+                override val id = "lrclib"
+                override val displayName = "LRCLIB"
+                override suspend fun search(query: LyricsQuery) = LyricsSearchResult(
+                    candidates = listOf(
+                        LyricsCandidate(
+                            id = "p1",
+                            trackName = "Song",
+                            artistName = "Artist",
+                            durationMs = 180_000L,
+                            isSynced = true,
+                            sourceName = "LRCLIB",
+                            lyrics = Lyrics(
+                                lines = listOf(
+                                    LyricLine(10_000L, "Provider line one"),
+                                    LyricLine(20_000L, "Provider line two")
+                                ),
+                                isSynced = true
+                            ),
+                            providerId = "lrclib"
+                        )
+                    )
+                )
+            }
+
+            val best = engine.findBestMatch(
+                providers = listOf(providerSource),
+                query = LyricsQuery("Song", "Artist", durationMs = 180_000L),
+                crowdsourceBaseUrl = server.url("/").toString().trimEnd('/')
+            )
+            assertEquals("lrclib", best?.providerId)
+        } finally {
+            server.shutdown()
+        }
     }
 
     @Test

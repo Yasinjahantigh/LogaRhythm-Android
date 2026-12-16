@@ -1505,6 +1505,47 @@ function normalizeLyricsTrackKey(title, artist) {
   return a ? `${a}::${t}` : t;
 }
 
+const LRC_TIMESTAMP_RE = /\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/;
+
+function hasLrcTimestamps(content) {
+  return LRC_TIMESTAMP_RE.test(String(content || ""));
+}
+
+function normalizeLyricsEntry(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const lrcContent = String(raw.lrcContent ?? raw.lrc_content ?? "");
+  if (!lrcContent) return null;
+  return {
+    title: String(raw.title || ""),
+    artist: String(raw.artist || ""),
+    album: String(raw.album || ""),
+    durationMs: Math.max(0, Number(raw.durationMs ?? raw.duration_ms) || 0),
+    lrcContent,
+    synced: Boolean(raw.synced) && hasLrcTimestamps(lrcContent),
+    contributorCount: Math.max(1, Number(raw.contributorCount ?? raw.contributor_count) || 1),
+    updatedAtMs: Math.max(0, Number(raw.updatedAtMs ?? raw.updated_at_ms) || 0)
+  };
+}
+
+function pickPreferredLyricsEntry(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  if (a.synced !== b.synced) return a.synced ? a : b;
+  if (a.lrcContent.length !== b.lrcContent.length) {
+    return a.lrcContent.length > b.lrcContent.length ? a : b;
+  }
+  if (a.contributorCount !== b.contributorCount) {
+    return a.contributorCount > b.contributorCount ? a : b;
+  }
+  return a.updatedAtMs >= b.updatedAtMs ? a : b;
+}
+
+function shouldAcceptLyrics(existing, incoming) {
+  if (!existing) return true;
+  if (incoming.synced !== existing.synced) return incoming.synced;
+  return incoming.lrcContent.length >= existing.lrcContent.length;
+}
+
 function normalizeTrackRefKey(t) {
   return `${String(t.title || "").trim().toLowerCase()}::${String(t.artist || "").trim().toLowerCase()}`;
 }
@@ -1691,7 +1732,8 @@ async function handleLyricsContribute(request, env) {
   const album = field(body.album, 120);
   const durationMs = Math.max(0, Number(body.durationMs) || 0);
   const lrcContent = typeof body.lrcContent === "string" ? body.lrcContent.trim() : "";
-  const synced = Boolean(body.synced);
+  // Never trust a client-provided flag over actual LRC timestamps.
+  const synced = hasLrcTimestamps(lrcContent);
   if (!title || lrcContent.length < 16) {
     return json({ error: "title and lyrics content required" }, 400);
   }
@@ -1713,39 +1755,85 @@ async function handleLyricsContribute(request, env) {
   const trackKey = normalizeLyricsTrackKey(title, artist);
   if (!trackKey) return json({ error: "invalid track key" }, 400);
   const now = Date.now();
+  const kvKey = `cs_lyrics:${trackKey}`;
+  const incoming = normalizeLyricsEntry({
+    title,
+    artist,
+    album,
+    durationMs,
+    lrcContent,
+    synced,
+    contributorCount: 1,
+    updatedAtMs: now
+  });
 
+  let existingD1 = null;
   if (env.DB) {
     await ensureD1Schema(env.DB);
+    const row = (await env.DB.prepare(
+      `SELECT title, artist, album, duration_ms, lrc_content, synced, contributor_count, updated_at_ms
+       FROM crowdsourced_lyrics WHERE track_key = ?1 LIMIT 1`
+    ).bind(trackKey).first()) || null;
+    existingD1 = normalizeLyricsEntry(row);
+  }
+  let existingKv = null;
+  if (env.INSTALLS) {
+    existingKv = normalizeLyricsEntry(await env.INSTALLS.get(kvKey, { type: "json" }));
+  }
+
+  const existing = pickPreferredLyricsEntry(existingD1, existingKv);
+  const accepted = !existing || shouldAcceptLyrics(existing, incoming);
+  const finalEntry = existing && accepted
+    ? {
+      title: existing.title || incoming.title,
+      artist: existing.artist || incoming.artist,
+      album: incoming.album || existing.album,
+      durationMs: incoming.durationMs > 0 ? incoming.durationMs : existing.durationMs,
+      lrcContent: incoming.lrcContent,
+      synced: incoming.synced,
+      contributorCount: existing.contributorCount + 1,
+      updatedAtMs: now
+    }
+    : existing || incoming;
+
+  // Both stores receive the exact same winning entry so lookup cannot return stale lower-quality lyrics.
+  if (env.DB) {
     await env.DB.prepare(
       `INSERT INTO crowdsourced_lyrics (track_key, title, artist, album, duration_ms, lrc_content, synced, contributor_count, updated_at_ms)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
        ON CONFLICT(track_key) DO UPDATE SET
+         title = excluded.title,
+         artist = excluded.artist,
+         album = excluded.album,
+         duration_ms = excluded.duration_ms,
          lrc_content = excluded.lrc_content,
          synced = excluded.synced,
-         duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE crowdsourced_lyrics.duration_ms END,
-         contributor_count = crowdsourced_lyrics.contributor_count + 1,
+         contributor_count = excluded.contributor_count,
          updated_at_ms = excluded.updated_at_ms`
     )
-      .bind(trackKey, title, artist, album, durationMs, lrcContent, synced ? 1 : 0, now)
+      .bind(
+        trackKey,
+        finalEntry.title,
+        finalEntry.artist,
+        finalEntry.album,
+        finalEntry.durationMs,
+        finalEntry.lrcContent,
+        finalEntry.synced ? 1 : 0,
+        finalEntry.contributorCount,
+        finalEntry.updatedAtMs
+      )
       .run();
-    return json({ ok: true, trackKey });
   }
 
   if (env.INSTALLS) {
-    const kvKey = `cs_lyrics:${trackKey}`;
-    const prev = await env.INSTALLS.get(kvKey, { type: "json" });
-    await env.INSTALLS.put(kvKey, JSON.stringify({
-      title,
-      artist,
-      album,
-      durationMs,
-      lrcContent,
-      synced,
-      contributorCount: (Number(prev?.contributorCount) || 0) + 1,
-      updatedAtMs: now
-    }));
+    await env.INSTALLS.put(kvKey, JSON.stringify(finalEntry));
   }
-  return json({ ok: true, trackKey });
+  return json({
+    ok: true,
+    trackKey,
+    retainedExisting: Boolean(existing) && !accepted,
+    synced: finalEntry.synced
+  });
 }
 
 async function handleLyricsLookup(url, env) {
@@ -1760,7 +1848,12 @@ async function handleLyricsLookup(url, env) {
     const row = (await env.DB.prepare(
       `SELECT title, artist, album, duration_ms, lrc_content, synced, contributor_count
        FROM crowdsourced_lyrics WHERE track_key = ?1 OR track_key = ?2
-       ORDER BY contributor_count DESC LIMIT 1`
+       ORDER BY CASE WHEN track_key = ?1 THEN 0 ELSE 1 END,
+         synced DESC,
+         LENGTH(lrc_content) DESC,
+         contributor_count DESC,
+         updated_at_ms DESC
+       LIMIT 1`
     ).bind(trackKey, titleOnlyKey).first()) || null;
     if (row) {
       return json({
@@ -1770,7 +1863,7 @@ async function handleLyricsLookup(url, env) {
         album: row.album,
         durationMs: row.duration_ms,
         lrcContent: row.lrc_content,
-        synced: Boolean(row.synced),
+        synced: hasLrcTimestamps(row.lrc_content),
         contributorCount: row.contributor_count
       });
     }
@@ -1780,7 +1873,7 @@ async function handleLyricsLookup(url, env) {
     const hit = await env.INSTALLS.get(`cs_lyrics:${trackKey}`, { type: "json" })
       || await env.INSTALLS.get(`cs_lyrics:${titleOnlyKey}`, { type: "json" });
     if (hit && hit.lrcContent) {
-      return json({ found: true, ...hit });
+      return json({ found: true, ...hit, synced: hasLrcTimestamps(hit.lrcContent) });
     }
   }
   return json({ found: false });

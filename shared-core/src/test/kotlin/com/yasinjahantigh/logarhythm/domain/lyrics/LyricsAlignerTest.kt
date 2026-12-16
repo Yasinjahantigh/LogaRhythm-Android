@@ -238,6 +238,67 @@ class LyricsAlignerTest {
     }
 
     @Test
+    fun `toLrc keeps trailing unmatched lines near the last match instead of stretching to song end`() {
+        val lines = listOf("first line", "last line", "extra outro line")
+        val transcript = speech(
+            "first" to 1_000L,
+            "line" to 1_300L,
+            "last" to 4_000L,
+            "line" to 4_300L
+        )
+        val result = LyricsAligner.alignAndBuild(lines, transcript, 180_000L)
+
+        assertEquals(listOf(2), result.unmatchedLineIndices)
+        val parsed = LrcParser.parse(result.toLrc())
+        assertEquals(lines, parsed.lines.map { it.text })
+        val trailing = parsed.lines[2].timestampMs
+        // The old interpolation stretched this line into the instrumental outro (~95 s).
+        assertTrue("trailing=$trailing", trailing in 4_701L..12_000L)
+    }
+
+    @Test
+    fun `toLrc uses low-confidence positional hint instead of spreading an unmatched line over a gap`() {
+        val lines = listOf("sun", "cat", "moon")
+        // "cat" vs "cox" similarity is 0.33: below the 0.45 confidence threshold, above the
+        // timing-fallback floor. It was still heard at ~3s between the anchors at 1s and 23s.
+        val transcript = speech(
+            "sun" to 1_000L,
+            "cox" to 3_000L,
+            "moon" to 23_000L
+        )
+        val result = LyricsAligner.alignAndBuild(lines, transcript, 30_000L)
+
+        assertTrue(result.unmatchedLineIndices.contains(1))
+        val parsed = LrcParser.parse(result.toLrc())
+        assertEquals(lines, parsed.lines.map { it.text })
+        val hinted = parsed.lines[1].timestampMs
+        assertTrue("hinted=$hinted", hinted in 2_900L..3_900L)
+    }
+
+    @Test
+    fun `alignAndBuild matches lyrics concentrated near the end despite uniform timing assumption`() {
+        val lines = listOf("book tree", "moon star", "wind fire")
+        // Every token is a ~0.5-similarity ASR spelling variant and all are sung in the final
+        // seconds of a three-minute track with a long intro. Uniform timing guidance used to
+        // outweigh the similarity/delete+insert costs and skip the first line entirely.
+        val transcript = speech(
+            "bark" to 175_000L,
+            "tram" to 175_400L,
+            "mean" to 176_000L,
+            "stop" to 176_400L,
+            "ward" to 177_000L,
+            "fade" to 177_400L
+        )
+        val result = LyricsAligner.alignAndBuild(lines, transcript, 180_000L)
+
+        assertEquals(3, result.matchedLineCount)
+        assertEquals(1.0, result.coverage, 0.001)
+        assertEquals(175_000L, result.lines[0].startMs)
+        assertEquals(176_000L, result.lines[1].startMs)
+        assertEquals(177_000L, result.lines[2].startMs)
+    }
+
+    @Test
     fun `toLrc preserves order when matched anchors overlap or arrive out of order`() {
         val result = SyncedLyricsResult(
             lines = listOf(

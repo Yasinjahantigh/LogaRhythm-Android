@@ -126,6 +126,7 @@ fun LyricsHeaderActions(
                     lyricsSource == "user_manual" -> stringResource(R.string.lyrics_source_manual)
                     lyricsSource == "imported_file" -> stringResource(R.string.lyrics_source_imported)
                     lyricsSource == "user_clipboard" -> stringResource(R.string.lyrics_source_clipboard)
+                    lyricsSource == "community" -> stringResource(R.string.lyrics_source_community)
                     lyricsSource.startsWith("manual") -> stringResource(R.string.lyrics_source_manual)
                     lyricsSource == "lrclib" -> stringResource(R.string.lyrics_source_online, stringResource(R.string.lyrics_provider_lrclib))
                     lyricsSource == "netease" -> stringResource(R.string.lyrics_source_online, stringResource(R.string.lyrics_provider_netease))

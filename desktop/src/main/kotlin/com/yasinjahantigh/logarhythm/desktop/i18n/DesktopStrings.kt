@@ -94,6 +94,7 @@ interface DesktopStrings {
     val back: String
     val emptyLibraryTitle: String
     val emptyLibraryBody: String
+    val supportedFormats: String
     val noSearchResults: String
     val unknownArtist: String
     val unknownAlbum: String
@@ -368,6 +369,40 @@ interface DesktopStrings {
     val preparingFile: String
     val addedToLibrary: String
     val trackerArtistLabel: (String) -> String
+
+    // About
+    val aboutSectionTitle: String
+    val appVersionTitle: String
+    val githubTitle: String
+    val githubDesc: String
+
+    // Updates
+    val checkForUpdatesTitle: String
+    val checkForUpdatesDesc: String
+    val autoUpdateTitle: String
+    val autoUpdateDesc: String
+    val updateInstallerStarted: String
+    val updateChecking: String
+    val updateWhatsNewTitle: String
+    val updateAvailableTitle: (String) -> String
+    val updateAvailableShort: (String) -> String
+    val updateInstalledVersion: (String) -> String
+    val updateMeta: (String, String) -> String
+    val updateLatestShort: (String, String) -> String
+    val updateDownloadInstall: String
+    val updateLater: String
+    val updateDownloadingTitle: String
+    val updateDownloadingPercent: (Int) -> String
+    val updateDownloadingWait: String
+    val updateDownloadingHint: String
+    val updateHide: String
+    val updateFailedTitle: String
+    val updateFailedBody: String
+    val updateRetry: String
+    val updateClose: String
+    val updateCheckFailed: String
+    val updateUpToDate: String
+    val updateInstallFailed: String
 }
 
 val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
@@ -451,6 +486,7 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val back = "Back"
     override val emptyLibraryTitle = "Your library is empty"
     override val emptyLibraryBody = "Add a Windows music folder or download tracks to start listening."
+    override val supportedFormats = "Supported formats: MP3, FLAC, M4A, AAC, OGG, Opus, WAV"
     override val noSearchResults = "No matching tracks found."
     override val unknownArtist = "Unknown Artist"
     override val unknownAlbum = "Unknown Album"
@@ -677,7 +713,7 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val dlGroupActive: (Int) -> String = { "Downloading ($it)" }
     override val dlGroupFailed: (Int) -> String = { "Failed ($it)" }
     override val dlGroupSaved: (Int) -> String = { "Downloaded ($it)" }
-    override val lyricsCrowdsourceToggle = "Share & fetch community lyrics anonymously"
+    override val lyricsCrowdsourceToggle = "Share synced lyrics & prefer community synced lyrics"
     override val recoConsentToggle = "Help improve recommendations"
     override val recoConsentDesc = "Listening data (what you play and how you react) is shared anonymously to improve suggestions. Audio files and file paths are never sent. Turn it off anytime."
     override val syncTabDevices = "Devices"
@@ -717,6 +753,40 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val preparingFile = "Preparing…"
     override val addedToLibrary = "Added to your library"
     override val trackerArtistLabel: (String) -> String = { "$it tracker module" }
+
+    // About
+    override val aboutSectionTitle = "About"
+    override val appVersionTitle = "App version"
+    override val githubTitle = "View on GitHub"
+    override val githubDesc = "Source code and releases"
+
+    // Updates
+    override val checkForUpdatesTitle = "Check for updates"
+    override val checkForUpdatesDesc = "Look for a newer release on GitHub"
+    override val autoUpdateTitle = "Check for updates automatically"
+    override val autoUpdateDesc = "Once a day at startup, when a connection is available"
+    override val updateInstallerStarted = "Installer launched"
+    override val updateChecking = "Checking…"
+    override val updateWhatsNewTitle = "What's new in this version"
+    override val updateAvailableTitle: (String) -> String = { version -> "Version $version is ready" }
+    override val updateAvailableShort: (String) -> String = { version -> "Version $version is available" }
+    override val updateInstalledVersion: (String) -> String = { version -> "Installed: $version" }
+    override val updateMeta: (String, String) -> String = { version, count -> "$version · $count installs" }
+    override val updateLatestShort: (String, String) -> String = { version, count -> "Latest $version · $count installs" }
+    override val updateDownloadInstall = "Download & install"
+    override val updateLater = "Later"
+    override val updateDownloadingTitle = "Downloading update"
+    override val updateDownloadingPercent: (Int) -> String = { percent -> "Downloading $percent%" }
+    override val updateDownloadingWait = "Starting download…"
+    override val updateDownloadingHint = "The installer opens automatically when the file is ready."
+    override val updateHide = "Hide"
+    override val updateFailedTitle = "Update failed"
+    override val updateFailedBody = "The update could not be downloaded or opened. Check your connection and try again."
+    override val updateRetry = "Try again"
+    override val updateClose = "Close"
+    override val updateCheckFailed = "Could not check for updates"
+    override val updateUpToDate = "You are on the latest version"
+    override val updateInstallFailed = "Could not open the installer"
 }
 
 val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
@@ -800,6 +870,7 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val back = "بازگشت"
     override val emptyLibraryTitle = "کتابخانه موسیقی خالی است"
     override val emptyLibraryBody = "یک پوشه موسیقی از ویندوز انتخاب کنید یا آهنگ دانلود کنید."
+    override val supportedFormats = "قالب‌های پشتیبانی‌شده: MP3، FLAC، M4A، AAC، OGG، Opus، WAV"
     override val noSearchResults = "آهنگی مطابق جستجو پیدا نشد."
     override val unknownArtist = "هنرمند ناشناس"
     override val unknownAlbum = "آلبوم ناشناس"
@@ -1026,7 +1097,7 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val dlGroupActive: (Int) -> String = { "در حال دانلود ($it)" }
     override val dlGroupFailed: (Int) -> String = { "خطادار ($it)" }
     override val dlGroupSaved: (Int) -> String = { "دانلودشده ($it)" }
-    override val lyricsCrowdsourceToggle = "اشتراک ناشناس و دریافت لیریک‌های دستی کاربران"
+    override val lyricsCrowdsourceToggle = "اشتراک لیریک‌های سینک‌شده و استفادهٔ اولویت‌دار از لیریک‌های همگام کاربران"
     override val recoConsentToggle = "به بهتر شدن پیشنهادها کمک کن"
     override val recoConsentDesc = "اطلاعات شنیدن (چی می‌گذاری و چه واکنشی داری) به‌صورت ناشناس برای بهترشدن پیشنهادها فرستاده می‌شه. فایل موسیقی و مسیر فایل‌ها ارسال نمی‌شن. هر وقت بخوای می‌تونی خاموشش کنی."
     override val syncTabDevices = "دستگاه‌ها"
@@ -1066,6 +1137,40 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val preparingFile = "در حال آماده‌سازی…"
     override val addedToLibrary = "به کتابخانه اضافه شد"
     override val trackerArtistLabel: (String) -> String = { "ماژول ترکر $it" }
+
+    // About
+    override val aboutSectionTitle = "درباره"
+    override val appVersionTitle = "نسخه برنامه"
+    override val githubTitle = "مشاهده پروژه در گیت‌هاب"
+    override val githubDesc = "سورس‌کد و نسخه‌های منتشر شده"
+
+    // Updates
+    override val checkForUpdatesTitle = "بررسی بروزرسانی"
+    override val checkForUpdatesDesc = "جست‌وجوی نسخه تازه‌تر در گیت‌هاب"
+    override val autoUpdateTitle = "بررسی خودکار بروزرسانی"
+    override val autoUpdateDesc = "هر ۱۲ ساعت هنگام باز شدن برنامه، در صورت داشتن اینترنت"
+    override val updateInstallerStarted = "نصب‌کننده اجرا شد"
+    override val updateChecking = "در حال بررسی…"
+    override val updateWhatsNewTitle = "تغییرات این نسخه"
+    override val updateAvailableTitle: (String) -> String = { version -> "نسخه $version آماده است" }
+    override val updateAvailableShort: (String) -> String = { version -> "نسخه $version موجود است" }
+    override val updateInstalledVersion: (String) -> String = { version -> "نسخه نصب‌شده: $version" }
+    override val updateMeta: (String, String) -> String = { version, count -> "$version · $count نصب" }
+    override val updateLatestShort: (String, String) -> String = { version, count -> "آخرین نسخه $version · $count نصب" }
+    override val updateDownloadInstall = "دانلود و نصب"
+    override val updateLater = "بعداً"
+    override val updateDownloadingTitle = "دانلود بروزرسانی"
+    override val updateDownloadingPercent: (Int) -> String = { percent -> "در حال دانلود ٪$percent" }
+    override val updateDownloadingWait = "شروع دانلود…"
+    override val updateDownloadingHint = "وقتی فایل آماده شود، نصب‌کننده خودکار باز می‌شود."
+    override val updateHide = "پنهان کردن"
+    override val updateFailedTitle = "بروزرسانی ناموفق بود"
+    override val updateFailedBody = "دانلود یا باز کردن بروزرسانی ممکن نشد. اتصال اینترنت را بررسی کنید و دوباره تلاش کنید."
+    override val updateRetry = "تلاش دوباره"
+    override val updateClose = "بستن"
+    override val updateCheckFailed = "بررسی بروزرسانی ممکن نشد"
+    override val updateUpToDate = "شما آخرین نسخه را دارید"
+    override val updateInstallFailed = "باز کردن نصب‌کننده ممکن نشد"
 }
 
 fun stringsFor(language: AppLanguage): DesktopStrings = when (language) {

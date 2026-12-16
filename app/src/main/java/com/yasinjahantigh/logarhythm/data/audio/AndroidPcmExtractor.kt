@@ -1,6 +1,7 @@
 package com.yasinjahantigh.logarhythm.data.audio
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -74,6 +75,13 @@ class AndroidPcmExtractor @Inject constructor(
         val outputBuffers = mutableListOf<FloatArray>()
         var totalFrames = 0L
 
+        fun emit(samples: FloatArray) {
+            if (samples.isNotEmpty()) {
+                outputBuffers.add(samples)
+                totalFrames += samples.size
+            }
+        }
+
         try {
             // Set data source
             when (source) {
@@ -91,13 +99,22 @@ class AndroidPcmExtractor @Inject constructor(
             val format = extractor.getTrackFormat(trackIndex)
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
 
-            val originalSampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE))
+            val inputSampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE))
                 format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             else 44_100
 
-            val originalChannels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT))
+            val inputChannels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT))
                 format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             else 2
+
+            // Decoders may emit a different sample rate / channel count than the container
+            // reports (e.g. HE-AAC doubles the sample rate, some codecs down-mix). Keeping the
+            // input values here would silently make every timestamp drift progressively toward
+            // the end of the song, so track the *output* format and update it on the callback.
+            var outputSampleRate = inputSampleRate
+            var outputChannels = inputChannels
+            var outputEncoding = pcmEncodingOf(format)
+            var resampler = StreamingLinearResampler(outputSampleRate)
 
             // Seek to start position if needed
             if (startMs > 0) {
@@ -147,28 +164,10 @@ class AndroidPcmExtractor @Inject constructor(
                         if (outBuffer != null && info.size > 0) {
                             outBuffer.position(info.offset)
                             outBuffer.limit(info.offset + info.size)
-                            val shorts = outBuffer.order(ByteOrder.nativeOrder()).asShortBuffer()
-                            val frames = shorts.remaining() / originalChannels.coerceAtLeast(1)
-
-                            // Convert to float [-1, 1] and downmix to mono
-                            val floatFrames = FloatArray(frames)
-                            for (f in 0 until frames) {
-                                var sum = 0
-                                for (c in 0 until originalChannels) {
-                                    sum += shorts.get(f * originalChannels + c)
-                                }
-                                floatFrames[f] = (sum.toFloat() / originalChannels) / 32768f
-                            }
-
-                            // Resample if needed
-                            val resampled = if (originalSampleRate != TARGET_SAMPLE_RATE) {
-                                resampleLinear(floatFrames, originalSampleRate, TARGET_SAMPLE_RATE)
-                            } else {
-                                floatFrames
-                            }
-
-                            outputBuffers.add(resampled)
-                            totalFrames += resampled.size
+                            val channels = outputChannels.coerceAtLeast(1)
+                            val ordered = outBuffer.order(ByteOrder.nativeOrder())
+                            val mono = decodeMono(ordered, channels, outputEncoding)
+                            emit(resampler.process(mono))
                         }
                         codec.releaseOutputBuffer(outIndex, false)
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
@@ -177,16 +176,27 @@ class AndroidPcmExtractor @Inject constructor(
                     }
                     outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val newFormat = codec.outputFormat
-                        if (newFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                            // Channel count changed - should not happen mid-stream
-                        }
                         if (newFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                            // Sample rate changed - should not happen mid-stream
+                            val newRate = newFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                            if (newRate > 0 && newRate != outputSampleRate) {
+                                // Flush any samples already decoded at the old rate before switching.
+                                emit(resampler.flush())
+                                outputSampleRate = newRate
+                                resampler = StreamingLinearResampler(outputSampleRate)
+                            }
+                        }
+                        if (newFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            val newChannels = newFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                            if (newChannels > 0) outputChannels = newChannels
+                        }
+                        if (newFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            outputEncoding = pcmEncodingOf(newFormat)
                         }
                     }
                 }
             }
 
+            emit(resampler.flush())
             if (outputBuffers.isEmpty()) return null
 
             // Concatenate all buffers
@@ -219,25 +229,96 @@ class AndroidPcmExtractor @Inject constructor(
         }
     }
 
-    /**
-     * Linear interpolation resampling.
-     * Simple but effective for ASR purposes.
-     */
-    private fun resampleLinear(input: FloatArray, fromRate: Int, toRate: Int): FloatArray {
-        if (fromRate == toRate) return input
-        val ratio = fromRate.toDouble() / toRate
-        val outputSize = (input.size / ratio).toInt()
-        val output = FloatArray(outputSize)
-        for (i in 0 until outputSize) {
-            val srcPos = i * ratio
-            val idx = srcPos.toInt()
-            val frac = srcPos - idx
-            if (idx + 1 < input.size) {
-                output[i] = input[idx] + (input[idx + 1] - input[idx]) * frac.toFloat()
-            } else if (idx < input.size) {
-                output[i] = input[idx]
+    private fun pcmEncodingOf(format: MediaFormat): Int {
+        if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+            return runCatching { format.getInteger(MediaFormat.KEY_PCM_ENCODING) }
+                .getOrDefault(AudioFormat.ENCODING_PCM_16BIT)
+        }
+        return AudioFormat.ENCODING_PCM_16BIT
+    }
+
+    /** Decodes one MediaCodec output buffer (16-bit PCM or float PCM) to mono float [-1, 1]. */
+    private fun decodeMono(
+        buffer: java.nio.ByteBuffer,
+        channels: Int,
+        encoding: Int
+    ): FloatArray {
+        val safeChannels = channels.coerceAtLeast(1)
+        return if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
+            val floats = buffer.asFloatBuffer()
+            val frames = floats.remaining() / safeChannels
+            FloatArray(frames) { f ->
+                var sum = 0f
+                for (c in 0 until safeChannels) {
+                    sum += floats.get(f * safeChannels + c)
+                }
+                sum / safeChannels
+            }
+        } else {
+            val shorts = buffer.asShortBuffer()
+            val frames = shorts.remaining() / safeChannels
+            FloatArray(frames) { f ->
+                var sum = 0
+                for (c in 0 until safeChannels) {
+                    sum += shorts.get(f * safeChannels + c)
+                }
+                (sum.toFloat() / safeChannels) / 32768f
             }
         }
-        return output
+    }
+
+    /**
+     * Streaming linear-interpolation resampler. Keeping the fractional output position across
+     * MediaCodec buffers avoids losing up to one output sample per buffer, which could otherwise
+     * add up to hundreds of milliseconds of drift on long tracks.
+     */
+    private class StreamingLinearResampler(
+        private val fromRate: Int,
+        private val toRate: Int = TARGET_SAMPLE_RATE
+    ) {
+        private val ratio = fromRate.toDouble() / toRate.toDouble()
+        private var nextOutPosition = 0.0
+        private var lastSample = 0f
+        private var totalInput = 0L
+
+        fun process(input: FloatArray): FloatArray {
+            if (input.isEmpty()) return FloatArray(0)
+            if (fromRate == toRate) return input
+            // At most ~input.size * toRate/fromRate + 2 outputs can come out of one buffer.
+            val capacity = (input.size * toRate / fromRate) + 4
+            val out = FloatArray(capacity.coerceAtLeast(4))
+            var outCount = 0
+            for (sample in input) {
+                val globalIndex = totalInput
+                while (nextOutPosition < globalIndex.toDouble()) {
+                    val left = kotlin.math.floor(nextOutPosition)
+                    val frac = (nextOutPosition - left).toFloat()
+                    if (outCount == out.size) {
+                        // Safety guard; should not happen with the capacity above.
+                        return out
+                    }
+                    out[outCount++] = if (left.toLong() >= globalIndex - 1) {
+                        lastSample + (sample - lastSample) * frac
+                    } else {
+                        lastSample
+                    }
+                    nextOutPosition += ratio
+                }
+                lastSample = sample
+                totalInput++
+            }
+            return out.copyOf(outCount)
+        }
+
+        /** Emits any output positions still pending at the very end of the stream. */
+        fun flush(): FloatArray {
+            if (fromRate == toRate || totalInput == 0L) return FloatArray(0)
+            val pending = ArrayList<Float>()
+            while (nextOutPosition < totalInput.toDouble()) {
+                pending.add(lastSample)
+                nextOutPosition += ratio
+            }
+            return if (pending.isEmpty()) FloatArray(0) else FloatArray(pending.size) { pending[it] }
+        }
     }
 }

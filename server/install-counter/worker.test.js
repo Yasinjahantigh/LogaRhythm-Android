@@ -1006,3 +1006,73 @@ test("partial playlist pushes never auto-tombstone server playlists", async () =
   assert.equal(tombstones[0].entityId, playlistId);
 });
 
+
+function fakeLyricsKv() {
+  const values = new Map();
+  return {
+    values,
+    async get(key, options) {
+      const raw = values.get(key);
+      if (raw == null) return null;
+      return options && options.type === "json" ? JSON.parse(raw) : raw;
+    },
+    async put(key, value) { values.set(key, String(value)); },
+    async delete(key) { values.delete(key); }
+  };
+}
+
+test("lyrics contribution infers synced from timestamps and never downgrades better entries", async () => {
+  const { default: worker } = await loadWorker();
+  const env = { INSTALLS: fakeLyricsKv() };
+  const contribute = (body) => worker.fetch(new Request("https://worker.test/lyrics/contribute", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body)
+  }), env);
+  const lookup = async (title, artist) => {
+    const response = await worker.fetch(
+      new Request(`https://worker.test/lyrics/lookup?title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}`),
+      env
+    );
+    return response.json();
+  };
+
+  const syncedLrc = "[00:10.00]First synced line here\n[00:20.00]Second synced line here";
+  const first = await contribute({
+    title: "Song", artist: "Artist", durationMs: 180000, lrcContent: syncedLrc, synced: false
+  });
+  assert.equal(first.status, 200);
+  assert.equal((await first.json()).synced, true);
+
+  const plainLrc = "Plain lyrics that are deliberately much longer than the synced copy ".repeat(4);
+  const plainResponse = await contribute({
+    title: "Song", artist: "Artist", durationMs: 180000, lrcContent: plainLrc, synced: true
+  });
+  assert.equal(plainResponse.status, 200);
+  const plainBody = await plainResponse.json();
+  assert.equal(plainBody.synced, true);
+  assert.equal(plainBody.retainedExisting, true);
+
+  let hit = await lookup("Song", "Artist");
+  assert.equal(hit.found, true);
+  assert.equal(hit.synced, true);
+  assert.equal(hit.lrcContent, syncedLrc);
+
+  const shorterSynced = await contribute({
+    title: "Song", artist: "Artist", durationMs: 180000, lrcContent: "[00:10.00]Short synced", synced: true
+  });
+  assert.equal((await shorterSynced.json()).retainedExisting, true);
+  hit = await lookup("Song", "Artist");
+  assert.equal(hit.lrcContent, syncedLrc);
+
+  const betterSynced = "[00:10.00]First synced line here\n[00:20.00]Second synced line here\n[00:30.00]Third synced line here";
+  const longerResponse = await contribute({
+    title: "Song", artist: "Artist", durationMs: 180000, lrcContent: betterSynced, synced: false
+  });
+  const longerBody = await longerResponse.json();
+  assert.equal(longerBody.retainedExisting, false);
+  assert.equal(longerBody.synced, true);
+  hit = await lookup("Song", "Artist");
+  assert.equal(hit.lrcContent, betterSynced);
+  assert.equal(hit.contributorCount, 2);
+});

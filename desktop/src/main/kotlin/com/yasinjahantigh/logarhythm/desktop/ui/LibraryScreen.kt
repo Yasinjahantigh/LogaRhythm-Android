@@ -361,7 +361,7 @@ fun LibraryScreen(
             DesktopEmptyStateCard(
                 icon = Icons.Filled.LibraryMusic,
                 title = if (isScanning) strings.scanningFolders else strings.emptyLibraryTitle,
-                body = strings.emptyLibraryBody,
+                body = strings.emptyLibraryBody + "\n\n" + strings.supportedFormats,
                 isLoading = isScanning,
                 primaryActionLabel = if (isScanning) null else strings.addMusicFolder,
                 primaryActionIcon = Icons.Filled.FolderOpen,

@@ -168,6 +168,7 @@ class PreferencesManager @Inject constructor(
     private val keyLyricsSyncPromptEnabled = booleanPreferencesKey("key_lyrics_sync_prompt_enabled")
     private val keyTinyasrModelDownloaded = booleanPreferencesKey("key_tinyasr_model_downloaded")
     private val keyTinyasrModelPath = stringPreferencesKey("key_tinyasr_model_path")
+    private val keyDismissedMismatchTrackIds = stringPreferencesKey("key_dismissed_mismatch_track_ids")
 
     /** App locale override: "system", "en", or "fa". */
     val appLanguage: Flow<String> = dataStore.data.map { preferences ->
@@ -796,6 +797,38 @@ class PreferencesManager @Inject constructor(
     val isTinyasrModelDownloaded: Flow<Boolean> = dataStore.data.map { it[keyTinyasrModelDownloaded] ?: false }.distinctUntilChanged()
     /** Path to the downloaded TinyASR model directory. */
     val tinyasrModelPath: Flow<String?> = dataStore.data.map { it[keyTinyasrModelPath]?.takeIf { it.isNotBlank() } }.distinctUntilChanged()
+    /** Songs whose "lyrics may belong to another version" warning the user dismissed. */
+    val dismissedMismatchTrackIds: Flow<Set<String>> = dataStore.data.map { prefs ->
+        prefs[keyDismissedMismatchTrackIds].orEmpty()
+            .split("\n")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }.distinctUntilChanged()
+
+    suspend fun dismissLyricsMismatch(trackId: String) {
+        if (trackId.isBlank()) return
+        dataStore.edit { prefs ->
+            val ids = prefs[keyDismissedMismatchTrackIds].orEmpty()
+                .split("\n")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toMutableSet()
+            if (ids.add(trackId)) prefs[keyDismissedMismatchTrackIds] = ids.joinToString("\n")
+        }
+    }
+
+    suspend fun clearLyricsMismatchDismissal(trackId: String) {
+        if (trackId.isBlank()) return
+        dataStore.edit { prefs ->
+            val ids = prefs[keyDismissedMismatchTrackIds].orEmpty()
+                .split("\n")
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != trackId }
+            if (ids.isEmpty()) prefs.remove(keyDismissedMismatchTrackIds)
+            else prefs[keyDismissedMismatchTrackIds] = ids.joinToString("\n")
+        }
+    }
 
     suspend fun setLyricsSyncEnabled(enabled: Boolean) { dataStore.edit { it[keyLyricsSyncEnabled] = enabled } }
     suspend fun setLyricsSyncFallbackEnabled(enabled: Boolean) { dataStore.edit { it[keyLyricsSyncFallbackEnabled] = enabled } }

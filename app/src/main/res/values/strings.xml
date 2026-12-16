@@ -20,6 +20,9 @@
     <string name="permission_open_settings">Open Settings</string>
     <string name="library_empty_title">No music found</string>
     <string name="library_empty_desc">Add audio files to your device storage or tap rescan to refresh.</string>
+    <string name="library_supported_formats_label">Supported formats: %1$s</string>
+    <string name="library_supported_formats">MP3, M4A, AAC, FLAC, WAV, OGG, OPUS</string>
+    <string name="library_supported_formats_title">Supported audio formats</string>
     <string name="library_rescan">Rescan Library</string>
     <string name="library_scanning">Scanning library…</string>
     <string name="library_scan_failed">Couldn\'t refresh your music. Your saved library was kept; try again.</string>
@@ -480,6 +483,7 @@
     <string name="lyrics_source_imported">Imported file</string>
     <string name="lyrics_source_clipboard">Clipboard</string>
     <string name="lyrics_source_online">Online (%1$s)</string>
+    <string name="lyrics_source_community">Community synced</string>
     <string name="home_rescan">Scan for music</string>
 
     <!-- Player and home -->
@@ -510,10 +514,13 @@
     <string name="lyrics_tap_to_sync_success">Synced with playback (%1$s ms)</string>
     <string name="lyrics_mismatch_banner">These lyrics may belong to a different version of this song.</string>
     <string name="lyrics_mismatch_find_others">Find others</string>
-    <string name="lyrics_mismatch_hide">Hide lyrics</string>
+    <string name="lyrics_mismatch_dismiss">Dismiss</string>
     <string name="lyrics_hidden_title">Lyrics are hidden for this song</string>
     <string name="lyrics_hidden_body">You hid them earlier. Restore to look for lyrics again.</string>
     <string name="lyrics_restore">Restore</string>
+    <string name="lyrics_removed_title">Lyrics removed</string>
+    <string name="lyrics_removed_body">The lyrics for this song were deleted. You can search online, transcribe, import, paste, or enter them manually.</string>
+    <string name="lyrics_restore_previous">Restore previous lyrics</string>
     <string name="settings_category_playback">Playback</string>
     <string name="settings_off">Off</string>
     <string name="settings_seconds_fmt">%1$d s</string>
@@ -1029,7 +1036,7 @@
     <string name="fg_lyrics_desc">Live synced lyrics from several sources, a floating orb that shows lyrics over other apps, tap-to-sync timing, and an LRC editor for the lines you want to fix.</string>
     <string name="fg_lyrics_where">Player → Lyrics · Player Header → Floating Icon · Settings → Lyrics</string>
     <string name="fg_community_title">Community Lyrics</string>
-    <string name="fg_community_desc">When the usual sources come up empty, the app looks up lyrics shared anonymously by other users — and you can turn sharing off whenever you like.</string>
+    <string name="fg_community_desc">Community synced lyrics are checked first because on-device synced results often match songs better than web providers. Lyrics you sync or edit can also be shared anonymously, and you can turn sharing off whenever you like.</string>
     <string name="fg_community_where">Settings → Privacy &amp; Feedback → Community Lyrics Sharing</string>
     <string name="fg_moments_title">Song Moments</string>
     <string name="fg_moments_desc">Pin a note or a photo to a moment inside a song, then jump back to it in one tap.</string>
@@ -1753,7 +1760,7 @@
     <string name="lyric_video_set_end">Set End</string>
     <string name="lyric_video_single_line">Single Line</string>
     <string name="settings_lyrics_crowdsource_title">Community Lyrics Sharing</string>
-    <string name="settings_lyrics_crowdsource_desc">Anonymously share manual/edited lyrics and look up community lyrics when online sources miss</string>
+    <string name="settings_lyrics_crowdsource_desc">Use community synced lyrics first, and anonymously share lyrics synced or edited on your device</string>
 
     <!-- Lyrics Sync (TinyASR) -->
     <string name="settings_category_lyrics_sync">Lyrics Sync</string>

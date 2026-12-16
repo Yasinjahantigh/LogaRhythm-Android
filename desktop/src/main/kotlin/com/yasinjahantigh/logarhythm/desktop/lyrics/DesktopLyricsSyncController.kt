@@ -28,7 +28,8 @@ data class DesktopLyricsSyncState(
 class DesktopLyricsSyncController(
     private val syncManager: LyricsSyncManager,
     private val database: DesktopDatabase,
-    private val onLyricsSaved: suspend (Track) -> Unit = {}
+    private val onLyricsSaved: suspend (Track) -> Unit = {},
+    private val onLyricsShareable: suspend (Track, String, Boolean) -> Unit = { _, _, _ -> }
 ) {
 
     private val _state = MutableStateFlow(
@@ -118,6 +119,7 @@ class DesktopLyricsSyncController(
                     )
                 }
                 onLyricsSaved(track)
+                onLyricsShareable(track, result.lrcContent, true)
                 true
             }
             is LyricsSyncResult.Failure -> {
@@ -183,6 +185,7 @@ class DesktopLyricsSyncController(
                         )
                     }
                     onLyricsSaved(track)
+                    onLyricsShareable(track, syncedLrc ?: text, syncedLrc != null)
                     true
                 }
                 is LyricsDraftResult.Failure -> {

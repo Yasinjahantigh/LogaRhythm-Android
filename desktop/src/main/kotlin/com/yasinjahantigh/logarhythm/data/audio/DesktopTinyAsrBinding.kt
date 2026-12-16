@@ -53,6 +53,7 @@ class DesktopTinyAsrBinding : NativeTinyAsr {
         private var sSetThreads: Function? = null
         private var sFileNew: Function? = null
         private var sFileNext: Function? = null
+        private var sFileProgress: Function? = null
         private var sFileFree: Function? = null
 
         /** True when the native library can be loaded on this platform right now. */
@@ -90,6 +91,7 @@ class DesktopTinyAsrBinding : NativeTinyAsr {
                 sSetThreads = runCatching { lib.getFunction("tinyasr_set_threads") }.getOrNull()
                 sFileNew = lib.getFunction("tinyasr_file_new")
                 sFileNext = lib.getFunction("tinyasr_file_next")
+                sFileProgress = runCatching { lib.getFunction("tinyasr_file_progress") }.getOrNull()
                 sFileFree = lib.getFunction("tinyasr_file_free")
                 sLib = lib
                 true
@@ -155,6 +157,8 @@ class DesktopTinyAsrBinding : NativeTinyAsr {
         }
 
         var file: Pointer? = null
+        val progressDone = java.util.concurrent.atomic.AtomicBoolean(false)
+        var progressThread: Thread? = null
         try {
             Runtime.getRuntime().availableProcessors().coerceIn(1, 4).let { threads ->
                 runCatching { sSetThreads?.invokeVoid(arrayOf(models, threads)) }
@@ -176,6 +180,33 @@ class DesktopTinyAsrBinding : NativeTinyAsr {
                 throw RuntimeException("tinyasr_file_new returned NULL")
             }
 
+            val activeFile = file!!
+            // The C API exposes progress only by polling, so report it from a helper thread
+            // while tinyasr_file_next blocks; otherwise the UI bar would not move at all.
+            sFileProgress?.let { progressFn ->
+                progressThread = Thread {
+                    var last = -1f
+                    while (!progressDone.get()) {
+                        val fraction = runCatching {
+                            progressFn.invokeFloat(arrayOf<Any?>(activeFile))
+                        }.getOrDefault(-1f)
+                        if (fraction in 0f..1f && fraction != last) {
+                            last = fraction
+                            runCatching { onProgress(fraction) }
+                        }
+                        try {
+                            Thread.sleep(200)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }.apply {
+                    isDaemon = true
+                    name = "tinyasr-progress"
+                    start()
+                }
+            }
+
             val segments = ArrayList<NativeSegment>()
             while (true) {
                 val jsonPtr = sFileNext!!.invokePointer(arrayOf(file))
@@ -187,6 +218,8 @@ class DesktopTinyAsrBinding : NativeTinyAsr {
             onProgress(1f)
             return segments
         } finally {
+            progressDone.set(true)
+            progressThread?.let { thread -> runCatching { thread.join(1_000) } }
             if (file != null && file != Pointer.NULL) {
                 runCatching { sFileFree!!.invokeVoid(arrayOf(file)) }
             }

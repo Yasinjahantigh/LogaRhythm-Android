@@ -20,6 +20,9 @@
     <string name="permission_open_settings">باز کردن تنظیمات</string>
     <string name="library_empty_title">هیچ آهنگی یافت نشد</string>
     <string name="library_empty_desc">فایل‌های صوتی به دستگاه خود اضافه کنید یا برای بازخوانی روی اسکن مجدد ضربه بزنید.</string>
+    <string name="library_supported_formats_label">قالب‌های پشتیبانی‌شده: %1$s</string>
+    <string name="library_supported_formats">MP3، M4A، AAC، FLAC، WAV، OGG، OPUS</string>
+    <string name="library_supported_formats_title">قالب‌های صوتی پشتیبانی‌شده</string>
     <string name="library_rescan">اسکن مجدد کتابخانه</string>
     <string name="library_scanning">در حال اسکن کتابخانه…</string>
     <string name="library_scan_failed">به‌روزرسانی موسیقی‌ها ناموفق بود، کتابخانهٔ فعلی حفظ شده است، دوباره تلاش کن</string>
@@ -481,6 +484,7 @@
     <string name="lyrics_source_imported">فایل وارد شده</string>
     <string name="lyrics_source_clipboard">از کلیپ‌بورد</string>
     <string name="lyrics_source_online">آنلاین (%1$s)</string>
+    <string name="lyrics_source_community">متن همگام کاربران</string>
     <string name="home_rescan">جست‌وجوی موسیقی</string>
 
     <!-- Player and home -->
@@ -511,10 +515,13 @@
     <string name="lyrics_tap_to_sync_success">با پخش همگام شد (%1$s میلی‌ثانیه)</string>
     <string name="lyrics_mismatch_banner">ممکن است این متن مربوط به نسخهٔ دیگری از این آهنگ باشد.</string>
     <string name="lyrics_mismatch_find_others">جست‌وجوی متن‌های دیگر</string>
-    <string name="lyrics_mismatch_hide">پنهان کردن متن</string>
+    <string name="lyrics_mismatch_dismiss">باز نمایش نده</string>
     <string name="lyrics_hidden_title">متن این آهنگ پنهان شده است</string>
-    <string name="lyrics_hidden_body">قبلاً آن را پنهان کرده‌اید. برای جست‌وجوی دوباره بازیابی کنید.</string>
+    <string name="lyrics_hidden_body">قبلاً آن را پنهان کرده‌ید. برای جست‌وجوی دوباره بازیابی کنید.</string>
     <string name="lyrics_restore">بازیابی</string>
+    <string name="lyrics_removed_title">متن حذف شد</string>
+    <string name="lyrics_removed_body">متن این آهنگ حذف شد. می‌توانید آن‌لاین جست‌وجو کنید، تبدیل صوت به متن، وارد کردن فایل، چسباندن از کلیپ‌بورد یا ورود دستی را انجام دهید.</string>
+    <string name="lyrics_restore_previous">بازیابی متن قبلی</string>
     <string name="settings_category_playback">پخش</string>
     <string name="settings_off">خاموش</string>
     <string name="settings_seconds_fmt">%1$d ثانیه</string>
@@ -1030,7 +1037,7 @@
     <string name="fg_lyrics_desc">متن همگام از چند منبع، دایره شناوری که متن را روی برنامه‌های دیگر نشان می‌دهد، تنظیم زمان‌بندی با لمس و ویرایشگر LRC برای اصلاح خط‌ها.</string>
     <string name="fg_lyrics_where">پخش‌کننده ← متن آهنگ · بالای پلیر ← آیکون شناور · تنظیمات ← متن آهنگ</string>
     <string name="fg_community_title">لیریک اجتماعی کاربران</string>
-    <string name="fg_community_desc">وقتی منابع معمول جواب نمی‌دهند، برنامه سراغ متن‌هایی می‌رود که کاربران دیگر به‌صورت ناشناس به اشتراک گذاشته‌اند — و هر زمان بخواهید می‌توانید اشتراک‌گذاری را خاموش کنید.</string>
+    <string name="fg_community_desc">اول متن‌های همگام‌شده کاربران بررسی می‌شوند، چون نتیجه‌های همگام‌سازی روی دستگاه معمولاً دقیق‌تر از منابع وب هستند. متن‌هایی که همگام یا ویرایش می‌کنید هم می‌توانند ناشناس به اشتراک گذاشته شوند و هر زمان بخواهید می‌توانید اشتراک‌گذاری را خاموش کنید.</string>
     <string name="fg_community_where">تنظیمات ← حریم خصوصی و بازخورد ← اشتراک‌گذاری ناشناس لیریک</string>
     <string name="fg_moments_title">خاطره‌های آهنگ</string>
     <string name="fg_moments_desc">یادداشت یا عکس را روی لحظه‌ای از آهنگ ثبت کنید تا هر زمان خواستید با یک لمس به همان ثانیه برگردید.</string>
@@ -1754,7 +1761,7 @@
     <string name="lyric_video_set_end">تعیین پایان</string>
     <string name="lyric_video_single_line">تک‌خط</string>
     <string name="settings_lyrics_crowdsource_title">اشتراک‌گذاری ناشناس لیریک</string>
-    <string name="settings_lyrics_crowdsource_desc">ارسال ناشناس متن آهنگ‌های واردشده/ویرایش‌شده و استفاده از آرشیو لیریک کاربران</string>
+    <string name="settings_lyrics_crowdsource_desc">اول از متن‌های همگام کاربران استفاده کن و متن‌های همگام یا ویرایش‌شده روی دستگاه را ناشناس به اشتراک بگذار</string>
 
     <!-- Lyrics Sync (TinyASR) -->
     <string name="settings_category_lyrics_sync">همگام‌سازی لیریک</string>

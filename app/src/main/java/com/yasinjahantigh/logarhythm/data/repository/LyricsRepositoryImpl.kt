@@ -84,8 +84,14 @@ class LyricsRepositoryImpl @Inject constructor(
     }
 
     private fun contributeAnonymouslyIfAllowed(track: Track, rawContent: String, source: String) {
-        val isManual = source == "user_manual" || source == "user_clipboard" || source == "imported_file"
-        if (!isManual || track.title.isBlank() || rawContent.isBlank()) return
+        val isShareable = source == "user_manual" ||
+            source == "user_clipboard" ||
+            source == "imported_file" ||
+            source.startsWith("manual") ||
+            // Locally aligned or transcribed lyrics are valuable user work; share them so
+            // other users can get synced lyrics without running speech recognition again.
+            source.startsWith("tinyasr_")
+        if (!isShareable || track.title.isBlank() || rawContent.isBlank()) return
         crowdsourceScope.launch {
             val baseUrl = crowdsourceBaseUrl() ?: return@launch
             val parsed = LrcParser.parse(rawContent)
@@ -178,7 +184,12 @@ class LyricsRepositoryImpl @Inject constructor(
     ): List<LyricsCandidate> = withContext(Dispatchers.IO) {
         val query = LyricsQuery(title, artist, album, durationMs)
         val providers = enabledProviders()
-        searchEngine.searchCandidates(providers, query, MAX_CANDIDATES)
+        searchEngine.searchCandidates(
+            providers = providers,
+            query = query,
+            maxCandidates = MAX_CANDIDATES,
+            crowdsourceBaseUrl = crowdsourceBaseUrl()
+        )
     }
 
     override suspend fun saveCandidate(track: Track, candidate: LyricsCandidate): Boolean =
@@ -196,6 +207,8 @@ class LyricsRepositoryImpl @Inject constructor(
                 )
             )
             localFileLyricsSource.saveEmbeddedLyrics(track, content)
+            contributeAnonymouslyIfAllowed(track, content, source)
+            true
         }
 
     override suspend fun testLyricsSources(
@@ -284,6 +297,8 @@ class LyricsRepositoryImpl @Inject constructor(
         // The plain pre-sync text remains in originalContent even though the audio tag now
         // contains the timed LRC, so a later sync never reuses a truncated result as its input.
         localFileLyricsSource.saveEmbeddedLyrics(track, cleanContent)
+        contributeAnonymouslyIfAllowed(track, cleanContent, source)
+        true
     }
 
     override suspend fun loadSyncSourceText(track: Track): String = withContext(Dispatchers.IO) {

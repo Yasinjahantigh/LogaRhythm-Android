@@ -92,11 +92,14 @@ class LyricsSyncManagerImpl @Inject constructor(
             return LyricsSyncResult.Failure("There is no lyric text to synchronize.")
         }
 
+        onProgress(0.02f)
         val engine = createEngine() ?: return LyricsSyncResult.Failure(engineUnavailableMessage())
+        onProgress(0.05f)
 
         val pcm = extractPcm(track) ?: return LyricsSyncResult.Failure(
             "Could not decode the audio of this track."
         )
+        onProgress(0.1f)
 
         return try {
             val service = LyricsSyncService(engine)
@@ -105,7 +108,7 @@ class LyricsSyncManagerImpl @Inject constructor(
                 pcm = pcm,
                 songDurationMs = track.durationMs.takeIf { it > 0L },
                 languageHint = null,
-                onProgress = onProgress
+                onProgress = { ratio -> onProgress(0.1f + ratio.coerceIn(0f, 1f) * 0.9f) }
             )
             val lrc = result.toLrc()
             if (lrc.isBlank()) {
@@ -125,15 +128,22 @@ class LyricsSyncManagerImpl @Inject constructor(
         track: Track,
         onProgress: (Float) -> Unit
     ): LyricsDraftResult {
+        onProgress(0.02f)
         val engine = createEngine() ?: return LyricsDraftResult.Failure(engineUnavailableMessage())
+        onProgress(0.05f)
 
         val pcm = extractPcm(track) ?: return LyricsDraftResult.Failure(
             "Could not decode the audio of this track."
         )
+        onProgress(0.1f)
 
         return try {
             val service = LyricsSyncService(engine)
-            val draft = service.draftFromAudio(pcm = pcm, languageHint = null, onProgress = onProgress)
+            val draft = service.draftFromAudio(
+                pcm = pcm,
+                languageHint = null,
+                onProgress = { ratio -> onProgress(0.1f + ratio.coerceIn(0f, 1f) * 0.9f) }
+            )
             LyricsDraftResult.Success(
                 draft = draft,
                 transcriptText = draft.transcript.tokens.joinToString(" ") { it.text }

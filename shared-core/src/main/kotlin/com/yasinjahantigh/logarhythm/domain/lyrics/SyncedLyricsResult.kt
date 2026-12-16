@@ -11,7 +11,14 @@ data class SyncedLine(
     val matchedTokens: Int,
     val textTokens: Int,
     val coverage: Double,
-    val reviewRequired: Boolean
+    val reviewRequired: Boolean,
+    /**
+     * Positional hint from low-confidence token matches (below the coverage threshold). Used
+     * only by [SyncedLyricsResult.toLrc] to place a line that would otherwise be interpolated
+     * uniformly across a gap. `startMs`/`endMs` stay null for unmatched lines.
+     */
+    val fallbackStartMs: Long? = null,
+    val fallbackEndMs: Long? = null
 )
 
 /**
@@ -62,16 +69,33 @@ data class SyncedLyricsResult(
     }
 
     /**
-     * Assigns estimated timestamps to lines the aligner could not match, spreading them inside
-     * the gap bounded by their nearest matched neighbours (or the song edges). Matched lines keep
-     * their measured timing untouched.
+     * Assigns estimated timestamps to lines the aligner could not match. Low-confidence
+     * positional hints from the aligner are promoted first; any remaining gap is filled using a
+     * typical line stride (median measured line length) instead of stretching missing lines
+     * across the entire gap to the song end. That stretch was the reason the last lyric lines
+     * of a track with an instrumental outro ended up minutes late, and lines around an
+     * instrumental break landed in the middle of it. Matched lines keep their measured timing.
      */
     private fun interpolateMissingTimes(lines: List<SyncedLine>): List<SyncedLine> {
         if (lines.isEmpty()) return lines
         if (lines.none { it.startMs == null }) return lines
-        if (lines.none { it.startMs != null }) return lines
+        if (lines.none { it.startMs != null || it.fallbackStartMs != null }) return lines
 
         val result = lines.toMutableList()
+
+        // Promote the DP's low-confidence positional hints to anchors before inventing any
+        // timestamps. They follow the same monotonic token order as the strong matches.
+        for (position in result.indices) {
+            val line = result[position]
+            if (line.startMs == null && line.fallbackStartMs != null) {
+                val start = line.fallbackStartMs.coerceAtLeast(0L)
+                val end = (line.fallbackEndMs ?: start).coerceAtLeast(start)
+                result[position] = line.copy(startMs = start, endMs = end)
+            }
+        }
+        if (result.none { it.startMs == null }) return result
+
+        val strideMs = estimateStrideMs(lines, result)
 
         fun spread(fromPosition: Int, toPosition: Int, rangeStart: Long, rangeEnd: Long) {
             if (toPosition < fromPosition) return
@@ -87,15 +111,54 @@ data class SyncedLyricsResult(
             }
         }
 
-        val firstPosition = lines.indexOfFirst { it.startMs != null }
-        val firstStart = lines[firstPosition].startMs!!
-        spread(0, firstPosition - 1, 0L, firstStart)
+        /** Packs lines at [strideMs] ending just before [rangeEnd]; spreads if they do not fit. */
+        fun placeEndAnchored(fromPosition: Int, toPosition: Int, rangeStart: Long, rangeEnd: Long) {
+            if (toPosition < fromPosition) return
+            val count = toPosition - fromPosition + 1
+            val start = rangeStart.coerceAtLeast(0L)
+            val end = rangeEnd.coerceAtLeast(start)
+            val blockSpan = strideMs * count
+            if (blockSpan <= end - start) {
+                val first = end - blockSpan
+                for (offset in 0 until count) {
+                    val t = (first + strideMs * offset).coerceIn(start, end)
+                    val position = fromPosition + offset
+                    result[position] = result[position].copy(startMs = t, endMs = t)
+                }
+            } else {
+                spread(fromPosition, toPosition, start, end)
+            }
+        }
+
+        /** Packs lines at [strideMs] starting just after [rangeStart]; spreads if they do not fit. */
+        fun placeStartAnchored(fromPosition: Int, toPosition: Int, rangeStart: Long, rangeEnd: Long) {
+            if (toPosition < fromPosition) return
+            val count = toPosition - fromPosition + 1
+            val start = rangeStart.coerceAtLeast(0L)
+            val end = rangeEnd.coerceAtLeast(start)
+            val blockSpan = strideMs * count
+            if (blockSpan <= end - start) {
+                for (offset in 0 until count) {
+                    val t = (start + strideMs * (offset + 1)).coerceIn(start, end)
+                    val position = fromPosition + offset
+                    result[position] = result[position].copy(startMs = t, endMs = t)
+                }
+            } else {
+                spread(fromPosition, toPosition, start, end)
+            }
+        }
+
+        val firstPosition = result.indexOfFirst { it.startMs != null }
+        val firstStart = result[firstPosition].startMs!!
+        // Lead-in lines sit just before the first recognised line; do not spread them over a
+        // long instrumental intro.
+        placeEndAnchored(0, firstPosition - 1, 0L, firstStart)
 
         var previousPosition = firstPosition
-        for (position in firstPosition + 1..lines.lastIndex) {
-            val current = lines[position]
+        for (position in firstPosition + 1..result.lastIndex) {
+            val current = result[position]
             val nextStart = current.startMs ?: continue
-            val previous = lines[previousPosition]
+            val previous = result[previousPosition]
             val previousStart = previous.startMs!!
             val previousEnd = (previous.endMs ?: previousStart).coerceAtLeast(previousStart)
             // If anchors are out of order or the previous line's measured end overlaps the next
@@ -103,19 +166,51 @@ data class SyncedLyricsResult(
             // anchor so line order is still preserved by the timestamp clamp in [toLrc].
             val gapStart = previousEnd.coerceAtMost(nextStart).coerceAtLeast(previousStart)
             val gapEnd = maxOf(gapStart, nextStart)
-            spread(previousPosition + 1, position - 1, gapStart, gapEnd)
+            // Missing lines lead into the next anchor, so anchor them backward from nextStart
+            // rather than centring them inside a possible instrumental break.
+            placeEndAnchored(previousPosition + 1, position - 1, gapStart, gapEnd)
             previousPosition = position
         }
 
-        val last = lines[previousPosition]
+        val last = result[previousPosition]
         val lastStart = last.startMs!!
         val lastEnd = (last.endMs ?: lastStart).coerceAtLeast(lastStart)
-        // Unknown/zero song duration or an end-of-song transcript must not put trailing lines back
-        // at timestamp 0 (which would sort them before the song and scramble the lyric order).
-        val endAnchor = maxOf(durationMs, lastEnd)
-        spread(previousPosition + 1, lines.lastIndex, lastEnd.coerceAtMost(endAnchor), endAnchor)
+        val trailingCount = result.lastIndex - previousPosition
+        if (trailingCount > 0) {
+            // Unknown duration: keep the typical stride. Known duration: never stretch trailing
+            // lines over a long outro; only use the remaining time if the stride would overrun it.
+            val endAnchor = if (durationMs > 0L) {
+                maxOf(durationMs, lastEnd)
+            } else {
+                lastEnd + strideMs * trailingCount
+            }
+            placeStartAnchored(previousPosition + 1, result.lastIndex, lastEnd, endAnchor)
+        }
 
         return result
+    }
+
+    /** Median measured line duration; falls back to a modest default when nothing is timed. */
+    private fun estimateStrideMs(original: List<SyncedLine>, resolved: List<SyncedLine>): Long {
+        fun durations(source: List<SyncedLine>): List<Long> = source.mapNotNull { line ->
+            val start = line.startMs ?: return@mapNotNull null
+            val end = line.endMs ?: return@mapNotNull null
+            (end - start).takeIf { it > 0L }
+        }.sorted()
+
+        val strong = durations(original)
+        val candidates = strong.ifEmpty { durations(resolved) }
+        val median = if (candidates.isEmpty()) {
+            DEFAULT_STRIDE_MS
+        } else {
+            candidates[candidates.size / 2]
+        }
+        return median.coerceAtLeast(MIN_STRIDE_MS)
+    }
+
+    private companion object {
+        const val DEFAULT_STRIDE_MS = 3_000L
+        const val MIN_STRIDE_MS = 1_000L
     }
 
     fun toJsonReport(): String {

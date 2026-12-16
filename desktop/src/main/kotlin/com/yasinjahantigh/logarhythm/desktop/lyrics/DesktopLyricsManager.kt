@@ -163,7 +163,7 @@ class DesktopLyricsManager(
             )
         } else {
             val allCandidates = if (forceOnline) {
-                searchEngine.searchCandidates(sources, query)
+                searchEngine.searchCandidates(sources, query, crowdsourceBaseUrl = crowdUrl)
             } else emptyList()
             _state.value = DesktopLyricsState(
                 trackId = trackId,
@@ -188,6 +188,10 @@ class DesktopLyricsManager(
         }
         val saved = withContext(Dispatchers.IO) { database.getLyrics(track.id) } ?: candidate.lyrics
         _state.value = _state.value.copy(lyrics = saved, error = null)
+        val raw = lrcText ?: candidate.lyrics.plainText.orEmpty()
+        if (raw.isNotBlank()) {
+            contributeLyrics(track, raw, candidate.lyrics.isSynced)
+        }
     }
 
     companion object {

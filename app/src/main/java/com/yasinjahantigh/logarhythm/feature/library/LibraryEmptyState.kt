@@ -73,6 +73,19 @@ fun LibraryEmptyState(
             textAlign = TextAlign.Center
         )
 
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Text(
+            text = stringResource(
+                R.string.library_supported_formats_label,
+                stringResource(R.string.library_supported_formats)
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.testTag("library_supported_formats")
+        )
+
         Spacer(modifier = Modifier.height(32.dp))
 
         Button(

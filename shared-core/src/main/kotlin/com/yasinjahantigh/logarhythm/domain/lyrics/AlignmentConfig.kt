@@ -12,9 +12,20 @@ data class AlignmentConfig(
     val matchPenaltyScale: Double = 2.0,
     /**
      * Weight on the timing guidance term: durationWeight * |mid - expectedMid| / durationMs.
-     * Smaller than match costs, but large enough to break ties between similar-similarity alignments.
+     * This is only a tie-breaker: it must stay well below the similarity/delete costs, because
+     * assuming lyric lines are spread uniformly over the whole track is wrong for songs with
+     * intros, instrumental breaks, repeated choruses or long outros. When it was too high it
+     * pulled matches toward the uniform grid and skipped correctly recognised words in the
+     * middle/end of a song.
      */
-    val durationWeight: Double = 2.5,
+    val durationWeight: Double = 0.35,
+    /**
+     * Similarity floor for keeping the monotonic DP's positional hint when a lyric line has no
+     * match above [matchThreshold]. The line is still reported as unmatched/review-required,
+     * but the hint anchors its LRC timestamp close to the speech that was actually heard
+     * instead of spreading it evenly over an unrelated gap (instrumental break / outro).
+     */
+    val timingFallbackThreshold: Double = 0.25,
     /** Minimum displayed line duration (ms). A matched line with no speech span gets this. */
     val minLineDurationMs: Long = 500L,
     /** Coverage below this fraction marks the result as needing manual review. */

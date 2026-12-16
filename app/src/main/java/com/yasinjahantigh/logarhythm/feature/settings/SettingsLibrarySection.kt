@@ -8,6 +8,7 @@ import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.Headset
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Surface
@@ -40,6 +41,12 @@ fun SettingsLibrarySection(
 ) {
     Column(modifier = modifier) {
         SettingsGroup(title = stringResource(R.string.settings_category_library)) {
+            SettingsInfoItem(
+                title = stringResource(R.string.library_supported_formats_title),
+                subtitle = stringResource(R.string.library_supported_formats),
+                icon = Icons.Filled.MusicNote,
+                testTag = "settings_supported_formats_item"
+            )
             SettingsActionItem(
                 title = stringResource(R.string.settings_library_tools_title),
                 subtitle = stringResource(R.string.settings_library_tools_desc),

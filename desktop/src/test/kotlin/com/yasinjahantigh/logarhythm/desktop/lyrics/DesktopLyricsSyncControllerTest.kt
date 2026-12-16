@@ -225,6 +225,39 @@ class DesktopLyricsSyncControllerTest {
     }
 
     @Test
+    fun successful_sync_offers_locally_synced_lyrics_for_anonymous_sharing() = runBlocking {
+        database.saveLyrics(track.id, lrcText = null, plainText = "First line\nSecond line", source = "lrclib")
+        var shared: Triple<Track, String, Boolean>? = null
+        val controller = DesktopLyricsSyncController(
+            FakeLyricsSyncManager(),
+            database,
+            onLyricsShareable = { t, lrc, synced -> shared = Triple(t, lrc, synced) }
+        )
+
+        assertTrue(controller.syncExistingLyrics(track))
+
+        assertEquals(track, shared?.first)
+        assertTrue(shared?.second?.contains("[00:00.00]First line") == true)
+        assertEquals(true, shared?.third)
+    }
+
+    @Test
+    fun generated_draft_offers_result_for_anonymous_sharing() = runBlocking {
+        var shared: Triple<Track, String, Boolean>? = null
+        val controller = DesktopLyricsSyncController(
+            FakeLyricsSyncManager(),
+            database,
+            onLyricsShareable = { t, lrc, synced -> shared = Triple(t, lrc, synced) }
+        )
+
+        assertTrue(controller.generateLyricsFromAudio(track))
+
+        assertEquals(track, shared?.first)
+        assertTrue(shared?.second?.isNotBlank() == true)
+        assertEquals(true, shared?.third)
+    }
+
+    @Test
     fun stored_on_device_generation_is_not_replaced_by_online_lookup() = runBlocking {
         database.saveLyrics(
             track.id,

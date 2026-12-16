@@ -110,6 +110,8 @@ import com.yasinjahantigh.logarhythm.desktop.theme.LogaRhythmDesktopTheme
 import com.yasinjahantigh.logarhythm.desktop.ui.DesktopMiniPlayer
 import com.yasinjahantigh.logarhythm.desktop.ui.DesktopStatsScreen
 import com.yasinjahantigh.logarhythm.desktop.ui.DesktopTooltip
+import com.yasinjahantigh.logarhythm.desktop.ui.DesktopUpdateDialogHost
+import com.yasinjahantigh.logarhythm.desktop.update.DesktopUpdateNotice
 import com.yasinjahantigh.logarhythm.desktop.ui.DownloadScreen
 import com.yasinjahantigh.logarhythm.desktop.ui.FloatingPlayerWindow
 import com.yasinjahantigh.logarhythm.desktop.ui.FullPlayerOverlay
@@ -127,6 +129,7 @@ import com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
@@ -654,6 +657,25 @@ private fun DesktopAppShell(
         container.clearSnack()
     }
 
+    val updateState by container.updateManager.state.collectAsState()
+
+    LaunchedEffect(Unit) {
+        delay(3_000L)
+        container.updateManager.autoCheck()
+    }
+
+    LaunchedEffect(Unit) {
+        container.updateManager.messages.collect { notice ->
+            val message = when (notice) {
+                DesktopUpdateNotice.CheckFailed -> strings.updateCheckFailed
+                DesktopUpdateNotice.UpToDate -> strings.updateUpToDate
+                DesktopUpdateNotice.InstallerStarted -> strings.updateInstallerStarted
+                DesktopUpdateNotice.InstallFailed -> strings.updateInstallFailed
+            }
+            container.showSnack(message)
+        }
+    }
+
     val sidebarWidth by animateDpAsState(
         targetValue = if (settings.sidebarCollapsed) DesktopSpacing.sidebarCollapsedWidth else DesktopSpacing.sidebarExpandedWidth,
         animationSpec = tween(durationMillis = 200)
@@ -793,6 +815,15 @@ private fun DesktopAppShell(
                 onDismiss = { onShowFullPlayerChange(false) }
             )
         }
+
+        // Top-level update dialog (available / downloading / failed) sits above the scaffold and snackbar.
+        DesktopUpdateDialogHost(
+            state = updateState,
+            installedVersion = container.updateManager.installedVersion,
+            isPersian = settings.language == "fa",
+            onDownload = { container.updateManager.download() },
+            onDismiss = { container.updateManager.dismiss() }
+        )
 
         // Top-level SnackbarHost sits above both Scaffold and FullPlayerOverlay so feedback is always visible.
         SnackbarHost(

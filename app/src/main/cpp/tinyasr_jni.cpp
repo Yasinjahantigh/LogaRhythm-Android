@@ -26,6 +26,9 @@
 #include <string>
 #include <vector>
 #include <cstring>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <android/log.h>
 
 #define LOG_TAG "TinyAsrJNI"
@@ -58,7 +61,8 @@ Java_com_yasinjahantigh_logarhythm_data_audio_AndroidTinyAsrBinding_nativeTransc
     jfloatArray pcmArray,
     jstring langs,
     jint beam,
-    jint threads
+    jint threads,
+    jobject progressSink
 ) {
     const jsize asrLen = env->GetArrayLength(asrModel);
     const jsize vadLen = env->GetArrayLength(vadModel);
@@ -106,6 +110,46 @@ Java_com_yasinjahantigh_logarhythm_data_audio_AndroidTinyAsrBinding_nativeTransc
         return env->NewStringUTF("tinyasr_file_new failed");
     }
 
+    // The C API only exposes polling for progress, so a helper thread reports it back to
+    // Kotlin while the (blocking) engine loop runs. Without this the UI bar would sit at 0
+    // until the whole song finished.
+    JavaVM *vm = nullptr;
+    env->GetJavaVM(&vm);
+    jclass sinkClass = progressSink ? env->GetObjectClass(progressSink) : nullptr;
+    jmethodID sinkMethod = sinkClass
+        ? env->GetMethodID(sinkClass, "onProgress", "(F)V")
+        : nullptr;
+    jobject sink = progressSink ? env->NewGlobalRef(progressSink) : nullptr;
+    std::atomic<bool> finished{false};
+    std::thread poller;
+    if (sink && sinkMethod && vm) {
+        poller = std::thread([vm, sink, sinkMethod, file, &finished]() {
+            JNIEnv *threadEnv = nullptr;
+            bool attached = false;
+            if (vm->GetEnv(reinterpret_cast<void **>(&threadEnv), JNI_VERSION_1_6) != JNI_OK) {
+                if (vm->AttachCurrentThreadAsDaemon(&threadEnv, nullptr) != JNI_OK) {
+                    return;
+                }
+                attached = true;
+            }
+            float last = -1.0f;
+            while (!finished.load(std::memory_order_relaxed)) {
+                float progress = tinyasr_file_progress(file);
+                if (progress >= 0.0f && progress <= 1.0f && progress != last) {
+                    threadEnv->CallVoidMethod(sink, sinkMethod, static_cast<jfloat>(progress));
+                    if (threadEnv->ExceptionCheck()) {
+                        threadEnv->ExceptionClear();
+                    }
+                    last = progress;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+            if (attached) {
+                vm->DetachCurrentThread();
+            }
+        });
+    }
+
     // Collect every piece's JSON array into one JSON array of objects.
     std::string combined = "[";
     bool first = true;
@@ -132,6 +176,14 @@ Java_com_yasinjahantigh_logarhythm_data_audio_AndroidTinyAsrBinding_nativeTransc
         first = false;
     }
     combined += "]";
+
+    finished.store(true, std::memory_order_relaxed);
+    if (poller.joinable()) {
+        poller.join();
+    }
+    if (sink) {
+        env->DeleteGlobalRef(sink);
+    }
 
     tinyasr_file_free(file);
     tinyasr_free(models);

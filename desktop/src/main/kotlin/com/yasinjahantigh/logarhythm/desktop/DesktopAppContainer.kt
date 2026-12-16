@@ -27,6 +27,7 @@ import com.yasinjahantigh.logarhythm.desktop.playback.DesktopPlaybackController
 import com.yasinjahantigh.logarhythm.desktop.playback.HybridDesktopAudioEngine
 import com.yasinjahantigh.logarhythm.desktop.sync.DesktopSyncManager
 import com.yasinjahantigh.logarhythm.desktop.theme.DesktopArtworkColorExtractor
+import com.yasinjahantigh.logarhythm.desktop.update.DesktopUpdateManager
 import com.yasinjahantigh.logarhythm.desktop.windows.WindowsNativeFolderPicker
 import com.yasinjahantigh.logarhythm.domain.lyrics.LrcParser
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncManager
@@ -109,6 +110,10 @@ class DesktopAppContainer : Closeable {
         DesktopArtworkLoader(httpClient)
     }
 
+    val updateManager: DesktopUpdateManager by lazy {
+        DesktopUpdateManager(scope, paths, httpClient, APP_VERSION)
+    }
+
     val scanner = DesktopAudioScanner(paths)
     val audioBackend = HybridDesktopAudioEngine()
     val playbackController = DesktopPlaybackController(audioBackend, database, settingsStore)
@@ -164,7 +169,10 @@ class DesktopAppContainer : Closeable {
         DesktopLyricsSyncController(
             syncManager = lyricsSyncManager,
             database = database,
-            onLyricsSaved = { track -> lyricsManager.loadForTrack(track, forceOnline = false) }
+            onLyricsSaved = { track -> lyricsManager.loadForTrack(track, forceOnline = false) },
+            onLyricsShareable = { track, lrc, synced ->
+                lyricsManager.contributeLyrics(track, lrc, synced)
+            }
         )
     }
 

@@ -1039,7 +1039,29 @@ fun LyricsView(
                 }
 
                 isHidden -> {
-                    HiddenLyricsContent(onRestore = viewModel::restoreLyrics)
+                    LyricsEmptyContent(
+                        isOnlineEnabled = isAnyOnlineEnabled,
+                        canTranscribeAudio = canTranscribeAudio,
+                        isTranscribing = isLyricsSyncRunning,
+                        isModelDownloading = isLyricsSyncModelDownloading,
+                        transcribeProgress = lyricsSyncProgress,
+                        onTranscribeClick = { viewModel.generateLyricsFromAudio() },
+                        onImportClick = { filePicker.launch(arrayOf("*/*", "text/*")) },
+                        onFetchOnlineClick = { viewModel.retryOnlineLyrics() },
+                        onSearchGoogleClick = onSearchGoogleLyrics,
+                        onPasteClipboardClick = onPasteFromClipboard,
+                        onManualEnterClick = { viewModel.setManualEditOpen(true) },
+                        title = R.string.lyrics_removed_title,
+                        description = R.string.lyrics_removed_body,
+                        footer = {
+                            TextButton(
+                                onClick = viewModel::restoreLyrics,
+                                modifier = Modifier.testTag("lyrics_restore_button")
+                            ) {
+                                Text(stringResource(R.string.lyrics_restore_previous))
+                            }
+                        }
+                    )
                 }
 
                 lyrics == null || lyrics?.isEmpty == true -> {
@@ -1062,10 +1084,7 @@ fun LyricsView(
                     Column(modifier = Modifier.fillMaxSize()) {
                         if (isMismatch) {
                             MismatchBanner(
-                                onHide = {
-                                    trackForLyricsDeletion = currentTrack
-                                    showDeleteConfirmDialog = trackForLyricsDeletion != null
-                                },
+                                onHide = { viewModel.dismissLyricsMismatch() },
                                 onFindOthers = { viewModel.searchCandidatesOnline() }
                             )
                         }
@@ -1639,38 +1658,10 @@ private fun MismatchBanner(onHide: () -> Unit, onFindOthers: () -> Unit) {
                     Text(stringResource(R.string.lyrics_mismatch_find_others))
                 }
                 androidx.compose.material3.TextButton(onClick = onHide) {
-                    Text(stringResource(R.string.lyrics_mismatch_hide))
+                    Text(stringResource(R.string.lyrics_mismatch_dismiss))
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun HiddenLyricsContent(onRestore: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Text(
-            text = stringResource(R.string.lyrics_hidden_title),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = stringResource(R.string.lyrics_hidden_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        androidx.compose.material3.FilledTonalButton(
-            onClick = onRestore,
-            modifier = Modifier.testTag("lyrics_restore_button")
-        ) { Text(stringResource(R.string.lyrics_restore)) }
     }
 }
 
@@ -1754,7 +1745,10 @@ private fun LyricsEmptyContent(
     onFetchOnlineClick: () -> Unit,
     onSearchGoogleClick: () -> Unit,
     onPasteClipboardClick: () -> Unit,
-    onManualEnterClick: () -> Unit
+    onManualEnterClick: () -> Unit,
+    title: Int = R.string.lyrics_empty_title,
+    description: Int = R.string.lyrics_empty_prompt_desc,
+    footer: (@Composable () -> Unit)? = null
 ) {
     Column(
         modifier = Modifier
@@ -1780,14 +1774,14 @@ private fun LyricsEmptyContent(
         }
         Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = stringResource(R.string.lyrics_empty_title),
+            text = stringResource(title),
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = stringResource(R.string.lyrics_empty_prompt_desc),
+            text = stringResource(description),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -1958,6 +1952,7 @@ private fun LyricsEmptyContent(
                     style = MaterialTheme.typography.labelLarge
                 )
             }
+            footer?.invoke()
         }
     }
 }

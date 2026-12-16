@@ -61,8 +61,14 @@ class AndroidTinyAsrBinding @Inject constructor() : NativeTinyAsr {
         pcm: FloatArray,
         langs: String,
         beam: Int,
-        threads: Int
+        threads: Int,
+        progressSink: ProgressSink
     ): String
+
+    /** Called from the native progress-polling thread while transcription is running. */
+    private fun interface ProgressSink {
+        fun onProgress(fraction: Float)
+    }
 
     override fun transcribe(
         asr: ByteArray,
@@ -88,7 +94,10 @@ class AndroidTinyAsrBinding @Inject constructor() : NativeTinyAsr {
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
 
         val json = try {
-            nativeTranscribe(asr, vad, pcm, langsArg, beam, threads)
+            nativeTranscribe(
+                asr, vad, pcm, langsArg, beam, threads,
+                ProgressSink { fraction -> onProgress(fraction.coerceIn(0f, 1f)) }
+            )
         } catch (e: UnsatisfiedLinkError) {
             val msg = "Native method missing - libtinyasr_jni.so may be outdated: ${e.message}. $NATIVE_ENGINE_BUILD_HINT"
             Log.e(TAG, msg, e)

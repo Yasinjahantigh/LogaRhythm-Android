@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Lyrics
+- **Community lyrics are now the primary source.** Cloudflare-stored community and synced lyrics are queried in parallel with web providers and win whenever they pass the same confidence and duration checks; providers remain the fallback. The candidate list also surfaces community entries first.
+- **More of your work is shared.** Manual, clipboard, imported, candidate-selected, on-device transcribed, and locally aligned lyrics are contributed anonymously when Community Lyrics Sharing is enabled, so a sync done by one listener helps everyone else. The worker keeps the best entry (synced over plain, never a shorter downgrade) and mirrors the exact winning copy to both D1 and KV.
+- The worker now detects synced lyrics from real LRC timestamps instead of trusting the client flag, and community metadata that does not match the requested song/duration is rejected.
+- Desktop now contributes lyrics chosen or generated on-device and includes community entries in "find others" searches. Android candidate selection now contributes too.
+- **On-device sync accuracy:** timing guidance is now only a tie-breaker instead of forcing lyrics onto a uniform timeline, low-confidence word matches keep their real position, and unmatched lines use the measured line stride instead of stretching to the song end over instrumental outros. Android PCM extraction now tracks the decoder's actual output sample rate and streams the resampler without per-buffer loss, preventing timestamps from drifting late in long tracks.
+
+### Library
+- The Library empty state and **Settings → Library** now show the supported audio formats (MP3, M4A, AAC, FLAC, WAV, OGG, Opus), on Android and desktop.
+
+### Desktop
+- In-app desktop updater (Windows): checks GitHub releases, shows release notes and download progress, and launches the downloaded installer.
+
 ## 3.0.0 - 2026-12-10
 
 ### Recommendations

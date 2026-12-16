@@ -23,14 +23,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -46,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,7 +71,10 @@ import com.yasinjahantigh.logarhythm.desktop.data.DesktopPlatformUtils
 import com.yasinjahantigh.logarhythm.desktop.i18n.AppLanguage
 import com.yasinjahantigh.logarhythm.desktop.i18n.LocalDesktopStrings
 import com.yasinjahantigh.logarhythm.desktop.theme.DesktopThemePresets
+import com.yasinjahantigh.logarhythm.desktop.update.DesktopUpdateState
 import kotlinx.coroutines.launch
+import java.awt.Desktop
+import java.net.URI
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -81,6 +88,9 @@ fun SettingsScreen(
     val syncState by container.syncManager.state.collectAsState()
     val hiddenTracks by container.hiddenTracks.collectAsState()
     val sleepTimerRemainingMs by container.playbackController.sleepTimerRemainingMs.collectAsState()
+    val updateState by container.updateManager.state.collectAsState()
+    val latestRelease by container.updateManager.lastRelease.collectAsState()
+    val autoCheckEnabled by container.updateManager.autoCheckEnabled.collectAsState()
 
     var deviceNameDraft by remember(settings.syncDeviceName) { mutableStateOf(settings.syncDeviceName) }
     var customSyncUrlDraft by remember(settings.syncCustomServerBaseUrl) { mutableStateOf(settings.syncCustomServerBaseUrl.orEmpty()) }
@@ -205,6 +215,109 @@ fun SettingsScreen(
                             OutlinedButton(onClick = { container.syncManager.signOutAccount() }) {
                                 Text(strings.accountSignOut)
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // About & Updates
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.testTag("desktop_about_card")
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Info, null, tint = MaterialTheme.colorScheme.primary)
+                        Text(strings.aboutSectionTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    }
+
+                    // Version
+                    Row(
+                        modifier = Modifier.fillMaxWidth().testTag("desktop_version_item"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.Filled.Info, null, modifier = Modifier.size(20.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.appVersionTitle, style = MaterialTheme.typography.titleSmall)
+                            Text(container.updateManager.installedVersion, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+
+                    if (container.updateManager.isSupported) {
+                        val isPersian = settings.language == "fa"
+                        val updateSubtitle = when (val state = updateState) {
+                            DesktopUpdateState.Checking -> strings.updateChecking
+                            is DesktopUpdateState.Available -> strings.updateAvailableShort(state.release.versionName)
+                            is DesktopUpdateState.Downloading -> if (state.fraction >= 0f) {
+                                strings.updateDownloadingPercent((state.fraction * 100).toInt())
+                            } else {
+                                strings.updateDownloadingWait
+                            }
+                            is DesktopUpdateState.Failed -> strings.updateFailedTitle
+                            DesktopUpdateState.Hidden -> latestRelease?.let {
+                                strings.updateLatestShort(it.versionName, formatCount(it.downloads.toInt(), isPersian))
+                            } ?: strings.checkForUpdatesDesc
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { container.updateManager.check() }
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .testTag("desktop_check_update_item"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.Filled.SystemUpdate, null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(strings.checkForUpdatesTitle, style = MaterialTheme.typography.titleSmall)
+                                Text(updateSubtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth().testTag("desktop_auto_update_item"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.Filled.SystemUpdate, null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(strings.autoUpdateTitle, style = MaterialTheme.typography.titleSmall)
+                                Text(strings.autoUpdateDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = autoCheckEnabled,
+                                onCheckedChange = container.updateManager::setAutoCheckEnabled,
+                                modifier = Modifier.testTag("desktop_auto_update_switch")
+                            )
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    // GitHub
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                runCatching {
+                                    Desktop.getDesktop().browse(URI("https://github.com/Yasinjahantigh/LogaRhythm-Android"))
+                                }
+                            }
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .testTag("desktop_github_item"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.Filled.Code, null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.githubTitle, style = MaterialTheme.typography.titleSmall)
+                            Text(strings.githubDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -392,6 +505,12 @@ fun SettingsScreen(
                             }
                         }
                     }
+
+                    Text(
+                        text = strings.supportedFormats,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     HorizontalDivider()
 

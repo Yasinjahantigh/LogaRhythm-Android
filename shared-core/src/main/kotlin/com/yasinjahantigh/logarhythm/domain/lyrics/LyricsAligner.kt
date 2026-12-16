@@ -30,38 +30,42 @@ object LyricsAligner {
 
         val effective = alignResult.matches.filter { it.similarity >= config.matchThreshold }
         val byLine = effective.groupBy { it.textToken.lineIndex }
+        val rawByLine = alignResult.matches.groupBy { it.textToken.lineIndex }
 
         val lines = textLines.mapIndexed { lineIndex, originalText ->
             val lineTextTokens = textTokens.count { it.lineIndex == lineIndex }
             val lineMatches = byLine[lineIndex] ?: emptyList()
-            if (lineMatches.isEmpty()) {
-                SyncedLine(lineIndex, originalText, null, null, 0, lineTextTokens, 0.0, true)
-            } else {
-                var startMs = lineMatches.minOf { it.speechToken.startMs }
-                val rawEndMs = lineMatches.maxOf { it.speechToken.endMs }
-                val startInRange = durationMs <= 0 || startMs < durationMs
-                if (!startInRange) {
-                    SyncedLine(lineIndex, originalText, null, null, 0, lineTextTokens, 0.0, true)
+            if (lineMatches.isNotEmpty()) {
+                val span = lineTimeSpan(lineMatches, durationMs, config)
+                if (span != null) {
+                    val lineCoverage = if (lineTextTokens == 0) 0.0 else lineMatches.size.toDouble() / lineTextTokens
+                    SyncedLine(
+                        lineIndex, originalText, span.first, span.second, lineMatches.size, lineTextTokens,
+                        lineCoverage, lineCoverage < config.reviewCoverageThreshold
+                    )
                 } else {
-                    if (durationMs > 0) startMs = minOf(startMs, durationMs)
-                    var endMs = maxOf(rawEndMs, startMs + config.minLineDurationMs)
-                    if (durationMs > 0) endMs = minOf(endMs, durationMs)
-                    if (endMs <= startMs) {
-                        if (durationMs > 0) {
-                            // Line is fully consumed by the duration boundary — treat as untimed.
-                            SyncedLine(lineIndex, originalText, null, null, 0, lineTextTokens, 0.0, true)
-                        } else {
-                            endMs = startMs + config.minLineDurationMs
-                            SyncedLine(lineIndex, originalText, startMs, endMs, lineMatches.size, lineTextTokens,
-                                if (lineTextTokens == 0) 0.0 else lineMatches.size.toDouble() / lineTextTokens,
-                                lineMatches.size.toDouble() / lineTextTokens < config.reviewCoverageThreshold)
-                        }
-                    } else {
-                        val lineCoverage = if (lineTextTokens == 0) 0.0 else lineMatches.size.toDouble() / lineTextTokens
-                        SyncedLine(lineIndex, originalText, startMs, endMs, lineMatches.size, lineTextTokens,
-                            lineCoverage, lineCoverage < config.reviewCoverageThreshold)
-                    }
+                    SyncedLine(lineIndex, originalText, null, null, 0, lineTextTokens, 0.0, true)
                 }
+            } else {
+                // No confident match, but the monotonic DP still crossed some speech tokens with
+                // this line's words. Keep that low-confidence position as an interpolation hint
+                // so LRC timestamps stay near where the words were heard instead of jumping
+                // across instrumental breaks/outros. Coverage/review flags stay unchanged.
+                val hintMatches = rawByLine[lineIndex].orEmpty()
+                    .filter { it.similarity >= config.timingFallbackThreshold }
+                val hint = if (hintMatches.isEmpty()) null else lineTimeSpan(hintMatches, durationMs, config)
+                SyncedLine(
+                    lineIndex = lineIndex,
+                    originalText = originalText,
+                    startMs = null,
+                    endMs = null,
+                    matchedTokens = 0,
+                    textTokens = lineTextTokens,
+                    coverage = 0.0,
+                    reviewRequired = true,
+                    fallbackStartMs = hint?.first,
+                    fallbackEndMs = hint?.second
+                )
             }
         }
 
@@ -86,6 +90,29 @@ object LyricsAligner {
             durationMs = durationMs,
             warnings = warnings
         )
+    }
+
+    /**
+     * Converts a line's matched speech tokens into a clamped `(startMs, endMs)` span, or null
+     * when the line falls completely outside a known song duration.
+     */
+    private fun lineTimeSpan(
+        matches: List<AlignedMatch>,
+        durationMs: Long,
+        config: AlignmentConfig
+    ): Pair<Long, Long>? {
+        if (matches.isEmpty()) return null
+        var startMs = matches.minOf { it.speechToken.startMs }
+        val rawEndMs = matches.maxOf { it.speechToken.endMs }
+        if (durationMs > 0 && startMs >= durationMs) return null
+        if (durationMs > 0) startMs = minOf(startMs, durationMs)
+        var endMs = maxOf(rawEndMs, startMs + config.minLineDurationMs)
+        if (durationMs > 0) endMs = minOf(endMs, durationMs)
+        if (endMs <= startMs) {
+            if (durationMs > 0) return null
+            endMs = startMs + config.minLineDurationMs
+        }
+        return startMs to endMs
     }
 
     private fun buildWarnings(

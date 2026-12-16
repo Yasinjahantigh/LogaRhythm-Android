@@ -109,8 +109,8 @@ private val DESKTOP_GUIDE_ITEMS = listOf(
         icon = Icons.Filled.Lyrics,
         titleEn = "Synced Lyrics, Sources, Timing Offset & Translation",
         titleFa = "متن همگام، منابع، تنظیم زمان‌بندی و ترجمه",
-        descEn = "Fetch lyrics online and pick between the candidates, nudge the timing by 0.1s, translate into eight languages, and fall back to community lyrics when the usual sources miss.",
-        descFa = "متن را آنلاین بگیرید و بین منابع پیشنهادی انتخاب کنید، زمان‌بندی را با گام ۰.۱ ثانیه تنظیم کنید، به هشت زبان ترجمه کنید و اگر منابع معمول جواب ندادند سراغ لیریک کاربران بروید.",
+        descEn = "Fetch community synced lyrics first, fall back to web providers with candidates, nudge the timing by 0.1s, translate into eight languages, and share lyrics you sync on-device.",
+        descFa = "اول متن‌های همگام کاربران را بگیرید و در صورت نبودشان از منابع وب با گزینه‌های پیشنهادی استفاده کنید، زمان‌بندی را با گام ۰.۱ ثانیه تنظیم کنید، به هشت زبان ترجمه کنید و متن‌های همگام‌شده روی دستگاه را به اشتراک بگذارید.",
         whereEn = "Full Player → Lyrics tab",
         whereFa = "پلیر کامل ← تب متن آهنگ"
     ),

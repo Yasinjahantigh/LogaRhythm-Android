@@ -262,10 +262,18 @@ class LyricsViewModel @Inject constructor(
     }
 
     /** Synced lyrics whose timestamps cannot fit this song's length: probably the wrong song. */
-    val lyricsMismatch: StateFlow<Boolean> = combine(currentLyrics, currentTrack) { lyrics, track ->
-        lyrics != null && lyrics.isSynced && track != null &&
-            LyricsMismatch.isLikely(lyrics.lines, track.durationMs)
-    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val lyricsMismatch: StateFlow<Boolean> =
+        combine(currentLyrics, currentTrack, preferencesManager.dismissedMismatchTrackIds) { lyrics, track, dismissed ->
+            lyrics != null && lyrics.isSynced && track != null &&
+                track.id !in dismissed &&
+                LyricsMismatch.isLikely(lyrics.lines, track.durationMs)
+        }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    /** Stops showing the mismatch warning for this song; a newly saved version warns again. */
+    fun dismissLyricsMismatch() {
+        val trackId = currentTrack.value?.id ?: return
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.dismissLyricsMismatch(trackId) }
+    }
 
     // Derived active line index based on live player position
     val activeLineIndex: StateFlow<Int> = combine(currentLyrics, positionMs, offsetMs) { lyrics, pos, offset ->
@@ -473,7 +481,10 @@ class LyricsViewModel @Inject constructor(
                 false -> "cached_only"
                 null -> "failed"
             }
-            if (embedded != null) _isManualEditOpen.value = false
+            if (embedded != null) {
+                preferencesManager.clearLyricsMismatchDismissal(track.id)
+                _isManualEditOpen.value = false
+            }
         }
     }
 
@@ -547,6 +558,7 @@ class LyricsViewModel @Inject constructor(
                             originalText = plain,
                             source = "tinyasr_sync"
                         )
+                        if (embedded) preferencesManager.clearLyricsMismatchDismissal(track.id)
                         _lyricsSyncMessage.value = if (embedded) {
                             "lyrics_sync_saved"
                         } else {
@@ -641,6 +653,7 @@ class LyricsViewModel @Inject constructor(
                             originalText = draftText,
                             source = "tinyasr_generated"
                         )
+                        if (embedded) preferencesManager.clearLyricsMismatchDismissal(track.id)
                         _lyricsSyncMessage.value = if (embedded) {
                             "lyrics_sync_generated_saved"
                         } else {
@@ -707,6 +720,7 @@ class LyricsViewModel @Inject constructor(
                 false -> "cached_only"
                 null -> "failed"
             }
+            if (embedded != null) preferencesManager.clearLyricsMismatchDismissal(track.id)
         }
     }
 
@@ -721,6 +735,7 @@ class LyricsViewModel @Inject constructor(
                 if (!content.isNullOrBlank()) {
                     val embedded = lyricsRepository.saveLyrics(track, content.trim(), "imported_file")
                     _saveMessage.value = if (embedded) "embedded" else "cached_only"
+                    preferencesManager.clearLyricsMismatchDismissal(track.id)
                 } else {
                     _saveMessage.value = "failed"
                 }
@@ -831,7 +846,10 @@ class LyricsViewModel @Inject constructor(
                 false -> "cached_only"
                 null -> "failed"
             }
-            if (embedded != null) _showCandidatePicker.value = false
+            if (embedded != null) {
+                preferencesManager.clearLyricsMismatchDismissal(track.id)
+                _showCandidatePicker.value = false
+            }
         }
     }
 
