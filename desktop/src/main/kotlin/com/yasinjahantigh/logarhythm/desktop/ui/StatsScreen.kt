@@ -147,6 +147,7 @@ fun DesktopStatsScreen(
             val byKey = tracks.associateBy { TrackKeyNormalizer.titleKey(it.artist, it.title) }
             val dtoByTs = localDtos.associateBy { it.timestamp }
             val combined = ArrayList<CombinedPlayEvent>(localEvents.size + remoteEvents.size)
+            val localEventKeys = HashSet<Pair<Long, String>>(localEvents.size)
 
             for (ev in localEvents) {
                 if (ev.timestamp < sinceMs) continue
@@ -155,6 +156,7 @@ fun DesktopStatsScreen(
                 val title = t?.title ?: fallback?.title ?: continue
                 val artist = t?.artist ?: fallback?.artist.orEmpty()
                 val album = t?.album ?: fallback?.album.orEmpty()
+                localEventKeys += (ev.timestamp / 1000L) to TrackKeyNormalizer.titleKey(artist, title)
                 combined += CombinedPlayEvent(
                     title = title,
                     artist = artist,
@@ -166,20 +168,32 @@ fun DesktopStatsScreen(
                     matchedLocalTrack = t ?: byKey[TrackKeyNormalizer.titleKey(artist, title)]
                 )
             }
+            val dedupRemote = LinkedHashMap<Pair<Long, String>, CombinedPlayEvent>(remoteEvents.size)
             for (re in remoteEvents) {
                 if (re.timestamp < sinceMs) continue
                 val key = TrackKeyNormalizer.titleKey(re.artist, re.title)
-                combined += CombinedPlayEvent(
-                    title = re.title,
-                    artist = re.artist,
-                    album = re.album,
-                    timestamp = re.timestamp,
-                    listenedMs = re.listenedMs,
-                    skipped = re.skipped,
-                    isRemote = true,
-                    matchedLocalTrack = byKey[key]
-                )
+                val eventKey = (re.timestamp / 1000L) to key
+                if (eventKey in localEventKeys) continue
+                val existing = dedupRemote[eventKey]
+                if (existing == null) {
+                    dedupRemote[eventKey] = CombinedPlayEvent(
+                        title = re.title,
+                        artist = re.artist,
+                        album = re.album,
+                        timestamp = re.timestamp,
+                        listenedMs = re.listenedMs,
+                        skipped = re.skipped,
+                        isRemote = true,
+                        matchedLocalTrack = byKey[key]
+                    )
+                } else {
+                    dedupRemote[eventKey] = existing.copy(
+                        listenedMs = maxOf(existing.listenedMs, re.listenedMs),
+                        skipped = existing.skipped && re.skipped
+                    )
+                }
             }
+            combined.addAll(dedupRemote.values)
             combined.sortByDescending { it.timestamp }
 
             var totalMs = 0L
@@ -349,6 +363,43 @@ fun DesktopStatsScreen(
         }
 
         Spacer(Modifier.height(18.dp))
+
+        val wrappedCalendarKey = container.settingsStore.settings.collectAsState().value.wrappedCalendar
+        val showSeasonalWrapped = remember(wrappedCalendarKey) {
+            val cal = com.yasinjahantigh.logarhythm.domain.wrapped.WrappedCalendar.fromKey(wrappedCalendarKey)
+            com.yasinjahantigh.logarhythm.domain.wrapped.JalaliDate.isSeasonalBannerWindow(cal)
+        }
+        var showWrappedDialog by remember { mutableStateOf(false) }
+        if (showWrappedDialog) {
+            com.yasinjahantigh.logarhythm.desktop.ui.wrapped.DesktopWrappedDialog(
+                container = container,
+                onDismiss = { showWrappedDialog = false }
+            )
+        }
+        if (showSeasonalWrapped) {
+            Surface(
+                onClick = { showWrappedDialog = true },
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xFF17120C),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF4B266).copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text(strings.wrappedEntryTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFFF6F1E9))
+                        Text(strings.wrappedEntrySubtitle, style = MaterialTheme.typography.bodySmall, color = Color(0xFFF4B266))
+                    }
+                    Surface(shape = RoundedCornerShape(999.dp), color = Color(0xFFF4B266)) {
+                        Text(strings.wrappedPlayStory, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color(0xFF17120C), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
 
         // Summary KPI Cards
         Row(

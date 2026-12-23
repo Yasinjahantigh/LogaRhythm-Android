@@ -7,6 +7,7 @@ import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.data.download.DownloadCatalogCache
 import com.yasinjahantigh.logarhythm.data.download.DownloadCookies
 import com.yasinjahantigh.logarhythm.data.download.DownloadEvents
+import com.yasinjahantigh.logarhythm.data.download.DownloadAlternativesFinder
 import com.yasinjahantigh.logarhythm.data.download.DownloadSavedEvent
 import com.yasinjahantigh.logarhythm.data.download.DownloadSearchService
 import com.yasinjahantigh.logarhythm.data.download.ResolvedShareAction
@@ -26,6 +27,7 @@ import com.yasinjahantigh.logarhythm.data.download.saavn.SaavnClient
 import com.yasinjahantigh.logarhythm.data.radar.ArtistFollowRepository
 import com.yasinjahantigh.logarhythm.data.radar.ReleaseRadarService
 import com.yasinjahantigh.logarhythm.domain.download.ArtistMerger
+import com.yasinjahantigh.logarhythm.domain.download.RankedDownloadAlternative
 import com.yasinjahantigh.logarhythm.domain.reco.CohortRanker
 import com.yasinjahantigh.logarhythm.domain.reco.CohortSignals
 import com.yasinjahantigh.logarhythm.domain.download.DownloadTitleParser
@@ -69,6 +71,7 @@ import javax.inject.Inject
 @HiltViewModel
 class DownloadViewModel @Inject constructor(
     private val searchService: DownloadSearchService,
+    private val alternativesFinder: DownloadAlternativesFinder,
     private val repository: DownloadRepository,
     private val itunesClient: com.yasinjahantigh.logarhythm.data.download.metadata.ItunesClient,
     private val deezerClient: DeezerClient,
@@ -138,6 +141,11 @@ class DownloadViewModel @Inject constructor(
 
     val history: StateFlow<List<DownloadItem>> = repository.observeHistory()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _alternatives = MutableStateFlow<DownloadAlternativesUiState?>(null)
+    val alternatives: StateFlow<DownloadAlternativesUiState?> = _alternatives.asStateFlow()
+    private var alternativesJob: Job? = null
+    private var lastAlternativesItem: DownloadItem? = null
 
     val recentSearches: StateFlow<List<String>> = prefs.downloadRecentSearches
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -339,6 +347,30 @@ class DownloadViewModel @Inject constructor(
     }
 
     private var collectionJob: Job? = null
+
+    fun openArtistFromTrack(track: DownloadSearchResult) {
+        val cleanArtist = track.artist.trim()
+        if (cleanArtist.isBlank()) return
+        val artistHeader = DownloadSearchResult(
+            id = track.artistId?.takeIf { it.isNotBlank() } ?: cleanArtist.lowercase(),
+            title = cleanArtist,
+            artist = cleanArtist,
+            source = track.source,
+            url = track.url,
+            durationMs = 0L,
+            thumbnailUrl = track.thumbnailUrl,
+            kind = com.yasinjahantigh.logarhythm.domain.model.DownloadResultKind.ARTIST,
+            artistId = track.artistId
+        )
+        if (!track.artistId.isNullOrBlank() &&
+            (track.source == DownloadSource.DEEZER || track.source == DownloadSource.ITUNES)
+        ) {
+            openCollection(artistHeader)
+        } else {
+            _query.value = cleanArtist
+            search(cleanArtist)
+        }
+    }
 
     fun openCollection(item: DownloadSearchResult, forceRefresh: Boolean = false) {
         collectionJob?.cancel()
@@ -889,6 +921,60 @@ class DownloadViewModel @Inject constructor(
 
     fun retryAllFailed() {
         viewModelScope.launch { repository.retryAllFailed() }
+    }
+
+    fun findAlternatives(item: DownloadItem) {
+        lastAlternativesItem = item
+        alternativesJob?.cancel()
+        _alternatives.value = DownloadAlternativesUiState(
+            itemId = item.id,
+            title = item.title,
+            artist = item.artist,
+            loading = true
+        )
+        alternativesJob = viewModelScope.launch {
+            val candidates = try {
+                alternativesFinder.findAlternatives(item)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val current = _alternatives.value
+            if (current?.itemId == item.id) {
+                _alternatives.value = current.copy(
+                    loading = false,
+                    candidates = candidates,
+                    failed = candidates.isEmpty()
+                )
+            }
+        }
+    }
+
+    fun retryAlternatives() {
+        lastAlternativesItem?.let(::findAlternatives)
+    }
+
+    fun dismissAlternatives() {
+        alternativesJob?.cancel()
+        alternativesJob = null
+        _alternatives.value = null
+    }
+
+    fun downloadAlternative(candidate: RankedDownloadAlternative) {
+        val original = lastAlternativesItem
+        val chosen = candidate.result
+        val result = chosen.copy(
+            title = original?.title?.takeIf { it.isNotBlank() } ?: chosen.title,
+            artist = original?.artist?.takeIf { it.isNotBlank() } ?: chosen.artist,
+            album = original?.album?.takeIf { it.isNotBlank() } ?: chosen.album,
+            albumArtist = original?.albumArtist?.takeIf { it.isNotBlank() } ?: chosen.artist,
+            trackNumber = original?.trackNumber ?: chosen.trackNumber,
+            durationMs = chosen.durationMs.takeIf { it > 0L } ?: original?.durationMs ?: 0L,
+            thumbnailUrl = chosen.thumbnailUrl ?: original?.artworkUrl
+        )
+        dismissAlternatives()
+        viewModelScope.launch { repository.enqueue(result) }
     }
 
     fun remove(item: DownloadItem) {

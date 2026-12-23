@@ -38,24 +38,27 @@ fun CompactTrackRow(
     artistPhotoUri: String? = null,
     showArtistBadge: Boolean = true,
     onOpenAboutArtist: (() -> Unit)? = null,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val title = track?.title?.cleanMetaOrNull() ?: stringResource(R.string.unknown_title)
     val artist = track?.artist?.cleanMetaOrNull() ?: stringResource(R.string.unknown_artist)
+    val artworkSize = if (compact) 44.dp else 56.dp
+    val artworkRadius = if (compact) 12.dp else 16.dp
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = if (compact) 2.dp else 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         ArtworkImage(
             uri = track?.artworkUri,
             fallbackKey = title,
-            modifier = Modifier.size(56.dp),
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+            modifier = Modifier.size(artworkSize),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(artworkRadius),
             contentDescription = stringResource(R.string.cd_artwork, title)
         )
-        Column(modifier = Modifier.weight(1f).padding(horizontal = 14.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(horizontal = if (compact) 10.dp else 14.dp)) {
             Text(
                 text = title,
                 style = androidx.compose.material3.MaterialTheme.typography.titleMedium,

@@ -13,7 +13,9 @@ import com.yasinjahantigh.logarhythm.data.radar.ArtistFollowRepository
 import com.yasinjahantigh.logarhythm.data.radar.ReleaseRadarService
 import com.yasinjahantigh.logarhythm.data.repository.ArtistPhotoCandidate
 import com.yasinjahantigh.logarhythm.data.repository.ArtistPhotoRepository
+import com.yasinjahantigh.logarhythm.domain.mix.ArtistMixGenerator
 import com.yasinjahantigh.logarhythm.domain.model.ArtistProfile
+import com.yasinjahantigh.logarhythm.domain.repository.StatsRepository
 import com.yasinjahantigh.logarhythm.domain.model.DownloadItem
 import com.yasinjahantigh.logarhythm.domain.model.DownloadResultKind
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchCategory
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -54,7 +57,8 @@ class ArtistDetailViewModel @Inject constructor(
     private val itunesClient: ItunesClient,
     private val downloadRepository: DownloadRepository,
     private val streamPreviewPlayer: StreamPreviewPlayer,
-    private val sourceRouter: com.yasinjahantigh.logarhythm.data.download.DownloadSourceRouter
+    private val sourceRouter: com.yasinjahantigh.logarhythm.data.download.DownloadSourceRouter,
+    private val statsRepository: StatsRepository
 ) : ViewModel() {
 
     private val rawArtistName: String = savedStateHandle.get<String>("artistName").orEmpty()
@@ -113,6 +117,27 @@ class ArtistDetailViewModel @Inject constructor(
     fun resetArtistPhoto() {
         viewModelScope.launch {
             artistPhotoRepository.resetPhoto(artistName)
+        }
+    }
+
+    fun playArtistRadio(onStarted: (Int) -> Unit = {}) {
+        viewModelScope.launch {
+            val allTracks = runCatching { trackRepository.getAllTracks().first() }.getOrDefault(emptyList())
+            val events = runCatching { statsRepository.getAllPlayEvents().first() }.getOrDefault(emptyList())
+            val favIds = runCatching { trackRepository.getFavoriteTrackIds().first() }.getOrDefault(emptySet())
+            val radio = ArtistMixGenerator.generateArtistRadio(
+                artistName = artistName,
+                tracks = allTracks,
+                playEvents = events,
+                favoriteIds = favIds
+            )
+            if (radio != null && radio.tracks.isNotEmpty()) {
+                playerController.setShuffleEnabled(false)
+                playerController.play(radio.tracks, 0)
+                onStarted(radio.tracks.size)
+            } else {
+                onStarted(0)
+            }
         }
     }
 
@@ -379,6 +404,14 @@ class ArtistDetailViewModel @Inject constructor(
 
     fun playNext(track: Track) = playerController.playNext(track)
     fun addToQueue(track: Track) = playerController.addToQueue(track)
+    fun playTracks(selected: List<Track>) {
+        if (selected.isNotEmpty()) {
+            playerController.setShuffleEnabled(false)
+            playerController.play(selected, 0)
+        }
+    }
+    fun playNext(selected: List<Track>) = selected.asReversed().forEach(playerController::playNext)
+    fun addToQueue(selected: List<Track>) = selected.forEach(playerController::addToQueue)
 
     fun playAll() {
         val list = tracks.value

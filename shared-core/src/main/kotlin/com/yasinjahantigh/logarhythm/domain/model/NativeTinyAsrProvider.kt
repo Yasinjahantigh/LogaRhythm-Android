@@ -14,4 +14,7 @@ interface NativeTinyAsrProvider {
 
     /** The binding, or null when the native library is unavailable. */
     fun provide(): NativeTinyAsr?
+
+    /** Human-readable load failure detail when [isAvailable] is false, if known. */
+    fun loadError(): String? = null
 }

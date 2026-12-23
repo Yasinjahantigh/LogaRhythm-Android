@@ -2,6 +2,7 @@ package com.yasinjahantigh.logarhythm.desktop.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -26,6 +27,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -43,6 +45,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
+import com.yasinjahantigh.logarhythm.desktop.playback.DesktopWaveformExtractor
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -56,6 +60,8 @@ fun DesktopWaveformTimeline(
     onSeek: (Long) -> Unit,
     enabled: Boolean = true,
     barHeight: Dp = 42.dp,
+    filePath: String? = null,
+    waveformCacheDir: File? = null,
     modifier: Modifier = Modifier
 ) {
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -73,7 +79,16 @@ fun DesktopWaveformTimeline(
             },
             animationSpec = spring()
         )
-        val amplitudes = remember(trackKey) { desktopWaveformFingerprint(trackKey.hashCode()) }
+        val fallbackAmps = remember(trackKey) { desktopWaveformFingerprint(trackKey.hashCode()) }
+        val realAmps by produceState<FloatArray?>(initialValue = null, filePath) {
+            value = if (!filePath.isNullOrBlank()) {
+                DesktopWaveformExtractor.extract(filePath, waveformCacheDir)
+            } else null
+        }
+        val realBlend by animateFloatAsState(
+            targetValue = if (realAmps != null) 1f else 0f,
+            animationSpec = tween(durationMillis = 260)
+        )
         val activeColor = MaterialTheme.colorScheme.primary
         val idleColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
         val playheadColor = MaterialTheme.colorScheme.onSurface
@@ -165,7 +180,12 @@ fun DesktopWaveformTimeline(
 
                     for (i in 0 until bars) {
                         val x = step * i + step / 2f
-                        val amp = amplitudes[(i * amplitudes.size / bars).coerceIn(0, amplitudes.size - 1)]
+                        val fbAmp = fallbackAmps[(i * fallbackAmps.size / bars).coerceIn(0, fallbackAmps.size - 1)]
+                        val real = realAmps
+                        val amp = if (real != null && real.isNotEmpty()) {
+                            val rAmp = real[(i * real.size / bars).coerceIn(0, real.size - 1)]
+                            fbAmp + (rAmp - fbAmp) * realBlend
+                        } else fbAmp
                         val near = 1f - (abs(x - playX) / (size.width * 0.14f)).coerceIn(0f, 1f)
                         val h = (maxH * amp * (1f + 0.18f * swell * near)).coerceAtMost(size.height)
                         drawRoundRect(

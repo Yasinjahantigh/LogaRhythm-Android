@@ -1,21 +1,55 @@
 # Changelog
 
-## Unreleased
+## 3.0.0 - 2026-12-23
+
+### Downloads & Smart Discovery
+- Added **open-web MP3 discovery** in `PersianWebMusicClient`: queries **Bing RSS** and **DuckDuckGo HTML** concurrently (Persian & English queries), filters/ranks music hosts, extracts direct 320/128 kbps MP3 links with cover art and cleaned titles, and normalizes Persian ZWNJ and Arabic `ي`/`ك` letters.
+- Added cross-source track deduplication (`TrackResultMerger`), moved **JioSaavn** to last-resort fallback in `DownloadSourceRouter`, added `&media=music` + audiobook/chapter filtering in `ItunesClient`, and added origin `Referer` support in `DirectWebDownloader`.
+- Added nested online artist discography browsing from `OnlineTrackDetailSheet`, dedicated `SoundCloudMetadataClient`, improved YouTube Slowed+Reverb lyrics matching with timestamp scaling, and automatic 1:1 square thumbnail cropping.
+- Refreshed Download UI on Android and Desktop: larger square `For You` / `Popular` discovery cards with cover source badges, cleaner result card metadata hierarchy (`artist · duration · album`), VPN/Direct status pill, and pill segmented tabs.
+
+### Home, Library & Stats
+- Added Spotify-style **`This Is [Artist]`** and **`[Artist] Radio`** mixes (`ArtistMixGenerator`) on **Android and Desktop**.
+- Added custom local playlist cover picker/cropper (`PlaylistCoverStore`) and **Bing Images** artist photo search fallback.
+- Added Samsung Music-style **multi-select & bulk delete** across Library and detail screens.
+- Overhauled the Library **Artists** tab with a clean list layout, 56dp avatars, inline filter bar, sorting chips, and a `2+ songs` declutter toggle.
+- Added **lyrics search** across local `.lrc` files and online lyrics.
+- Added detailed per-track play & completion stats (`TrackStatsSheet`) and fixed cross-device **stats deduplication** on Desktop when a phone is reinstalled.
+
+### Settings, Inbox & Sync
+- Rebuilt the Android **Settings hub** with a compact **Profile Hero Card** at the top, inline **Quick Controls** (Inbox, Theme, Language, Floating Lyrics), grouped sections, and color-coded category & sub-menu accents (`LocalSettingsAccentColor`).
+- Added automatic first-open popup dialogs for unread admin **Inbox broadcasts**.
+- Fixed reinstall/login cloud sync race condition on Android & Desktop: `lastAccountSyncAtMs` no longer advances before local library scanning finishes, ensuring favorites, playlists, and Mood/Vibe tags restore cleanly.
+- Improved email login compatibility on client and worker (`LOWER(TRIM(email))` / `LOWER(TRIM(username))`).
+
+### MiniPlayer & Nowruz Wrapped
+- Hid MiniPlayer on Wrapped and Onboarding routes, fixed phantom playback on empty/idle queue restore, and fixed Play/Pause circle & icon centering inside the circular progress ring on both Android and Desktop.
+- Fixed Nowruz Wrapped page 10 top-album track playback, added `MIN_COMMUNITY_LISTENERS = 25` threshold on community stats, and gated all Wrapped entry points (Home, Account/Settings, Android Stats, Desktop Stats) with `JalaliDate.isSeasonalBannerWindow(...)` (`20 Esfand – 15 Farvardin` / `Dec 15 – Jan 15`).
+
+### Desktop Polish
+- Decluttered Desktop sidebar into Primary / Utilities / pinned bottom Settings groups, and reorganized Desktop Settings into 5 clean tabs (`Account`, `Appearance`, `Playback`, `Library`, `Sync & About`).
+- Added Windows in-app updater checking GitHub releases with download progress and installer launch.
+
+### Admin Studio & Backend
+- Rebuilt `/admin` as an Obsidian Studio bilingual (فارسی RTL / English LTR) panel with Jalali (default) and Gregorian calendars, Telegram 2FA login (with optional `ADMIN_RECOVERY_CODE` fallback), CSRF-protected sessions, active session management, and strict CSP/noindex headers.
+- Replaced per-crash Telegram spam with D1 crash grouping (fingerprint dedup + regression detection), bulk deletion (`fixed`, `ignored`, `all`), Shake bug reports & suggestions triage, worker 5xx error logs, configurable Telegram notification toggles, and a daily digest cron.
+- Added a full Lyrics Studio: user contributions now enter a moderation queue first (with LCS diff, LRC timestamp shifting/sorting/validation, approve & lock, and an off-by-default `lyrics_auto_approve` toggle), plus user lyric requests (`POST /lyrics/request`), missing-lyrics Gap Radar, and machine pipeline endpoints.
+- Weekly listening data is now kept permanently for Nowruz Wrapped (`GET /wrapped/community`), with redacted NDJSON/CSV exports and `tools/admin-backup.py` for incremental local SQLite backups.
+
+### Nowruz Wrapped & Lyrics Requests
+- Added local, offline-first **Nowruz / Yearly Wrapped** animated stories on Android and desktop (works for every listener without opt-in consent), with first-open Jalali/Gregorian and language chooser, 12 motion-crafted chapters, optional isolated soundtrack on Android, and shareable summary posters.
+- Added a **Request lyrics for this song** action in the lyrics empty state on Android and desktop.
 
 ### Lyrics
-- **Community lyrics are now the primary source.** Cloudflare-stored community and synced lyrics are queried in parallel with web providers and win whenever they pass the same confidence and duration checks; providers remain the fallback. The candidate list also surfaces community entries first.
+- **Web-provider synced lyrics take priority.** Confidently synced lyrics from web providers now outrank community lyrics, including synced community entries. Community lyrics are still queried in parallel and are used as a fallback when providers have no synced match or fail; the candidate list shows provider synced entries before community entries.
 - **More of your work is shared.** Manual, clipboard, imported, candidate-selected, on-device transcribed, and locally aligned lyrics are contributed anonymously when Community Lyrics Sharing is enabled, so a sync done by one listener helps everyone else. The worker keeps the best entry (synced over plain, never a shorter downgrade) and mirrors the exact winning copy to both D1 and KV.
 - The worker now detects synced lyrics from real LRC timestamps instead of trusting the client flag, and community metadata that does not match the requested song/duration is rejected.
 - Desktop now contributes lyrics chosen or generated on-device and includes community entries in "find others" searches. Android candidate selection now contributes too.
-- **On-device sync accuracy:** timing guidance is now only a tie-breaker instead of forcing lyrics onto a uniform timeline, low-confidence word matches keep their real position, and unmatched lines use the measured line stride instead of stretching to the song end over instrumental outros. Android PCM extraction now tracks the decoder's actual output sample rate and streams the resampler without per-buffer loss, preventing timestamps from drifting late in long tracks.
+- **On-device sync accuracy:** timing guidance is now only a tie-breaker instead of forcing lyrics onto a uniform timeline, low-confidence word matches keep their real position, and unmatched lines use the measured line stride instead of stretching to the song end over instrumental outros. Fixed `AntiAliasedStreamingResampler` floating-point drift using exact integer output indexing so timestamps stay aligned on long tracks.
+- **Approximate sync instead of a dead end:** when TinyASR mishears too many words, lines without a lexical match are placed from the transcript's vocal-activity timeline (skipping instrumental gaps), Persian homophone spellings match phonetically, and usable low-confidence alignments are saved as approximate with a note pointing to tap-to-sync or the LRC editor. Section headers and website metadata are stripped from synced output, and repeated choruses reuse the timing of the recognised occurrence.
 
 ### Library
 - The Library empty state and **Settings → Library** now show the supported audio formats (MP3, M4A, AAC, FLAC, WAV, OGG, Opus), on Android and desktop.
-
-### Desktop
-- In-app desktop updater (Windows): checks GitHub releases, shows release notes and download progress, and launches the downloaded installer.
-
-## 3.0.0 - 2026-12-10
 
 ### Recommendations
 - Android and desktop now share one listening model (`PlaySession`): it counts only the time you actually listened (pauses and buffering don't count), marks a track finished when you reach the end, and remembers why it stopped and where the play started. Your existing play/skip stats are untouched.
@@ -31,7 +65,7 @@
 ### Desktop App (Windows & Linux)
 - New native desktop player built with Compose Multiplatform, sharing a new `shared-core` module with Android (lyrics engine, tag writers, sync client, download routing, smart mixes)
 - Plays MP3, FLAC, M4A, AAC, OGG, Opus, and WAV with crossfade, 0.5–2.0× speed, sleep timer, and a waveform seek bar
-- Sidebar navigation (Home, Library, Smart Mixes, Stats, Downloads, Sync & Jam, Settings), full player with lyrics/queue panel, Ambient Karaoke full-screen mode, and a tag editor
+- Sidebar navigation (Home, Library, Smart Mixes, Stats, Downloads, Sync & Jam, Settings), full player with lyrics/queue panel, full-screen Ambient Lyrics mode, and a tag editor
 - Floating always-on-top mini player and a separate floating lyrics window, system tray controls, keyboard shortcuts, and Windows taskbar media buttons with progress
 - Built-in downloader (Radio Javan, Deezer, Saavn, iTunes previews, YouTube/SoundCloud/Bandcamp via auto-managed `yt-dlp`, direct URLs) with automatic tags and artwork
 - Full English and Persian (RTL) UI, 10 theme presets, album-art dynamic colors, OLED black, and 7 font pairings

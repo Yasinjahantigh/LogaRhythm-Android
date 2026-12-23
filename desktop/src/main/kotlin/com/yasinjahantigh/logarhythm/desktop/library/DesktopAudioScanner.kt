@@ -25,7 +25,8 @@ class DesktopAudioScanner(private val paths: DesktopPaths) {
         excludedFolders: Set<String> = emptySet(),
         folderWhitelistMode: Boolean = false,
         whitelistedFolders: Set<String> = emptySet(),
-        minTrackDurationSec: Int = 0
+        minTrackDurationSec: Int = 0,
+        existingTracksByPath: Map<String, Track> = emptyMap()
     ): DesktopAudioScanResult = withContext(Dispatchers.IO) {
         val seenPaths = HashSet<String>()
         val results = ArrayList<ScannedTrackRecord>()
@@ -72,12 +73,40 @@ class DesktopAudioScanner(private val paths: DesktopPaths) {
                     }
                     if (!seenPaths.add(canonical)) return@forEach
                     val isDl = downloadRoot != null && isUnderAnyPath(canonical, setOf(downloadRoot), ignoreCase)
-                    val record = scanSingleFile(file, isDownloaded = isDl)
+                    val lookupKey = if (ignoreCase) canonical.lowercase() else canonical
+                    val existing = existingTracksByPath[lookupKey]
+                    val modifiedSec = (file.lastModified() / 1000L).coerceAtLeast(0L)
+                    val record = if (
+                        existing != null &&
+                        existing.dateModified == modifiedSec &&
+                        existing.durationMs > 0L &&
+                        isExistingArtworkPresent(existing.artworkUri)
+                    ) {
+                        ScannedTrackRecord(
+                            track = existing,
+                            embeddedLyrics = null,
+                            isDownloaded = isDl
+                        )
+                    } else {
+                        scanSingleFile(file, isDownloaded = isDl)
+                    }
                     if (minDurMs > 0L && record.track.durationMs in 1L until minDurMs) return@forEach
                     results.add(record)
                 }
         }
         DesktopAudioScanResult(results.sortedBy { it.track.title.lowercase() }, unavailableRoots)
+    }
+
+    private fun isExistingArtworkPresent(artworkUri: String?): Boolean {
+        if (artworkUri.isNullOrBlank()) return true
+        return runCatching {
+            val file = if (artworkUri.startsWith("file:", ignoreCase = true)) {
+                File(java.net.URI(artworkUri))
+            } else {
+                File(artworkUri)
+            }
+            file.isFile
+        }.getOrDefault(false)
     }
 
     private fun isUnderAnyPath(candidate: String, roots: Set<String>, ignoreCase: Boolean): Boolean {

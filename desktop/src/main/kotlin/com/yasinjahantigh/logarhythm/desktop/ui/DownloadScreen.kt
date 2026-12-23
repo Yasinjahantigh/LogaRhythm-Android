@@ -45,6 +45,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -103,6 +104,7 @@ fun DownloadScreen(
     var historyStatusFilter by remember { mutableStateOf<DownloadStatus?>(null) }
     var isSearching by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<DownloadSearchResult>>(emptyList()) }
+    var searchError by remember { mutableStateOf<String?>(null) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var spotifyUrl by remember { mutableStateOf("") }
 
@@ -121,12 +123,19 @@ fun DownloadScreen(
             return
         }
         searchJob?.cancel()
+        searchError = null
         isSearching = true
         searchJob = scope.launch {
             try {
                 container.downloadManager.searchFlow(raw, selectedSource).collect { outcome ->
-                    searchResults = outcome.results.filter { it.kind == DownloadResultKind.TRACK }
-                    if (outcome.isFinal) isSearching = false
+                    val tracksOnly = outcome.results.filter { it.kind == DownloadResultKind.TRACK }
+                    searchResults = tracksOnly
+                    if (outcome.isFinal) {
+                        isSearching = false
+                        searchError = if (tracksOnly.isEmpty() && outcome.failure != null) {
+                            outcome.failure!!.name.replace('_', ' ')
+                        } else null
+                    }
                 }
             } finally {
                 isSearching = false
@@ -269,11 +278,13 @@ fun DownloadScreen(
                             label = { Text(strings.sourceAll) }
                         )
                         listOf(
-                            DownloadSource.RADIOJAVAN to "RadioJavan",
-                            DownloadSource.SAAVN to "JioSaavn",
                             DownloadSource.ITUNES to "iTunes",
                             DownloadSource.DEEZER to "Deezer",
-                            DownloadSource.YOUTUBE to "YouTube"
+                            DownloadSource.RADIOJAVAN to "RadioJavan",
+                            DownloadSource.PERSIAN_WEB to "Iranian / Web",
+                            DownloadSource.YOUTUBE to "YouTube",
+                            DownloadSource.SOUNDCLOUD to "SoundCloud",
+                            DownloadSource.SAAVN to "JioSaavn"
                         ).forEach { (src, label) ->
                             FilterChip(
                                 selected = selectedSource == src,
@@ -287,11 +298,42 @@ fun DownloadScreen(
                 Spacer(Modifier.height(12.dp))
 
                 if (searchResults.isEmpty() && !isSearching) {
-                    DesktopEmptyStateCard(
-                        icon = Icons.Filled.CloudDownload,
-                        title = strings.searchOnline,
-                        body = strings.emptyDownloadSearch
-                    )
+                    if (searchError != null) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = searchError!!,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    Text(
+                                        text = strings.emptyDownloadSearch,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Button(onClick = { runSearch() }) {
+                                    Text(strings.retry)
+                                }
+                            }
+                        }
+                    } else {
+                        DesktopEmptyStateCard(
+                            icon = Icons.Filled.CloudDownload,
+                            title = strings.searchOnline,
+                            body = strings.emptyDownloadSearch
+                        )
+                    }
                 } else {
                     LazyColumn(
                         contentPadding = PaddingValues(bottom = 24.dp),
@@ -592,38 +634,56 @@ private fun SearchResultCard(
     val strings = LocalDesktopStrings.current
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.34f))
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             DesktopArtwork(
                 container = container,
                 uriOrPath = result.thumbnailUrl,
                 contentDescription = result.title,
-                modifier = Modifier.size(50.dp),
-                shape = MaterialTheme.shapes.extraSmall,
+                modifier = Modifier.size(56.dp),
+                shape = RoundedCornerShape(12.dp),
                 maxDimPx = DesktopArtworkLoader.SizeBucket.THUMB.maxDimPx
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(result.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
-                    text = listOfNotNull(
-                        result.artist.takeIf { it.isNotBlank() },
-                        result.album.takeIf { it.isNotBlank() }
-                    ).joinToString(" • ").ifBlank { result.source.raw.uppercase() },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    result.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val subtitle = listOfNotNull(
+                    result.artist.takeIf { it.isNotBlank() },
+                    result.album.takeIf { it.isNotBlank() && !it.equals(result.title, ignoreCase = true) },
+                    formatDurationMs(result.durationMs).takeIf { result.durationMs > 0L }
+                ).joinToString(" · ")
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            AssistChip(onClick = {}, label = { Text(result.source.raw.uppercase()) })
-            if (result.durationMs > 0L) {
-                Text(formatDurationMs(result.durationMs), style = MaterialTheme.typography.labelMedium)
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            ) {
+                Text(
+                    text = result.source.raw.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
             }
             Button(onClick = onDownload) {
                 Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp))

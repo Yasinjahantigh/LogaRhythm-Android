@@ -25,7 +25,8 @@ class MetadataResolver @Inject constructor(
     private val deezer: DeezerClient,
     private val itunes: ItunesClient,
     private val musicBrainz: MusicBrainzClient,
-    private val radioJavan: RadioJavanClient
+    private val radioJavan: RadioJavanClient,
+    private val soundCloud: SoundCloudMetadataClient? = null
 ) {
 
     data class Resolved(
@@ -95,20 +96,32 @@ class MetadataResolver @Inject constructor(
             rjResult = resolveFromRadioJavan(lookupTitle, cleanArtistQuery, durationMs)
         }
 
+        // SoundCloud fallback for remixes, Slowed & Reverb, underground/Persian rap, or missing covers.
+        val scResult = if (soundCloud != null && (artwork == null || (deezerResult == null && itunesResult == null && rjResult == null))) {
+            bestEffort(SOUNDCLOUD_TIMEOUT_MS) {
+                soundCloud.search(lookupTitle, cleanArtistQuery, durationMs)
+            }
+        } else null
+
         if (artwork == null) {
             artwork = rjResult?.thumbnailUrl?.takeIf { it.startsWith("http") }
+                ?: scResult?.artworkUrl?.takeIf { it.startsWith("http") }
+        }
+        if (genre == null && !scResult?.genre.isNullOrBlank()) {
+            genre = MetadataNormalizer.canonicalizeGenre(scResult!!.genre!!, "").takeIf(String::isNotEmpty)
         }
 
         Resolved(
-            title = DownloadMetadataMerge.pick(deezerResult?.title, itunesResult?.title, rjResult?.title, title),
+            title = DownloadMetadataMerge.pick(deezerResult?.title, itunesResult?.title, rjResult?.title, scResult?.title, title),
             artist = if (replaceArtist) {
-                DownloadMetadataMerge.pick(deezerResult?.artist, itunesResult?.artist, rjResult?.artist, artist)
+                DownloadMetadataMerge.pick(deezerResult?.artist, itunesResult?.artist, rjResult?.artist, scResult?.artist, artist)
             } else {
                 DownloadMetadataMerge.preferSourceArtist(
                     artist,
                     deezerResult?.artist,
                     itunesResult?.artist,
-                    rjResult?.artist
+                    rjResult?.artist,
+                    scResult?.artist
                 )
             },
             album = DownloadMetadataMerge.pick(album),
@@ -174,5 +187,6 @@ class MetadataResolver @Inject constructor(
         const val ITUNES_TIMEOUT_MS = 6_000L
         const val MUSICBRAINZ_TIMEOUT_MS = 8_000L
         const val RADIOJAVAN_TIMEOUT_MS = 6_000L
+        const val SOUNDCLOUD_TIMEOUT_MS = 6_000L
     }
 }

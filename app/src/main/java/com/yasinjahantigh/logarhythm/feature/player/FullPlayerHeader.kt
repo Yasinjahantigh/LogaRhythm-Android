@@ -102,13 +102,13 @@ fun FullPlayerHeader(
     ) {
         IconButton(
             onClick = onCollapse,
-            modifier = Modifier.size(48.dp).testTag("collapse_player_button")
+            modifier = Modifier.size(42.dp).testTag("collapse_player_button")
         ) {
             Icon(
                 imageVector = Icons.Default.KeyboardArrowDown,
                 contentDescription = stringResource(R.string.cd_collapse_player),
                 tint = scheme.onSurface,
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(28.dp)
             )
         }
 
@@ -123,11 +123,15 @@ fun FullPlayerHeader(
                         Modifier
                     }
                 )
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (showNextInHeader && !nextTrackTitle.isNullOrBlank()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
                     ArtworkImage(
                         uri = nextTrackArtworkUri,
                         fallbackKey = nextTrackTitle,
@@ -144,12 +148,15 @@ fun FullPlayerHeader(
                         color = scheme.onSurface.copy(alpha = 0.86f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.basicMarquee(
-                            iterations = Int.MAX_VALUE,
-                            initialDelayMillis = 2000,
-                            spacing = MarqueeSpacing(36.dp),
-                            velocity = 26.dp
-                        )
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(horizontal = 2.dp)
+                            .basicMarquee(
+                                iterations = Int.MAX_VALUE,
+                                initialDelayMillis = 2000,
+                                spacing = MarqueeSpacing(36.dp),
+                                velocity = 26.dp
+                            )
                     )
                 }
             } else {
@@ -184,20 +191,20 @@ fun FullPlayerHeader(
             if (onToggleFloatingMode != null) {
                 IconButton(
                     onClick = onToggleFloatingMode,
-                    modifier = Modifier.size(48.dp).testTag("player_floating_mode_button")
+                    modifier = Modifier.size(42.dp).testTag("player_floating_mode_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.PictureInPictureAlt,
                         contentDescription = stringResource(R.string.floating_lyrics_action),
                         tint = if (isFloatingModeActive) scheme.primary else scheme.onSurface.copy(alpha = 0.80f),
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
             Box {
                 IconButton(
                     onClick = { showMoreMenu = true },
-                    modifier = Modifier.size(48.dp).testTag("player_more_options_button")
+                    modifier = Modifier.size(42.dp).testTag("player_more_options_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,

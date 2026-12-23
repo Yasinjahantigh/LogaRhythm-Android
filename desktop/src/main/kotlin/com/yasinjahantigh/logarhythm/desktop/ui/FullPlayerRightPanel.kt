@@ -7,6 +7,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,12 +34,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
@@ -43,6 +51,8 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -57,22 +67,36 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 import com.yasinjahantigh.logarhythm.desktop.DesktopAppContainer
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopArtworkLoader
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopSettings
@@ -129,6 +153,7 @@ fun RowScope.FullPlayerRightPanel(
 ) {
     val scope = rememberCoroutineScope()
     var showClearQueueConfirm by remember { mutableStateOf(false) }
+    var showLrcEditorDialog by remember { mutableStateOf(false) }
     var lyricsSyncPrompt by remember { mutableStateOf<LyricsSyncPrompt?>(null) }
     val lyricsSyncPromptPolicy = remember { LyricsSyncPromptPolicy() }
 
@@ -288,7 +313,38 @@ fun RowScope.FullPlayerRightPanel(
                                 modifier = Modifier.testTag("desktop_lyrics_sync_message")
                             )
                         }
+                        if (lyricsTargetId == localTrack.id && lyr != null && !lyr.isEmpty) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { showLrcEditorDialog = true },
+                                modifier = Modifier.testTag("desktop_lyrics_edit_timings_button")
+                            ) {
+                                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.lyricsEditTimings)
+                            }
+                        }
                         Spacer(Modifier.height(10.dp))
+                    }
+
+                    if (showLrcEditorDialog && !isRemoteConnect && localTrack != null && lyricsTargetId == localTrack.id && lyr != null && !lyr.isEmpty) {
+                        DesktopLrcEditorDialog(
+                            strings = strings,
+                            lyrics = lyr,
+                            positionMsFlow = container.playbackController.positionMs,
+                            durationMsFlow = container.playbackController.durationMs,
+                            isPlayingFlow = container.playbackController.isPlaying,
+                            playbackSpeedFlow = container.playbackController.playbackSpeed,
+                            onTogglePlayPause = { container.playbackController.togglePlayPause() },
+                            onSeekTo = { container.playbackController.seekTo(it) },
+                            onSetPlaybackSpeed = { container.playbackController.setPlaybackSpeed(it) },
+                            onSaveLines = { edited ->
+                                scope.launch {
+                                    container.lyricsManager.saveTimestampedLines(localTrack, edited)
+                                }
+                            },
+                            onDismiss = { showLrcEditorDialog = false }
+                        )
                     }
 
                     if (lyricsTargetId != null && ((lyr != null && lyr.isSynced) || lyricsState.candidates.size > 1)) {
@@ -404,6 +460,37 @@ fun RowScope.FullPlayerRightPanel(
                                     style = MaterialTheme.typography.titleMedium,
                                     color = Color.White.copy(alpha = 0.75f)
                                 )
+                                val reqTrack = localTrack
+                                val deskSettings by container.settingsStore.settings.collectAsState()
+                                if (reqTrack != null && deskSettings.lyricsCrowdsourceEnabled) {
+                                    val reqKey = com.yasinjahantigh.logarhythm.domain.sync.TrackKeyNormalizer.titleKey(reqTrack.artist, reqTrack.title)
+                                    val alreadyReq = reqKey in deskSettings.lyricsRequestedKeys
+                                    var reqSent by remember(reqKey, alreadyReq) { mutableStateOf(alreadyReq) }
+                                    var reqLoading by remember(reqKey) { mutableStateOf(false) }
+                                    val reqScope = rememberCoroutineScope()
+                                    if (reqSent) {
+                                        Text(
+                                            text = strings.requestLyricsSent,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = ambientColor
+                                        )
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (reqLoading) return@OutlinedButton
+                                                reqLoading = true
+                                                reqScope.launch {
+                                                    val res = container.lyricsManager.requestLyrics(reqTrack)
+                                                    reqLoading = false
+                                                    if (res.isSuccess) reqSent = true
+                                                }
+                                            },
+                                            enabled = !reqLoading
+                                        ) {
+                                            Text(strings.requestLyricsBtn)
+                                        }
+                                    }
+                                }
                             }
                         }
                     } else if (lyr.isSynced && lyr.lines.isNotEmpty()) {
@@ -618,12 +705,26 @@ fun RowScope.FullPlayerRightPanel(
                                     label = { Text(strings.autoDownloadJamNext, style = MaterialTheme.typography.labelSmall) }
                                 )
                             }
+                            val density = LocalDensity.current
+                            val estRowPx = remember(density) { with(density) { 62.dp.toPx() } }
+                            var draggingFromIdx by remember { mutableIntStateOf(-1) }
+                            var draggingTargetIdx by remember { mutableIntStateOf(-1) }
+                            var draggingOffsetY by remember { mutableFloatStateOf(0f) }
+
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 itemsIndexed(queue, key = { idx, t -> "lq_${idx}_${t.id}" }) { idx, qTrack ->
                                     val isCur = idx == currentIndex
+                                    val isDraggingThis = draggingFromIdx == idx
+                                    val rowInteraction = remember { MutableInteractionSource() }
+                                    val isRowHovered by rowInteraction.collectIsHoveredAsState()
+                                    var rowMenuExpanded by remember { mutableStateOf(false) }
+                                    var rowMenuOffset by remember { mutableStateOf(DpOffset.Zero) }
+                                    var rowSize by remember { mutableStateOf(IntSize.Zero) }
+                                    val latestIdx by rememberUpdatedState(idx)
+                                    val latestQueueSize by rememberUpdatedState(queue.size)
                                     val missingPeerName = remember(qTrack.id, peerKeySets) {
                                         if (!isPaired || peerKeySets.isEmpty()) null
                                         else {
@@ -631,83 +732,209 @@ fun RowScope.FullPlayerRightPanel(
                                             peerKeySets.firstOrNull { (_, keys) -> key !in keys }?.first
                                         }
                                     }
-                                    Surface(
-                                        shape = MaterialTheme.shapes.small,
-                                        color = if (isCur) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color.Transparent,
+                                    val rowBg by animateColorAsState(
+                                        when {
+                                            isDraggingThis -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                            isCur -> MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                            isRowHovered -> Color.White.copy(alpha = 0.08f)
+                                            else -> Color.Transparent
+                                        }
+                                    )
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(MaterialTheme.shapes.small)
-                                            .clickable { container.playbackController.play(queue, idx) }
+                                            .zIndex(if (isDraggingThis) 1f else 0f)
+                                            .graphicsLayer {
+                                                translationY = if (isDraggingThis) draggingOffsetY else 0f
+                                            }
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                        ) {
-                                            Text(
-                                                text = "${idx + 1}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (isCur) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.6f),
-                                                modifier = Modifier.width(24.dp)
+                                        if (draggingFromIdx >= 0 && draggingTargetIdx == idx && draggingTargetIdx < draggingFromIdx) {
+                                            Box(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .height(2.dp)
+                                                    .align(Alignment.TopCenter)
+                                                    .background(MaterialTheme.colorScheme.primary)
                                             )
-                                            DesktopArtwork(
-                                                container = container,
-                                                uriOrPath = qTrack.artworkUri,
-                                                contentDescription = qTrack.title,
-                                                modifier = Modifier.size(42.dp),
-                                                shape = MaterialTheme.shapes.extraSmall,
-                                                iconSize = 18.dp,
-                                                maxDimPx = DesktopArtworkLoader.SizeBucket.THUMB.maxDimPx
-                                            )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    qTrack.title,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (isCur) MaterialTheme.colorScheme.primary else Color.White,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    Text(
-                                                        qTrack.artist,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = Color.White.copy(alpha = 0.68f),
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    if (missingPeerName != null) {
-                                                        Surface(
-                                                            shape = DesktopRadii.pill,
-                                                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.28f)
-                                                        ) {
-                                                            Row(
-                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                                            ) {
-                                                                Icon(Icons.Filled.WarningAmber, null, tint = Color.White, modifier = Modifier.size(11.dp))
-                                                                Text(
-                                                                    strings.notOnPeerBadge(missingPeerName),
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    color = Color.White
-                                                                )
+                                        }
+                                        Surface(
+                                            shape = MaterialTheme.shapes.small,
+                                            color = rowBg,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onSizeChanged { rowSize = it }
+                                                .clip(MaterialTheme.shapes.small)
+                                                .hoverable(rowInteraction)
+                                                .pointerHoverIcon(PointerIcon.Hand)
+                                                .pointerInput(qTrack.id, idx) {
+                                                    awaitPointerEventScope {
+                                                        while (true) {
+                                                            val event = awaitPointerEvent()
+                                                            if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                                                val pos = event.changes.firstOrNull()?.position
+                                                                event.changes.forEach { it.consume() }
+                                                                rowMenuOffset = if (pos != null && rowSize.height > 0) {
+                                                                    with(density) {
+                                                                        DpOffset(pos.x.toDp(), (pos.y - rowSize.height).toDp())
+                                                                    }
+                                                                } else DpOffset.Zero
+                                                                rowMenuExpanded = true
                                                             }
                                                         }
                                                     }
                                                 }
-                                            }
-                                            Text(formatDurationMs(qTrack.durationMs), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.7f))
-                                            DesktopTooltip(text = strings.delete) {
-                                                IconButton(
-                                                    onClick = { container.playbackController.removeFromQueue(idx) },
-                                                    modifier = Modifier.size(34.dp)
-                                                ) {
-                                                    Icon(Icons.Filled.Close, contentDescription = strings.delete, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(17.dp))
+                                                .clickable { container.playbackController.play(queue, idx) }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.DragIndicator,
+                                                    contentDescription = null,
+                                                    tint = if (isDraggingThis || isRowHovered) Color.White.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.35f),
+                                                    modifier = Modifier
+                                                        .size(20.dp)
+                                                        .pointerHoverIcon(PointerIcon.Hand)
+                                                        .pointerInput(Unit) {
+                                                            detectVerticalDragGestures(
+                                                                onDragStart = {
+                                                                    draggingFromIdx = latestIdx
+                                                                    draggingTargetIdx = latestIdx
+                                                                    draggingOffsetY = 0f
+                                                                },
+                                                                onDragEnd = {
+                                                                    val from = draggingFromIdx
+                                                                    val target = draggingTargetIdx
+                                                                    draggingFromIdx = -1
+                                                                    draggingTargetIdx = -1
+                                                                    draggingOffsetY = 0f
+                                                                    if (from >= 0 && target >= 0 && from != target) {
+                                                                        container.playbackController.moveQueueItem(from, target)
+                                                                    }
+                                                                },
+                                                                onDragCancel = {
+                                                                    draggingFromIdx = -1
+                                                                    draggingTargetIdx = -1
+                                                                    draggingOffsetY = 0f
+                                                                },
+                                                                onVerticalDrag = { change, dragAmount ->
+                                                                    change.consume()
+                                                                    draggingOffsetY += dragAmount
+                                                                    val maxIdx = (latestQueueSize - 1).coerceAtLeast(0)
+                                                                    draggingTargetIdx = (draggingFromIdx + (draggingOffsetY / estRowPx).roundToInt())
+                                                                        .coerceIn(0, maxIdx)
+                                                                }
+                                                            )
+                                                        }
+                                                )
+                                                Text(
+                                                    text = "${idx + 1}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (isCur) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.6f),
+                                                    modifier = Modifier.width(22.dp)
+                                                )
+                                                DesktopArtwork(
+                                                    container = container,
+                                                    uriOrPath = qTrack.artworkUri,
+                                                    contentDescription = qTrack.title,
+                                                    modifier = Modifier.size(42.dp),
+                                                    shape = MaterialTheme.shapes.extraSmall,
+                                                    iconSize = 18.dp,
+                                                    maxDimPx = DesktopArtworkLoader.SizeBucket.THUMB.maxDimPx
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        qTrack.title,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (isCur) MaterialTheme.colorScheme.primary else Color.White,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        Text(
+                                                            qTrack.artist,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = Color.White.copy(alpha = 0.68f),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        if (missingPeerName != null) {
+                                                            Surface(
+                                                                shape = DesktopRadii.pill,
+                                                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.28f)
+                                                            ) {
+                                                                Row(
+                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                                ) {
+                                                                    Icon(Icons.Filled.WarningAmber, null, tint = Color.White, modifier = Modifier.size(11.dp))
+                                                                    Text(
+                                                                        strings.notOnPeerBadge(missingPeerName),
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = Color.White
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
+                                                Text(formatDurationMs(qTrack.durationMs), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.7f))
+                                                DesktopTooltip(text = strings.delete) {
+                                                    IconButton(
+                                                        onClick = { container.playbackController.removeFromQueue(idx) },
+                                                        modifier = Modifier.size(34.dp)
+                                                    ) {
+                                                        Icon(Icons.Filled.Close, contentDescription = strings.delete, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(17.dp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (draggingFromIdx >= 0 && draggingTargetIdx == idx && draggingTargetIdx > draggingFromIdx) {
+                                            Box(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .height(2.dp)
+                                                    .align(Alignment.BottomCenter)
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                            )
+                                        }
+                                        if (rowMenuExpanded) {
+                                            DropdownMenu(
+                                                expanded = true,
+                                                offset = rowMenuOffset,
+                                                onDismissRequest = { rowMenuExpanded = false }
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text(strings.play) },
+                                                    leadingIcon = { Icon(Icons.Filled.PlayArrow, null) },
+                                                    onClick = {
+                                                        rowMenuExpanded = false
+                                                        container.playbackController.play(queue, idx)
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text(strings.playNextInQueue) },
+                                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null) },
+                                                    onClick = {
+                                                        rowMenuExpanded = false
+                                                        container.playbackController.playNextInQueue(qTrack)
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text(strings.delete) },
+                                                    leadingIcon = { Icon(Icons.Filled.Close, null) },
+                                                    onClick = {
+                                                        rowMenuExpanded = false
+                                                        container.playbackController.removeFromQueue(idx)
+                                                    }
+                                                )
                                             }
                                         }
                                     }

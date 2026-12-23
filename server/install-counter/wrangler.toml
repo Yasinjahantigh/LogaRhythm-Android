@@ -22,11 +22,16 @@ binding = "DB"
 database_name = "logarhythm-db"
 database_id = "32b94066-8858-4c42-b89f-8d502ccb10ec"
 
-# Daily retention job (recommendation interactions kept at most 365 days)
+# Build admin UI assets into src/admin/ui.generated.js before deploy
+[build]
+command = "node scripts/build-admin-ui.mjs"
+
+# Daily retention & Telegram digest job (weekly listening data is kept permanently)
 [triggers]
 crons = ["23 3 * * *"]
 
 # Required Cloudflare Secrets (configure via `wrangler secret put <NAME>`):
-#   TELEGRAM_BOT_TOKEN  - Bot token from @BotFather for crash, shake, feedback & weekly alerts
+#   TELEGRAM_BOT_TOKEN  - Bot token from @BotFather for 2FA codes, shake reports, suggestions & daily digest
 #   TELEGRAM_CHAT_ID    - Target chat/user/channel ID for receiving notifications
-#   ADMIN_TOKEN         - Bearer / X-Admin-Token secret for GET /admin/* endpoints
+#   ADMIN_TOKEN         - Primary admin secret for /admin login & machine Bearer endpoints
+#   ADMIN_RECOVERY_CODE - Optional emergency 2FA fallback code if Telegram is unreachable

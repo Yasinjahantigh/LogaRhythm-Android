@@ -14,5 +14,8 @@ data class TrackStatQueryResult(
     val genre: String = "",
     val dateAdded: Long = 0L,
     val playCount: Int,
-    val totalListenedMs: Long
+    val totalListenedMs: Long,
+    val completedCount: Int = 0,
+    val skippedCount: Int = 0,
+    val lastPlayedAt: Long = 0L
 )

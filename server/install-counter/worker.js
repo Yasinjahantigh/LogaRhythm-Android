@@ -1,4 +1,4 @@
-/**
+﻿/**
  * LogaRhythm backend worker (Cloudflare Worker + KV + Telegram Bot notifications).
  *
  * Routes:
@@ -26,183 +26,190 @@
  *   GET  /                  Minimal public install counter dashboard
  */
 
-const MAX_BODY_SMALL = 4096;
-const MAX_BODY_REPORT = 24576;
-const MAX_BODY_LYRICS = 40960;
-const MAX_LYRICS_CHARS = 32000;
-const LYRICS_RATE_LIMIT_PER_HOUR = 30;
-const MAX_FIELD = 64;
-const DAY_MS = 24 * 60 * 60 * 1000;
-const TTL_30_DAYS = 30 * 24 * 60 * 60;
-const TTL_90_DAYS = 90 * 24 * 60 * 60;
+import {
+  DAY_MS,
+  MAX_BODY_SMALL,
+  MAX_FIELD,
+  CORS,
+  json,
+  parseBody,
+  field,
+  randomHex,
+  sha256Hex,
+  timingSafeEqual,
+  extractBearer
+} from "./src/lib/http.js";
+import { ensureD1Schema } from "./src/db/schema.js";
+import { handleHit, computeStats } from "./src/installs.js";
+import { submitCrash, submitReport, submitFeedback, logWorkerError } from "./src/diagnostics.js";
+import { handleLyricsContribute, handleLyricsLookup, handleLyricsRequest } from "./src/lyrics.js";
+import { submitWeeklyListening, handleCommunityWrapped } from "./src/listening.js";
+import { handleGetInbox, handleInboxReply, handleInboxVote, handleInboxRead } from "./src/inbox.js";
+import {
+  handleAccountCreate,
+  handleAccountDelete,
+  handleAccountLogin,
+  handleAccountLogout,
+  handleAccountMe,
+  handleAccountPasswordChange,
+  handleAccountProfileUpdate,
+  handleAccountQuickLoginClaim,
+  handleAccountQuickLoginStart,
+  handleAccountRecover,
+  handleAccountRegister,
+  handleAccountResetComplete,
+  handleAccountResetRequest,
+  handleAccountRevokeDevice,
+  handleAccountRotateRecovery
+} from "./src/accounts.js";
+import { ADMIN_HTML_HEADERS, isMachineBearerPath, verifyBearerAdmin } from "./src/admin/auth.js";
+import { handleAdminApi, runScheduledMaintenance } from "./src/admin/api.js";
+import { ADMIN_CSS, ADMIN_HTML, ADMIN_JS } from "./src/admin/ui.generated.js";
 
-const MAX_BODY_RECO = 262144;
 const RECO_MAX_EVENTS = 200;
+const MAX_BODY_RECO = 262144;
 const RECO_RATE_LIMIT_PER_HOUR = 120;
 const RECO_RETENTION_DAYS = 365;
 const RECO_MIN_TRACK_CONTRIBUTORS = 5;
 
-const CORS = {
-  "access-control-allow-origin": "*",
-  "access-control-allow-methods": "GET, POST, OPTIONS",
-  "access-control-allow-headers": "content-type, authorization, x-admin-token"
-};
-
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
-
-    if (url.pathname === "/hit" && request.method === "POST") return hit(request, env);
-    if (url.pathname === "/stats" && request.method === "GET") return stats(env);
-    if (url.pathname === "/badge" && request.method === "GET") return badge(env);
-    if (url.pathname === "/releases" && request.method === "GET") return releases(url);
-    if (url.pathname === "/crash" && request.method === "POST") return submitCrash(request, env);
-    if (url.pathname === "/report" && request.method === "POST") return submitReport(request, env);
-    if (url.pathname === "/feedback" && request.method === "POST") return submitFeedback(request, env);
-    if (url.pathname === "/listening-weekly" && request.method === "POST") return submitWeeklyListening(request, env);
-
-    if (url.pathname === "/sync/pair" && request.method === "POST") return handleSyncPair(request, env);
-    if (url.pathname === "/sync/push" && request.method === "POST") return handleSyncPush(request, env);
-    if (url.pathname === "/sync/pull" && request.method === "GET") return handleSyncPull(url, request, env);
-    if (url.pathname === "/sync/jam" && request.method === "POST") return handleSyncJamPost(request, env);
-    if (url.pathname === "/sync/jam" && request.method === "GET") return handleSyncJamGet(url, request, env);
-    if (url.pathname === "/sync/command" && request.method === "POST") return handleSyncCommand(request, env);
-    if (url.pathname === "/sync/command/ack" && request.method === "POST") return handleSyncCommandAck(request, env);
-    if (url.pathname === "/sync/cursor/ack" && request.method === "POST") return handleSyncCursorAck(request, env);
-
-    if (url.pathname === "/spotify/playlist" && request.method === "GET") return handleSpotifyPlaylist(url, env);
-    if (url.pathname === "/lyrics/contribute" && request.method === "POST") return handleLyricsContribute(request, env);
-    if (url.pathname === "/lyrics/lookup" && request.method === "GET") return handleLyricsLookup(url, env);
-
-    if (url.pathname === "/account/create" && request.method === "POST") return handleAccountCreate(request, env);
-    if (url.pathname === "/account/recover" && request.method === "POST") return handleAccountRecover(request, env);
-    if (url.pathname === "/account/sync" && request.method === "POST") return handleAccountSync(request, env);
-
-    // Collective learning: anonymous, consent-gated, never routed through Sync.
-    if (url.pathname === "/reco/enroll" && request.method === "POST") return handleRecoEnroll(request, env);
-    if (url.pathname === "/reco/contribute" && request.method === "POST") return handleRecoContribute(request, env);
-    if (url.pathname === "/reco/optout" && request.method === "POST") return handleRecoOptOut(request, env);
-    if (url.pathname === "/reco/neighbors" && request.method === "GET") return handleRecoNeighbors(url, env);
-
-    if ((url.pathname === "/admin" || url.pathname === "/admin/") && request.method === "GET") {
-      return adminDashboard();
+    try {
+      const response = await routeRequest(url, request, env, ctx);
+      if (response && response.status >= 500 && !url.pathname.startsWith("/admin")) {
+        const logP = logWorkerError(env, url.pathname, request.method, response.status, `HTTP ${response.status}`);
+        if (ctx?.waitUntil) ctx.waitUntil(logP);
+        else await logP;
+      }
+      return response;
+    } catch (err) {
+      const msg = err?.message || String(err);
+      const stack = err?.stack || "";
+      const logP = logWorkerError(env, url.pathname, request.method, 500, msg, stack);
+      if (ctx?.waitUntil) ctx.waitUntil(logP);
+      else await logP;
+      return json({ error: "internal error" }, 500);
     }
-    if (url.pathname.startsWith("/admin/") && request.method === "GET") {
-      return handleAdmin(url, request, env);
-    }
-    if (url.pathname.startsWith("/admin/") && request.method === "POST") {
-      return handleAdmin(url, request, env);
-    }
-
-    if (url.pathname === "/" && request.method === "GET") return dashboard(env);
-    return json({ error: "not found" }, 404);
   },
 
   /**
-   * Daily retention job. Recommendation interactions are deleted after one year so the table
-   * cannot grow without bound. Account and lyrics data are untouched.
+   * Daily retention & digest job.
+   * Listening stats (weekly_stats, weekly_tracks, weekly_submissions) are kept permanently.
    */
   async scheduled(event, env, ctx) {
     if (!env.DB) return;
-    ctx.waitUntil((async () => {
-      await ensureD1Schema(env.DB);
-      const cutoff = Date.now() - RECO_RETENTION_DAYS * DAY_MS;
-      await env.DB.prepare(`DELETE FROM reco_interactions WHERE event_ts < ?1`).bind(cutoff).run();
-      const weeklyCutoff = Date.now() - TTL_90_DAYS * 1000;
-      await env.DB.batch([
-        env.DB.prepare(`DELETE FROM weekly_submissions WHERE expires_at_ms < ?1`).bind(weeklyCutoff),
-        env.DB.prepare(`DELETE FROM weekly_tracks WHERE updated_at_ms < ?1`).bind(weeklyCutoff),
-        env.DB.prepare(`DELETE FROM weekly_stats WHERE updated_at_ms < ?1`).bind(weeklyCutoff)
-      ]);
-      if (env.INSTALLS) {
-        await env.INSTALLS.put("reco:last_cleanup", String(Date.now()), { expirationTtl: 7 * 24 * 3600 });
-      }
-    })());
+    const p = runScheduledMaintenance(env);
+    if (ctx?.waitUntil) ctx.waitUntil(p);
+    else await p;
   }
 };
 
-async function parseBody(request, maxBytes) {
-  const text = await request.text();
-  if (text.length > maxBytes) {
-    return { error: json({ error: "too large" }, 413) };
+async function routeRequest(url, request, env, ctx) {
+  if (request.method === "OPTIONS") {
+    if (url.pathname.startsWith("/admin")) return new Response(null, { status: 204 });
+    return new Response(null, { status: 204, headers: CORS });
   }
-  try {
-    return { data: JSON.parse(text) };
-  } catch {
-    return { error: json({ error: "bad json" }, 400) };
+
+  if (url.pathname === "/hit" && request.method === "POST") return handleHit(request, env);
+  if (url.pathname === "/stats" && request.method === "GET") return stats(env);
+  if (url.pathname === "/badge" && request.method === "GET") return badge(env);
+  if (url.pathname === "/releases" && request.method === "GET") return releases(url);
+  if (url.pathname === "/crash" && request.method === "POST") return submitCrash(request, env);
+  if (url.pathname === "/report" && request.method === "POST") return submitReport(request, env);
+  if (url.pathname === "/feedback" && request.method === "POST") return submitFeedback(request, env);
+  if (url.pathname === "/listening-weekly" && request.method === "POST") return submitWeeklyListening(request, env);
+  if (url.pathname === "/wrapped/community" && request.method === "GET") return handleCommunityWrapped(url, env, ctx);
+  if (url.pathname === "/inbox" && request.method === "GET") return handleGetInbox(url, env);
+  if (url.pathname === "/inbox/reply" && request.method === "POST") return handleInboxReply(request, env);
+  if (url.pathname === "/inbox/vote" && request.method === "POST") return handleInboxVote(request, env);
+  if (url.pathname === "/inbox/read" && request.method === "POST") return handleInboxRead(request, env);
+
+  if (url.pathname === "/sync/pair" && request.method === "POST") return handleSyncPair(request, env);
+  if (url.pathname === "/sync/push" && request.method === "POST") return handleSyncPush(request, env);
+  if (url.pathname === "/sync/pull" && request.method === "GET") return handleSyncPull(url, request, env);
+  if (url.pathname === "/sync/jam" && request.method === "POST") return handleSyncJamPost(request, env);
+  if (url.pathname === "/sync/jam" && request.method === "GET") return handleSyncJamGet(url, request, env);
+  if (url.pathname === "/sync/command" && request.method === "POST") return handleSyncCommand(request, env);
+  if (url.pathname === "/sync/command/ack" && request.method === "POST") return handleSyncCommandAck(request, env);
+  if (url.pathname === "/sync/cursor/ack" && request.method === "POST") return handleSyncCursorAck(request, env);
+
+  if (url.pathname === "/spotify/playlist" && request.method === "GET") return handleSpotifyPlaylist(url, env);
+  if (url.pathname === "/lyrics/contribute" && request.method === "POST") return handleLyricsContribute(request, env);
+  if (url.pathname === "/lyrics/request" && request.method === "POST") return handleLyricsRequest(request, env);
+  if (url.pathname === "/lyrics/lookup" && request.method === "GET") return handleLyricsLookup(url, env);
+
+  if (url.pathname === "/account/register" && request.method === "POST") return handleAccountRegister(request, env);
+  if (url.pathname === "/account/login" && request.method === "POST") return handleAccountLogin(request, env);
+  if (url.pathname === "/account/create" && request.method === "POST") return handleAccountCreate(request, env);
+  if (url.pathname === "/account/recover" && request.method === "POST") return handleAccountRecover(request, env);
+  if (url.pathname === "/account/me" && request.method === "GET") return handleAccountMe(request, env);
+  if (url.pathname === "/account/profile" && request.method === "PATCH") return handleAccountProfileUpdate(request, env);
+  if (url.pathname === "/account/password" && request.method === "POST") return handleAccountPasswordChange(request, env);
+  if (url.pathname === "/account/recovery/rotate" && request.method === "POST") return handleAccountRotateRecovery(request, env);
+  if (url.pathname === "/account/logout" && request.method === "POST") return handleAccountLogout(request, env);
+  if (url.pathname.startsWith("/account/devices/") && request.method === "DELETE") {
+    const prefix = decodeURIComponent(url.pathname.slice("/account/devices/".length));
+    return handleAccountRevokeDevice(prefix, request, env);
   }
-}
+  if (url.pathname === "/account/quick-login/start" && request.method === "POST") return handleAccountQuickLoginStart(request, env);
+  if (url.pathname === "/account/quick-login/claim" && request.method === "POST") return handleAccountQuickLoginClaim(request, env);
+  if (url.pathname === "/account/reset-request" && request.method === "POST") return handleAccountResetRequest(request, env);
+  if (url.pathname === "/account/reset-complete" && request.method === "POST") return handleAccountResetComplete(request, env);
+  if (url.pathname === "/account" && request.method === "DELETE") return handleAccountDelete(request, env);
+  if (url.pathname === "/account/sync" && request.method === "POST") return handleAccountSync(request, env);
 
-async function hit(request, env) {
-  const { data, error } = await parseBody(request, MAX_BODY_SMALL);
-  if (error) return error;
+  // Collective learning: anonymous, consent-gated, never routed through Sync.
+  if (url.pathname === "/reco/enroll" && request.method === "POST") return handleRecoEnroll(request, env);
+  if (url.pathname === "/reco/contribute" && request.method === "POST") return handleRecoContribute(request, env);
+  if (url.pathname === "/reco/optout" && request.method === "POST") return handleRecoOptOut(request, env);
+  if (url.pathname === "/reco/neighbors" && request.method === "GET") return handleRecoNeighbors(url, env);
 
-  const installId = field(data.installId, 64);
-  if (!/^[0-9a-f-]{16,64}$/i.test(installId)) return json({ error: "bad id" }, 400);
-
-  const key = `install:${installId}`;
-  const existing = await env.INSTALLS.getWithMetadata(key, { type: "json" });
-  const nowIso = new Date().toISOString();
-  const prevMeta = existing.metadata || (existing.value && typeof existing.value === "object" ? existing.value : null);
-
-  const channel = field(data.channel, 24).toLowerCase() || "github";
-  const record = {
-    version: field(data.version, 24),
-    code: Number.isFinite(Number(data.code)) ? Number(data.code) : 0,
-    channel,
-    firstSeen: prevMeta?.firstSeen || prevMeta?.at || nowIso,
-    lastSeen: nowIso
-  };
-
-  await env.INSTALLS.put(key, "1", { metadata: record });
-  return json({ ok: true, existing: Boolean(prevMeta) });
-}
-
-async function computeStats(env) {
-  let cursor = undefined;
-  let totalKeys = 0;
-  let active24h = 0;
-  let active7d = 0;
-  let active30d = 0;
-  const versionCounts = new Map();
-  const channelCounts = new Map();
-  const now = Date.now();
-
-  do {
-    const page = await env.INSTALLS.list({ prefix: "install:", cursor, limit: 1000 });
-    totalKeys += page.keys.length;
-    for (const entry of page.keys) {
-      const m = entry.metadata;
-      if (!m) continue;
-      const last = Date.parse(m.lastSeen || m.at || "");
-      if (Number.isFinite(last)) {
-        const age = now - last;
-        if (age <= DAY_MS) active24h++;
-        if (age <= 7 * DAY_MS) active7d++;
-        if (age <= 30 * DAY_MS) active30d++;
+  // Admin panel & assets
+  if ((url.pathname === "/admin" || url.pathname === "/admin/") && request.method === "GET") {
+    return new Response(ADMIN_HTML, { status: 200, headers: ADMIN_HTML_HEADERS });
+  }
+  if (url.pathname === "/admin/app.css" && request.method === "GET") {
+    return new Response(ADMIN_CSS, {
+      status: 200,
+      headers: {
+        "content-type": "text/css; charset=utf-8",
+        "cache-control": "public, max-age=31536000, immutable",
+        "x-robots-tag": "noindex, nofollow"
       }
-      if (m.version) versionCounts.set(m.version, (versionCounts.get(m.version) || 0) + 1);
-      const ch = m.channel || "github";
-      channelCounts.set(ch, (channelCounts.get(ch) || 0) + 1);
+    });
+  }
+  if (url.pathname === "/admin/app.js" && request.method === "GET") {
+    return new Response(ADMIN_JS, {
+      status: 200,
+      headers: {
+        "content-type": "application/javascript; charset=utf-8",
+        "cache-control": "public, max-age=31536000, immutable",
+        "x-robots-tag": "noindex, nofollow"
+      }
+    });
+  }
+  // Machine-authenticated reco endpoints (kept for tools/reco-trainer)
+  if ((url.pathname === "/admin/reco/export" || url.pathname === "/admin/reco/publish") && isMachineBearerPath(url.pathname)) {
+    if (!env.ADMIN_TOKEN) return new Response(JSON.stringify({ error: "admin disabled" }), { status: 503, headers: { "content-type": "application/json" } });
+    if (!verifyBearerAdmin(request, env)) return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401, headers: { "content-type": "application/json" } });
+    if (url.pathname === "/admin/reco/export" && request.method === "GET") {
+      if (!env.DB) return new Response(JSON.stringify({ error: "D1 unbound" }), { status: 503, headers: { "content-type": "application/json" } });
+      await ensureD1Schema(env.DB);
+      return recoExport(url, env);
     }
-    cursor = page.list_complete ? undefined : page.cursor;
-  } while (cursor);
+    if (url.pathname === "/admin/reco/publish" && request.method === "POST") {
+      return recoPublish(request, env);
+    }
+  }
+  if (url.pathname.startsWith("/admin/api/")) {
+    return handleAdminApi(url, request, env);
+  }
 
-  const legacyTotal = parseInt((await env.INSTALLS.get("total")) ?? "0", 10) || 0;
-  const installs = Math.max(totalKeys, legacyTotal);
-
-  const versions = [...versionCounts.entries()]
-    .map(([version, count]) => ({ version, count }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 25);
-
-  const channels = [...channelCounts.entries()]
-    .map(([channel, count]) => ({ channel, count }))
-    .sort((a, b) => b.count - a.count);
-
-  return { installs, active24h, active7d, active30d, versions, channels };
+  if (url.pathname === "/" && request.method === "GET") return dashboard(env);
+  return json({ error: "not found" }, 404);
 }
+
 
 async function stats(env) {
   return json(await computeStats(env));
@@ -397,339 +404,6 @@ async function releases(url) {
   });
 }
 
-async function submitCrash(request, env) {
-  const { data, error } = await parseBody(request, MAX_BODY_REPORT);
-  if (error) return error;
-
-  const entry = {
-    type: "crash",
-    at: new Date().toISOString(),
-    installId: field(data.installId, 64),
-    version: field(data.version, 24),
-    code: Number(data.code || 0),
-    channel: field(data.channel, 24) || "github",
-    exceptionType: field(data.exceptionType, 120),
-    message: sanitizeMultiline(data.message, 600),
-    stackTrace: sanitizeMultiline(data.stackTrace, 6000),
-    recentLogs: sanitizeMultiline(data.recentLogs, 6000),
-    androidVersion: field(data.androidVersion, 24),
-    abi: field(data.abi, 24)
-  };
-  if (!entry.exceptionType && !entry.stackTrace) return json({ error: "missing crash data" }, 400);
-
-  const key = `crash:${Date.now()}:${crypto.randomUUID().slice(0, 8)}`;
-  await env.INSTALLS.put(key, JSON.stringify(entry), {
-    expirationTtl: TTL_30_DAYS,
-    metadata: {
-      at: entry.at,
-      version: entry.version,
-      channel: entry.channel,
-      exceptionType: entry.exceptionType,
-      message: entry.message.slice(0, 140)
-    }
-  });
-
-  const tgText = [
-    `💥 LogaRhythm Crash (${entry.channel} v${entry.version})`,
-    `Exception: ${entry.exceptionType}`,
-    entry.message ? `Message: ${entry.message.slice(0, 280)}` : "",
-    `Android: ${entry.androidVersion || "?"} (${entry.abi || "?"})`,
-    entry.stackTrace ? `\nStack:\n${entry.stackTrace.slice(0, 1200)}` : ""
-  ].filter(Boolean).join("\n");
-  await sendTelegram(env, tgText);
-
-  return json({ ok: true, id: key });
-}
-
-async function submitReport(request, env) {
-  const { data, error } = await parseBody(request, MAX_BODY_REPORT);
-  if (error) return error;
-
-  const description = sanitizeMultiline(data.description, 2500);
-  if (!description) return json({ error: "missing description" }, 400);
-
-  const entry = {
-    type: "report",
-    at: new Date().toISOString(),
-    installId: field(data.installId, 64),
-    version: field(data.version, 24),
-    code: Number(data.code || 0),
-    channel: field(data.channel, 24) || "github",
-    device: field(data.device, 64),
-    androidVersion: field(data.androidVersion, 24),
-    category: field(data.category, 48) || "bug",
-    description,
-    contact: field(data.contact, 120),
-    deviceSnapshot: sanitizeMultiline(data.deviceSnapshot, 4000),
-    recentLogs: sanitizeMultiline(data.recentLogs, 8000)
-  };
-
-  const key = `report:${Date.now()}:${crypto.randomUUID().slice(0, 8)}`;
-  await env.INSTALLS.put(key, JSON.stringify(entry), {
-    expirationTtl: TTL_30_DAYS,
-    metadata: {
-      at: entry.at,
-      version: entry.version,
-      channel: entry.channel,
-      category: entry.category,
-      summary: description.slice(0, 140)
-    }
-  });
-
-  const tgText = [
-    `🫨 Shake Bug Report (${entry.channel} v${entry.version})`,
-    `Category: ${entry.category}`,
-    entry.device || entry.androidVersion ? `Device: ${entry.device || "?"} | Android ${entry.androidVersion || "?"}` : "",
-    entry.contact ? `Contact: ${entry.contact}` : "",
-    `\n${description.slice(0, 1200)}`,
-    entry.deviceSnapshot ? `\nState:\n${entry.deviceSnapshot.slice(0, 1500)}` : "",
-    entry.recentLogs ? `\nRecent logs (tail):\n${entry.recentLogs.slice(-800)}` : ""
-  ].filter(Boolean).join("\n");
-  await sendTelegram(env, tgText);
-
-  return json({ ok: true, id: key });
-}
-
-async function submitFeedback(request, env) {
-  const { data, error } = await parseBody(request, 8192);
-  if (error) return error;
-
-  const text = sanitizeMultiline(data.text, 2500);
-  if (!text) return json({ error: "missing feedback text" }, 400);
-
-  const entry = {
-    type: "feedback",
-    at: new Date().toISOString(),
-    installId: field(data.installId, 64),
-    version: field(data.version, 24),
-    code: Number(data.code || 0),
-    channel: field(data.channel, 24) || "github",
-    category: field(data.category, 48) || "suggestion",
-    text,
-    contact: field(data.contact, 120)
-  };
-
-  const key = `feedback:${Date.now()}:${crypto.randomUUID().slice(0, 8)}`;
-  await env.INSTALLS.put(key, JSON.stringify(entry), {
-    expirationTtl: TTL_30_DAYS,
-    metadata: {
-      at: entry.at,
-      version: entry.version,
-      channel: entry.channel,
-      category: entry.category,
-      summary: text.slice(0, 140)
-    }
-  });
-
-  const tgText = [
-    `💡 User Suggestion (${entry.channel} v${entry.version})`,
-    `Topic: ${entry.category}`,
-    entry.contact ? `Contact: ${entry.contact}` : "",
-    `\n${text.slice(0, 1800)}`
-  ].filter(Boolean).join("\n");
-  await sendTelegram(env, tgText);
-
-  return json({ ok: true, id: key });
-}
-
-async function submitWeeklyListening(request, env) {
-  const { data, error } = await parseBody(request, MAX_BODY_SMALL);
-  if (error) return error;
-
-  const week = field(data.week, 16);
-  const installId = field(data.installId, 64);
-  if (!/^\d{4}-W\d{2}$/.test(week) || !/^[0-9a-f-]{16,64}$/i.test(installId)) {
-    return json({ error: "bad weekly payload" }, 400);
-  }
-
-  const seenKey = `weekly_seen:${week}:${installId}`;
-  const totalPlays = Math.max(0, Math.min(50000, Number(data.totalPlays || 0)));
-  const totalMinutes = Math.max(0, Math.min(200000, Number(data.totalMinutes || 0)));
-  const topTracksRaw = Array.isArray(data.topTracks) ? data.topTracks.slice(0, 5) : [];
-
-  const weeklyKey = `weekly:${week}`;
-  const now = Date.now();
-  if (env.DB) {
-    await ensureD1Schema(env.DB);
-    const expiresAtMs = now + TTL_90_DAYS * 1000;
-    const insertSeen = await env.DB.prepare(
-      `INSERT OR IGNORE INTO weekly_submissions (week, install_id, expires_at_ms)
-       VALUES (?1, ?2, ?3)`
-    ).bind(week, installId, expiresAtMs).run();
-    if (insertSeen?.meta?.changes === 0) {
-      return json({ ok: true, deduplicated: true });
-    }
-
-    const writes = [
-      env.DB.prepare(
-        `INSERT INTO weekly_stats (week, reporters, total_plays, total_minutes, updated_at_ms)
-         VALUES (?1, 1, ?2, ?3, ?4)
-         ON CONFLICT(week) DO UPDATE SET
-           reporters = weekly_stats.reporters + 1,
-           total_plays = weekly_stats.total_plays + excluded.total_plays,
-           total_minutes = weekly_stats.total_minutes + excluded.total_minutes,
-           updated_at_ms = excluded.updated_at_ms`
-      ).bind(week, totalPlays, totalMinutes, now)
-    ];
-    for (const t of topTracksRaw) {
-      const title = field(t?.title, 60);
-      const artist = field(t?.artist, 60);
-      const plays = Math.max(1, Math.min(5000, Number(t?.plays || 1)));
-      if (!title) continue;
-      const label = artist ? `${artist} — ${title}` : title;
-      writes.push(
-        env.DB.prepare(
-          `INSERT INTO weekly_tracks (week, track_label, plays, updated_at_ms)
-           VALUES (?1, ?2, ?3, ?4)
-           ON CONFLICT(week, track_label) DO UPDATE SET
-             plays = weekly_tracks.plays + excluded.plays,
-             updated_at_ms = excluded.updated_at_ms`
-        ).bind(week, label, plays, now)
-      );
-    }
-    for (let i = 0; i < writes.length; i += 80) {
-      await env.DB.batch(writes.slice(i, i + 80));
-    }
-
-    const aggregate = await env.DB.prepare(
-      `SELECT reporters, total_plays, total_minutes FROM weekly_stats WHERE week = ?1`
-    ).bind(week).first();
-    const tgText = [
-      `📊 Weekly Listening Pulse (${week})`,
-      `Plays: ${totalPlays} · Minutes: ${totalMinutes} · Reporters this week: ${aggregate?.reporters || 1}`,
-      topTracksRaw.length ? `\nTop tracks:\n${topTracksRaw.map((t) => {
-        const title = field(t?.title, 60);
-        const artist = field(t?.artist, 60);
-        const plays = Math.max(1, Math.min(5000, Number(t?.plays || 1)));
-        return title ? `• ${artist ? `${artist} — ${title}` : title} (${plays}x)` : "";
-      }).filter(Boolean).join("\n")}` : ""
-    ].filter(Boolean).join("\n");
-    await sendTelegram(env, tgText);
-    return json({ ok: true });
-  }
-
-  const already = env.INSTALLS ? await env.INSTALLS.get(seenKey) : null;
-  if (already) return json({ ok: true, deduplicated: true });
-
-  const existing = (await env.INSTALLS.get(weeklyKey, { type: "json" })) || {
-    week,
-    reporters: 0,
-    totalPlays: 0,
-    totalMinutes: 0,
-    tracks: {}
-  };
-
-  existing.reporters = (existing.reporters || 0) + 1;
-  existing.totalPlays = (existing.totalPlays || 0) + totalPlays;
-  existing.totalMinutes = (existing.totalMinutes || 0) + totalMinutes;
-  existing.tracks = existing.tracks || {};
-
-  const trackSummaryLines = [];
-  for (const t of topTracksRaw) {
-    const title = field(t?.title, 60);
-    const artist = field(t?.artist, 60);
-    const plays = Math.max(1, Math.min(5000, Number(t?.plays || 1)));
-    if (!title) continue;
-    const label = artist ? `${artist} — ${title}` : title;
-    existing.tracks[label] = (existing.tracks[label] || 0) + plays;
-    trackSummaryLines.push(`• ${label} (${plays}x)`);
-  }
-
-  await env.INSTALLS.put(weeklyKey, JSON.stringify(existing), { expirationTtl: TTL_90_DAYS });
-  await env.INSTALLS.put(seenKey, "1", { expirationTtl: TTL_90_DAYS });
-
-  const tgText = [
-    `📊 Weekly Listening Pulse (${week})`,
-    `Plays: ${totalPlays} · Minutes: ${totalMinutes} · Reporters this week: ${existing.reporters}`,
-    trackSummaryLines.length ? `\nTop tracks:\n${trackSummaryLines.join("\n")}` : ""
-  ].filter(Boolean).join("\n");
-  await sendTelegram(env, tgText);
-
-  return json({ ok: true });
-}
-
-async function handleAdmin(url, request, env) {
-  if (!env.ADMIN_TOKEN) return json({ error: "admin disabled" }, 503);
-  const auth = request.headers.get("authorization") || "";
-  const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  const headerToken = request.headers.get("x-admin-token")?.trim() || "";
-  const token = bearer || headerToken;
-  if (!token || !timingSafeEqual(token, env.ADMIN_TOKEN)) {
-    return json({ error: "unauthorized" }, 401);
-  }
-
-  const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") || 25)));
-  if (url.pathname === "/admin/summary") {
-    const s = await computeStats(env);
-    const [crashes, reports, feedback, weekly] = await Promise.all([
-      listPrefix(env, "crash:", 10),
-      listPrefix(env, "report:", 10),
-      listPrefix(env, "feedback:", 10),
-      listPrefix(env, "weekly:", 8)
-    ]);
-    return json({ stats: s, recentCrashes: crashes, recentReports: reports, recentFeedback: feedback, weekly });
-  }
-  if (url.pathname === "/admin/crashes") return json({ items: await listPrefix(env, "crash:", limit) });
-  if (url.pathname === "/admin/reports") return json({ items: await listPrefix(env, "report:", limit) });
-  if (url.pathname === "/admin/feedback") return json({ items: await listPrefix(env, "feedback:", limit) });
-  if (url.pathname === "/admin/weekly") return json({ items: await listPrefix(env, "weekly:", limit) });
-  if (url.pathname === "/admin/reco/export" && env.DB) {
-    await ensureD1Schema(env.DB);
-    return recoExport(url, env);
-  }
-  if (url.pathname === "/admin/reco/publish" && request.method === "POST") return recoPublish(request, env);
-
-  return json({ error: "not found" }, 404);
-}
-
-async function listPrefix(env, prefix, limit) {
-  const keys = [];
-  let cursor = undefined;
-  do {
-    const page = await env.INSTALLS.list({ prefix, limit: 1000, cursor });
-    keys.push(...(page.keys || []));
-    cursor = page.list_complete ? undefined : page.cursor;
-  } while (cursor);
-  const sortedKeys = keys
-    .sort((a, b) => (a.name < b.name ? 1 : -1))
-    .slice(0, limit);
-  const items = await Promise.all(
-    sortedKeys.map(async (k) => {
-      const value = await env.INSTALLS.get(k.name, { type: "json" });
-      return { id: k.name, metadata: k.metadata || null, value };
-    })
-  );
-  return items;
-}
-
-async function sendTelegram(env, text) {
-  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return;
-  const endpoint = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`;
-  try {
-    await fetch(endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        chat_id: env.TELEGRAM_CHAT_ID,
-        text: String(text).slice(0, 3900),
-        disable_web_page_preview: true
-      })
-    });
-  } catch {
-    // Non-fatal: never fail client submission if Telegram is temporarily unreachable.
-  }
-}
-
-function timingSafeEqual(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  const enc = new TextEncoder();
-  const ab = enc.encode(a);
-  const bb = enc.encode(b);
-  if (ab.length !== bb.length) return false;
-  let diff = 0;
-  for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i];
-  return diff === 0;
-}
 
 function normalizeArtist(name) {
   return String(name || "")
@@ -747,225 +421,6 @@ function artistMatches(candidate, normalizedTarget) {
   return c === normalizedTarget || c.includes(normalizedTarget) || normalizedTarget.includes(c);
 }
 
-function field(value, max = MAX_FIELD) {
-  return typeof value === "string"
-    ? value.replace(/[\r\n\t]/g, " ").trim().slice(0, max)
-    : "";
-}
-
-function sanitizeMultiline(value, max) {
-  return typeof value === "string"
-    ? value.replace(/\r\n/g, "\n").trim().slice(0, max)
-    : "";
-}
-
-function adminDashboard() {
-  const html = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>LogaRhythm Admin</title>
-<style>
-  :root { color-scheme: dark; --bg:#0d1117; --card:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#34d399; --danger:#f87171; --warn:#fbbf24; }
-  * { box-sizing:border-box; }
-  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.5; }
-  .wrap { max-width:1040px; margin:0 auto; padding:20px 16px 48px; }
-  header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin-bottom:20px; }
-  h1 { font-size:20px; margin:0; display:flex; align-items:center; gap:8px; }
-  .badge { font-size:12px; padding:2px 8px; border-radius:999px; background:#1f2937; color:var(--accent); border:1px solid var(--border); }
-  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:14px; }
-  .login { max-width:420px; margin:64px auto; }
-  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-  input[type=password], input[type=text] { flex:1; min-width:180px; background:#0b0f14; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:14px; }
-  button { background:var(--accent); color:#052e16; border:0; border-radius:8px; padding:9px 14px; font-weight:600; cursor:pointer; font-size:13px; }
-  button.sec { background:#21262d; color:var(--text); border:1px solid var(--border); }
-  button:disabled { opacity:.6; cursor:default; }
-  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; margin-bottom:16px; }
-  .stat { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; }
-  .stat .k { font-size:12px; color:var(--muted); }
-  .stat .v { font-size:22px; font-weight:700; margin-top:2px; }
-  .tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
-  .tab { background:#161b22; color:var(--muted); border:1px solid var(--border); border-radius:999px; padding:7px 14px; font-size:13px; cursor:pointer; }
-  .tab.active { background:var(--accent); color:#052e16; border-color:var(--accent); font-weight:600; }
-  .meta { display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size:12px; color:var(--muted); margin-bottom:8px; }
-  .pill { padding:2px 8px; border-radius:6px; background:#21262d; color:var(--text); border:1px solid var(--border); }
-  .pill.warn { color:var(--warn); }
-  .pill.danger { color:var(--danger); }
-  pre { background:#0b0f14; border:1px solid var(--border); border-radius:8px; padding:12px; overflow:auto; max-height:360px; font-size:12px; white-space:pre-wrap; word-break:break-word; margin:8px 0 0; }
-  details { margin-top:8px; }
-  summary { cursor:pointer; color:var(--accent); font-size:13px; font-weight:600; }
-  .err { color:var(--danger); font-size:13px; margin-top:8px; }
-  .empty { color:var(--muted); text-align:center; padding:32px 12px; }
-</style>
-</head>
-<body>
-<div class="wrap">
-  <div id="loginView" class="card login">
-    <h1 style="margin-bottom:8px">LogaRhythm Admin</h1>
-    <p style="color:var(--muted);font-size:13px;margin:0 0 14px">Enter your ADMIN_TOKEN to view crash reports, shake bug logs, suggestions, and weekly stats.</p>
-    <form id="loginForm" class="row">
-      <input id="tokenInput" type="password" placeholder="ADMIN_TOKEN" autocomplete="current-password" required>
-      <button type="submit">Sign in</button>
-    </form>
-    <div id="loginErr" class="err"></div>
-  </div>
-
-  <div id="appView" style="display:none">
-    <header>
-      <h1>LogaRhythm Admin <span class="badge" id="statusBadge">Connected</span></h1>
-      <div class="row">
-        <button class="sec" id="refreshBtn">Refresh</button>
-        <button class="sec" id="logoutBtn">Log out</button>
-      </div>
-    </header>
-    <div class="stats" id="statsGrid"></div>
-    <div class="tabs" id="tabs">
-      <button class="tab active" data-tab="reports">Bug Reports</button>
-      <button class="tab" data-tab="crashes">Crashes</button>
-      <button class="tab" data-tab="feedback">Suggestions</button>
-      <button class="tab" data-tab="weekly">Weekly Stats</button>
-    </div>
-    <div id="list"></div>
-  </div>
-</div>
-<script>
-const KEY = "lr_admin_token";
-let activeTab = "reports";
-const el = id => document.getElementById(id);
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c]));
-
-function getToken() { return sessionStorage.getItem(KEY) || ""; }
-
-async function api(path) {
-  const res = await fetch(path, { headers: { "x-admin-token": getToken() } });
-  if (res.status === 401) throw new Error("unauthorized");
-  if (!res.ok) throw new Error("HTTP " + res.status);
-  return res.json();
-}
-
-function fmtDate(iso) {
-  if (!iso) return "";
-  try { return new Date(iso).toLocaleString(); } catch { return iso; }
-}
-
-function renderStats(s) {
-  const versions = (s.versions || []).slice(0, 4).map(v => v.version + ": " + v.count).join(" · ") || "—";
-  const channels = (s.channels || []).map(c => c.channel + ": " + c.count).join(" · ") || "—";
-  el("statsGrid").innerHTML = [
-    ["Installs", s.installs ?? 0],
-    ["Active 24h", s.active24h ?? 0],
-    ["Active 7d", s.active7d ?? 0],
-    ["Active 30d", s.active30d ?? 0],
-    ["Versions", versions],
-    ["Channels", channels]
-  ].map(([k, v]) => '<div class="stat"><div class="k">' + esc(k) + '</div><div class="v" style="' + (typeof v === "string" ? "font-size:13px;font-weight:600" : "") + '">' + esc(v) + '</div></div>').join("");
-}
-
-function renderItems(items) {
-  if (!items || !items.length) {
-    el("list").innerHTML = '<div class="card empty">No entries yet.</div>';
-    return;
-  }
-  el("list").innerHTML = items.map((item, idx) => {
-    const v = item.value || {};
-    if (activeTab === "weekly") {
-      const tracks = (v.topTracks || []).map(t => "• " + t.title + " — " + t.artist + " (" + t.plays + ")").join("\\n");
-      return '<div class="card">' +
-        '<div class="meta"><span class="pill">' + esc(v.week || item.id) + '</span><span>Reporters: ' + esc(v.reporters) + '</span><span>Plays: ' + esc(v.totalPlays) + '</span><span>Minutes: ' + esc(v.totalMinutes) + '</span></div>' +
-        (tracks ? '<pre>' + esc(tracks) + '</pre>' : '') +
-      '</div>';
-    }
-    const body = v.description || v.text || v.message || "";
-    const stateSnap = v.deviceSnapshot || "";
-    const logs = v.recentLogs || v.stack || "";
-    const combinedLogs = stateSnap && !logs.includes("=== DEVICE & SYSTEM ===")
-      ? stateSnap + (logs ? "\n\n" + logs : "")
-      : logs;
-    const pillClass = activeTab === "crashes" ? "danger" : (activeTab === "reports" ? "warn" : "");
-    return '<div class="card">' +
-      '<div class="meta">' +
-        '<span class="pill ' + pillClass + '">' + esc(v.category || v.exception || activeTab) + '</span>' +
-        '<span class="pill">' + esc((v.channel || "github") + " v" + (v.version || "?")) + '</span>' +
-        (v.device ? '<span>' + esc(v.device) + '</span>' : '') +
-        (v.contact ? '<span>Contact: ' + esc(v.contact) + '</span>' : '') +
-        '<span>' + esc(fmtDate(v.at)) + '</span>' +
-      '</div>' +
-      (body ? '<div style="white-space:pre-wrap;font-size:14px">' + esc(body) + '</div>' : '') +
-      (combinedLogs ? '<details><summary>View State Snapshot & Logs</summary><div style="margin-top:8px"><button class="sec" onclick="copyPre(' + idx + ')">Copy</button></div><pre id="pre_' + idx + '">' + esc(combinedLogs) + '</pre></details>' : '') +
-    '</div>';
-  }).join("");
-}
-
-window.copyPre = async function(idx) {
-  const node = document.getElementById("pre_" + idx);
-  if (!node) return;
-  await navigator.clipboard.writeText(node.textContent);
-};
-
-async function loadAll() {
-  el("statusBadge").textContent = "Loading...";
-  try {
-    const [summary, listRes] = await Promise.all([
-      api("/admin/summary?limit=10"),
-      api("/admin/" + activeTab + "?limit=50")
-    ]);
-    renderStats(summary.stats || {});
-    renderItems(listRes.items || []);
-    el("loginView").style.display = "none";
-    el("appView").style.display = "block";
-    el("statusBadge").textContent = "Connected";
-  } catch (e) {
-    if (e.message === "unauthorized") {
-      sessionStorage.removeItem(KEY);
-      el("appView").style.display = "none";
-      el("loginView").style.display = "block";
-      el("loginErr").textContent = "Invalid ADMIN_TOKEN.";
-    } else {
-      el("statusBadge").textContent = "Error: " + e.message;
-    }
-  }
-}
-
-el("loginForm").addEventListener("submit", async ev => {
-  ev.preventDefault();
-  el("loginErr").textContent = "";
-  sessionStorage.setItem(KEY, el("tokenInput").value.trim());
-  await loadAll();
-});
-el("logoutBtn").addEventListener("click", () => {
-  sessionStorage.removeItem(KEY);
-  el("tokenInput").value = "";
-  el("appView").style.display = "none";
-  el("loginView").style.display = "block";
-});
-el("refreshBtn").addEventListener("click", loadAll);
-el("tabs").addEventListener("click", async ev => {
-  const btn = ev.target.closest(".tab");
-  if (!btn) return;
-  document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
-  btn.classList.add("active");
-  activeTab = btn.dataset.tab;
-  const listRes = await api("/admin/" + activeTab + "?limit=50");
-  renderItems(listRes.items || []);
-});
-
-if (getToken()) loadAll();
-</script>
-</body>
-</html>`;
-  return new Response(html, {
-    status: 200,
-    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }
-  });
-}
-
-function json(body, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { ...CORS, "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }
-  });
-}
 
 // ---------------- Cross-Platform Sync, Live Jam & Device Handoff (Durable Objects) ----------------
 
@@ -996,11 +451,6 @@ const SYNC_COMMAND_TTL_BY_TYPE_MS = {
   handoff: 90 * 1000
 };
 
-function randomHex(bytesLen) {
-  const bytes = new Uint8Array(bytesLen);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
 
 function generatePairCode() {
   const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -1017,11 +467,6 @@ function normalizePairCode(code) {
   return String(code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
 
-function extractBearer(request) {
-  const auth = request.headers.get("authorization") || "";
-  if (auth.toLowerCase().startsWith("bearer ")) return auth.slice(7).trim();
-  return "";
-}
 
 function syncNegotiation(source) {
   const isQuery = source instanceof URLSearchParams;
@@ -1485,66 +930,6 @@ async function handleSyncCursorAck(request, env) {
   });
 }
 
-async function sha256Hex(input) {
-  const bytes = new TextEncoder().encode(String(input || ""));
-  const buf = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(buf))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-function normalizeLyricsTrackKey(title, artist) {
-  const clean = (s) =>
-    String(s || "")
-      .toLowerCase()
-      .replace(/[\(\[\{][^\)\]\}]*[\)\]\}]/g, " ")
-      .replace(/[^a-z0-9\u0600-\u06FF]+/g, " ")
-      .trim();
-  const t = clean(title);
-  const a = clean(artist);
-  return a ? `${a}::${t}` : t;
-}
-
-const LRC_TIMESTAMP_RE = /\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/;
-
-function hasLrcTimestamps(content) {
-  return LRC_TIMESTAMP_RE.test(String(content || ""));
-}
-
-function normalizeLyricsEntry(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const lrcContent = String(raw.lrcContent ?? raw.lrc_content ?? "");
-  if (!lrcContent) return null;
-  return {
-    title: String(raw.title || ""),
-    artist: String(raw.artist || ""),
-    album: String(raw.album || ""),
-    durationMs: Math.max(0, Number(raw.durationMs ?? raw.duration_ms) || 0),
-    lrcContent,
-    synced: Boolean(raw.synced) && hasLrcTimestamps(lrcContent),
-    contributorCount: Math.max(1, Number(raw.contributorCount ?? raw.contributor_count) || 1),
-    updatedAtMs: Math.max(0, Number(raw.updatedAtMs ?? raw.updated_at_ms) || 0)
-  };
-}
-
-function pickPreferredLyricsEntry(a, b) {
-  if (!a) return b;
-  if (!b) return a;
-  if (a.synced !== b.synced) return a.synced ? a : b;
-  if (a.lrcContent.length !== b.lrcContent.length) {
-    return a.lrcContent.length > b.lrcContent.length ? a : b;
-  }
-  if (a.contributorCount !== b.contributorCount) {
-    return a.contributorCount > b.contributorCount ? a : b;
-  }
-  return a.updatedAtMs >= b.updatedAtMs ? a : b;
-}
-
-function shouldAcceptLyrics(existing, incoming) {
-  if (!existing) return true;
-  if (incoming.synced !== existing.synced) return incoming.synced;
-  return incoming.lrcContent.length >= existing.lrcContent.length;
-}
 
 function normalizeTrackRefKey(t) {
   return `${String(t.title || "").trim().toLowerCase()}::${String(t.artist || "").trim().toLowerCase()}`;
@@ -1576,34 +961,6 @@ function syncEntityData(entityType, ref) {
   return data;
 }
 
-let d1SchemaReady = false;
-async function ensureD1Schema(db) {
-  if (!db || d1SchemaReady) return;
-  const stmts = [
-    `CREATE TABLE IF NOT EXISTS accounts (account_id TEXT PRIMARY KEY, recovery_hash TEXT UNIQUE NOT NULL, email TEXT NOT NULL DEFAULT '', created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL)`,
-    `CREATE TABLE IF NOT EXISTS account_tokens (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, device_id TEXT NOT NULL, device_name TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT 'unknown', created_at_ms INTEGER NOT NULL, last_seen_ms INTEGER NOT NULL)`,
-    `CREATE TABLE IF NOT EXISTS account_playlists (account_id TEXT NOT NULL, name TEXT NOT NULL, tracks_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (account_id, name))`,
-    `CREATE TABLE IF NOT EXISTS account_favorites (account_id TEXT NOT NULL, track_key TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (account_id, track_key))`,
-    `CREATE TABLE IF NOT EXISTS account_play_events (account_id TEXT NOT NULL, source_device_id TEXT NOT NULL, event_ts INTEGER NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, listened_ms INTEGER NOT NULL, skipped INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, source_device_id, event_ts))`,
-    `CREATE TABLE IF NOT EXISTS account_track_tags (account_id TEXT NOT NULL, track_key TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, mood TEXT NOT NULL DEFAULT '', vibe TEXT NOT NULL DEFAULT '', updated_at_ms INTEGER NOT NULL, PRIMARY KEY (account_id, track_key))`,
-    `CREATE TABLE IF NOT EXISTS account_sync_state (account_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0)`,
-    `CREATE TABLE IF NOT EXISTS account_sync_entities (account_id TEXT NOT NULL, entity_type TEXT NOT NULL, entity_key TEXT NOT NULL, entity_id TEXT NOT NULL, revision INTEGER NOT NULL, cursor INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (account_id, entity_type, entity_key), UNIQUE (account_id, entity_id))`,
-    `CREATE INDEX IF NOT EXISTS idx_account_sync_entities_cursor ON account_sync_entities(account_id, cursor)`,
-    `CREATE TABLE IF NOT EXISTS crowdsourced_lyrics (track_key TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, lrc_content TEXT NOT NULL, synced INTEGER NOT NULL DEFAULT 1, contributor_count INTEGER NOT NULL DEFAULT 1, updated_at_ms INTEGER NOT NULL)`,
-    `CREATE TABLE IF NOT EXISTS weekly_stats (week TEXT PRIMARY KEY, reporters INTEGER NOT NULL DEFAULT 0, total_plays INTEGER NOT NULL DEFAULT 0, total_minutes INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL)`,
-    `CREATE TABLE IF NOT EXISTS weekly_submissions (week TEXT NOT NULL, install_id TEXT NOT NULL, expires_at_ms INTEGER NOT NULL, PRIMARY KEY (week, install_id))`,
-    `CREATE TABLE IF NOT EXISTS weekly_tracks (week TEXT NOT NULL, track_label TEXT NOT NULL, plays INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (week, track_label))`,
-    `CREATE INDEX IF NOT EXISTS idx_account_events_ts ON account_play_events(account_id, event_ts)`,
-    `CREATE TABLE IF NOT EXISTS reco_contributors (token_hash TEXT PRIMARY KEY, platform TEXT NOT NULL DEFAULT 'unknown', consent_version TEXT NOT NULL DEFAULT '', consented_at_ms INTEGER NOT NULL, revoked_at_ms INTEGER NOT NULL DEFAULT 0, last_seen_ms INTEGER NOT NULL)`,
-    `CREATE TABLE IF NOT EXISTS reco_tracks (track_key TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0, alias_of TEXT, confidence REAL NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL)`,
-    `CREATE TABLE IF NOT EXISTS reco_interactions (contributor_hash TEXT NOT NULL, event_id TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, track_key TEXT NOT NULL, event_ts INTEGER NOT NULL, active_play_ms INTEGER NOT NULL DEFAULT 0, completed INTEGER NOT NULL DEFAULT 0, end_reason TEXT NOT NULL DEFAULT 'unknown', source TEXT NOT NULL DEFAULT 'unknown', weight REAL NOT NULL DEFAULT 0, PRIMARY KEY (contributor_hash, event_id))`,
-    `CREATE INDEX IF NOT EXISTS idx_reco_interactions_key ON reco_interactions(track_key, event_ts)`,
-    `CREATE INDEX IF NOT EXISTS idx_reco_interactions_ts ON reco_interactions(event_ts)`,
-    `CREATE TABLE IF NOT EXISTS reco_model (version TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL, manifest_json TEXT NOT NULL, bundle_key TEXT NOT NULL)`
-  ];
-  await db.batch(stmts.map((s) => db.prepare(s)));
-  d1SchemaReady = true;
-}
 
 async function handleSpotifyPlaylist(url, env) {
   let type = field(url.searchParams.get("type") || "", 16).toLowerCase();
@@ -1723,234 +1080,8 @@ async function handleSpotifyPlaylist(url, env) {
   return json(payload);
 }
 
-async function handleLyricsContribute(request, env) {
-  const parsed = await parseBody(request, MAX_BODY_LYRICS);
-  if (parsed.error) return parsed.error;
-  const body = parsed.data || {};
-  const title = field(body.title, 120);
-  const artist = field(body.artist, 120);
-  const album = field(body.album, 120);
-  const durationMs = Math.max(0, Number(body.durationMs) || 0);
-  const lrcContent = typeof body.lrcContent === "string" ? body.lrcContent.trim() : "";
-  // Never trust a client-provided flag over actual LRC timestamps.
-  const synced = hasLrcTimestamps(lrcContent);
-  if (!title || lrcContent.length < 16) {
-    return json({ error: "title and lyrics content required" }, 400);
-  }
-  if (lrcContent.length > MAX_LYRICS_CHARS) {
-    return json({ error: "lyrics exceed 32KB limit" }, 413);
-  }
 
-  const ip = request.headers.get("cf-connecting-ip") || "unknown";
-  if (env.INSTALLS) {
-    const hourBucket = Math.floor(Date.now() / 3600000);
-    const rlKey = `rl:lyrics:${await sha256Hex(`${ip}:${hourBucket}`)}`;
-    const cur = Number(await env.INSTALLS.get(rlKey)) || 0;
-    if (cur >= LYRICS_RATE_LIMIT_PER_HOUR) {
-      return json({ error: "rate limit exceeded" }, 429);
-    }
-    await env.INSTALLS.put(rlKey, String(cur + 1), { expirationTtl: 3700 });
-  }
-
-  const trackKey = normalizeLyricsTrackKey(title, artist);
-  if (!trackKey) return json({ error: "invalid track key" }, 400);
-  const now = Date.now();
-  const kvKey = `cs_lyrics:${trackKey}`;
-  const incoming = normalizeLyricsEntry({
-    title,
-    artist,
-    album,
-    durationMs,
-    lrcContent,
-    synced,
-    contributorCount: 1,
-    updatedAtMs: now
-  });
-
-  let existingD1 = null;
-  if (env.DB) {
-    await ensureD1Schema(env.DB);
-    const row = (await env.DB.prepare(
-      `SELECT title, artist, album, duration_ms, lrc_content, synced, contributor_count, updated_at_ms
-       FROM crowdsourced_lyrics WHERE track_key = ?1 LIMIT 1`
-    ).bind(trackKey).first()) || null;
-    existingD1 = normalizeLyricsEntry(row);
-  }
-  let existingKv = null;
-  if (env.INSTALLS) {
-    existingKv = normalizeLyricsEntry(await env.INSTALLS.get(kvKey, { type: "json" }));
-  }
-
-  const existing = pickPreferredLyricsEntry(existingD1, existingKv);
-  const accepted = !existing || shouldAcceptLyrics(existing, incoming);
-  const finalEntry = existing && accepted
-    ? {
-      title: existing.title || incoming.title,
-      artist: existing.artist || incoming.artist,
-      album: incoming.album || existing.album,
-      durationMs: incoming.durationMs > 0 ? incoming.durationMs : existing.durationMs,
-      lrcContent: incoming.lrcContent,
-      synced: incoming.synced,
-      contributorCount: existing.contributorCount + 1,
-      updatedAtMs: now
-    }
-    : existing || incoming;
-
-  // Both stores receive the exact same winning entry so lookup cannot return stale lower-quality lyrics.
-  if (env.DB) {
-    await env.DB.prepare(
-      `INSERT INTO crowdsourced_lyrics (track_key, title, artist, album, duration_ms, lrc_content, synced, contributor_count, updated_at_ms)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-       ON CONFLICT(track_key) DO UPDATE SET
-         title = excluded.title,
-         artist = excluded.artist,
-         album = excluded.album,
-         duration_ms = excluded.duration_ms,
-         lrc_content = excluded.lrc_content,
-         synced = excluded.synced,
-         contributor_count = excluded.contributor_count,
-         updated_at_ms = excluded.updated_at_ms`
-    )
-      .bind(
-        trackKey,
-        finalEntry.title,
-        finalEntry.artist,
-        finalEntry.album,
-        finalEntry.durationMs,
-        finalEntry.lrcContent,
-        finalEntry.synced ? 1 : 0,
-        finalEntry.contributorCount,
-        finalEntry.updatedAtMs
-      )
-      .run();
-  }
-
-  if (env.INSTALLS) {
-    await env.INSTALLS.put(kvKey, JSON.stringify(finalEntry));
-  }
-  return json({
-    ok: true,
-    trackKey,
-    retainedExisting: Boolean(existing) && !accepted,
-    synced: finalEntry.synced
-  });
-}
-
-async function handleLyricsLookup(url, env) {
-  const title = field(url.searchParams.get("title") || "", 120);
-  const artist = field(url.searchParams.get("artist") || "", 120);
-  if (!title) return json({ found: false }, 400);
-  const trackKey = normalizeLyricsTrackKey(title, artist);
-  const titleOnlyKey = normalizeLyricsTrackKey(title, "");
-
-  if (env.DB) {
-    await ensureD1Schema(env.DB);
-    const row = (await env.DB.prepare(
-      `SELECT title, artist, album, duration_ms, lrc_content, synced, contributor_count
-       FROM crowdsourced_lyrics WHERE track_key = ?1 OR track_key = ?2
-       ORDER BY CASE WHEN track_key = ?1 THEN 0 ELSE 1 END,
-         synced DESC,
-         LENGTH(lrc_content) DESC,
-         contributor_count DESC,
-         updated_at_ms DESC
-       LIMIT 1`
-    ).bind(trackKey, titleOnlyKey).first()) || null;
-    if (row) {
-      return json({
-        found: true,
-        title: row.title,
-        artist: row.artist,
-        album: row.album,
-        durationMs: row.duration_ms,
-        lrcContent: row.lrc_content,
-        synced: hasLrcTimestamps(row.lrc_content),
-        contributorCount: row.contributor_count
-      });
-    }
-  }
-
-  if (env.INSTALLS) {
-    const hit = await env.INSTALLS.get(`cs_lyrics:${trackKey}`, { type: "json" })
-      || await env.INSTALLS.get(`cs_lyrics:${titleOnlyKey}`, { type: "json" });
-    if (hit && hit.lrcContent) {
-      return json({ found: true, ...hit, synced: hasLrcTimestamps(hit.lrcContent) });
-    }
-  }
-  return json({ found: false });
-}
-
-function generateRecoveryCode() {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = new Uint8Array(12);
-  crypto.getRandomValues(bytes);
-  let raw = "";
-  for (let i = 0; i < 12; i++) raw += alphabet[bytes[i] % alphabet.length];
-  return `LG-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
-}
-
-async function handleAccountCreate(request, env) {
-  if (!env.DB) return json({ error: "D1 database (DB) is not bound on worker" }, 503);
-  await ensureD1Schema(env.DB);
-  const parsed = await parseBody(request, MAX_BODY_SMALL);
-  if (parsed.error) return parsed.error;
-  const body = parsed.data || {};
-  const deviceId = field(body.deviceId, 80);
-  if (!deviceId) return json({ error: "deviceId required" }, 400);
-
-  const accountId = randomHex(12);
-  const recoveryCode = generateRecoveryCode();
-  const recoveryHash = await sha256Hex(recoveryCode.replace(/[^A-Z0-9]/gi, "").toUpperCase());
-  const authToken = randomHex(24);
-  const tokenHash = await sha256Hex(authToken);
-  const email = field(body.email, 120);
-  const now = Date.now();
-
-  await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO accounts (account_id, recovery_hash, email, created_at_ms, updated_at_ms)
-       VALUES (?1, ?2, ?3, ?4, ?4)`
-    ).bind(accountId, recoveryHash, email, now),
-    env.DB.prepare(
-      `INSERT INTO account_tokens (token_hash, account_id, device_id, device_name, platform, created_at_ms, last_seen_ms)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)`
-    ).bind(tokenHash, accountId, deviceId, field(body.deviceName, 48) || "Device", field(body.platform, 24) || "android", now)
-  ]);
-
-  return json({ accountId, recoveryCode, authToken, email, createdAtMs: now });
-}
-
-async function handleAccountRecover(request, env) {
-  if (!env.DB) return json({ error: "D1 database (DB) is not bound on worker" }, 503);
-  await ensureD1Schema(env.DB);
-  const parsed = await parseBody(request, MAX_BODY_SMALL);
-  if (parsed.error) return parsed.error;
-  const body = parsed.data || {};
-  const deviceId = field(body.deviceId, 80);
-  const cleanCode = String(body.recoveryCode || "").replace(/[^A-Z0-9]/gi, "").toUpperCase();
-  if (!deviceId || cleanCode.length < 10) return json({ error: "invalid recovery code" }, 400);
-
-  const recoveryHash = await sha256Hex(cleanCode);
-  const account = await env.DB.prepare(
-    `SELECT account_id, email, created_at_ms FROM accounts WHERE recovery_hash = ?1 LIMIT 1`
-  ).bind(recoveryHash).first();
-  if (!account) return json({ error: "invalid recovery code" }, 404);
-
-  const authToken = randomHex(24);
-  const tokenHash = await sha256Hex(authToken);
-  const now = Date.now();
-  await env.DB.prepare(
-    `INSERT INTO account_tokens (token_hash, account_id, device_id, device_name, platform, created_at_ms, last_seen_ms)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)`
-  ).bind(tokenHash, account.account_id, deviceId, field(body.deviceName, 48) || "Device", field(body.platform, 24) || "android", now).run();
-
-  return json({
-    accountId: account.account_id,
-    recoveryCode: body.recoveryCode,
-    authToken,
-    email: account.email || "",
-    createdAtMs: account.created_at_ms
-  });
-}
+// Account auth/profile handlers moved to ./src/accounts.js
 
 async function allocateAccountSyncCursor(db, accountId) {
   await db.prepare(
@@ -2202,6 +1333,22 @@ async function handleAccountSync(request, env) {
     env.DB.prepare(`UPDATE account_tokens SET last_seen_ms = ?1 WHERE token_hash = ?2`).bind(now, tokenHash)
   ];
 
+  if (Array.isArray(body.deletedPlaylists)) {
+    for (const rawName of body.deletedPlaylists.slice(0, 100)) {
+      const cleanName = field(String(rawName || ""), 80);
+      if (!cleanName) continue;
+      const key = cleanName.toLowerCase();
+      writes.push(
+        env.DB.prepare(`DELETE FROM account_playlists WHERE account_id = ?1 AND LOWER(name) = ?2`).bind(accountId, key),
+        env.DB.prepare(
+          `INSERT INTO account_sync_tombstones (account_id, entity_type, entity_key, deleted_at_ms)
+           VALUES (?1, 'playlist', ?2, ?3)
+           ON CONFLICT(account_id, entity_type, entity_key) DO UPDATE SET deleted_at_ms = excluded.deleted_at_ms`
+        ).bind(accountId, key, now)
+      );
+    }
+  }
+
   if (Array.isArray(body.playlists)) {
     for (const pl of syncEntities?.playlists || sanitizeSyncPlaylists(body.playlists)) {
       writes.push(
@@ -2209,7 +1356,10 @@ async function handleAccountSync(request, env) {
           `INSERT INTO account_playlists (account_id, name, tracks_json, updated_at_ms)
            VALUES (?1, ?2, ?3, ?4)
            ON CONFLICT(account_id, name) DO UPDATE SET tracks_json = excluded.tracks_json, updated_at_ms = excluded.updated_at_ms`
-        ).bind(accountId, pl.name, JSON.stringify(pl.tracks), now)
+        ).bind(accountId, pl.name, JSON.stringify(pl.tracks), now),
+        env.DB.prepare(
+          `DELETE FROM account_sync_tombstones WHERE account_id = ?1 AND entity_type = 'playlist' AND entity_key = ?2`
+        ).bind(accountId, pl.name.toLowerCase())
       );
     }
   }
@@ -2221,7 +1371,12 @@ async function handleAccountSync(request, env) {
         writes.push(
           env.DB.prepare(
             `DELETE FROM account_favorites WHERE account_id = ?1 AND track_key = ?2`
-          ).bind(accountId, k)
+          ).bind(accountId, k),
+          env.DB.prepare(
+            `INSERT INTO account_sync_tombstones (account_id, entity_type, entity_key, deleted_at_ms)
+             VALUES (?1, 'favorite', ?2, ?3)
+             ON CONFLICT(account_id, entity_type, entity_key) DO UPDATE SET deleted_at_ms = excluded.deleted_at_ms`
+          ).bind(accountId, k, now)
         );
         continue;
       }
@@ -2230,7 +1385,10 @@ async function handleAccountSync(request, env) {
           `INSERT INTO account_favorites (account_id, track_key, title, artist, album, duration_ms, updated_at_ms)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
            ON CONFLICT(account_id, track_key) DO UPDATE SET album = excluded.album, updated_at_ms = excluded.updated_at_ms`
-        ).bind(accountId, k, fav.title, fav.artist, fav.album, fav.durationMs, now)
+        ).bind(accountId, k, fav.title, fav.artist, fav.album, fav.durationMs, now),
+        env.DB.prepare(
+          `DELETE FROM account_sync_tombstones WHERE account_id = ?1 AND entity_type = 'favorite' AND entity_key = ?2`
+        ).bind(accountId, k)
       );
     }
   }
@@ -2273,7 +1431,7 @@ async function handleAccountSync(request, env) {
     }
   }
 
-  const [entityRows, plRows, favRows, evRows, tagRows, accountSyncState] = await Promise.all([
+  const [entityRows, plRows, favRows, evRows, tagRows, accountSyncState, tombRows, plCnt, favCnt, evCnt, tagCnt] = await Promise.all([
     usesEntityIds
       ? env.DB.prepare(
         `SELECT entity_type, entity_id, revision, cursor, data_json FROM account_sync_entities
@@ -2290,8 +1448,16 @@ async function handleAccountSync(request, env) {
     env.DB.prepare(`SELECT title, artist, album, duration_ms, mood, vibe, updated_at_ms FROM account_track_tags WHERE account_id = ?1 AND updated_at_ms >= ?2`).bind(accountId, sinceMs).all(),
     usesEntityIds || negotiation.capabilities.has("sync_cursor_v1")
       ? env.DB.prepare(`SELECT cursor FROM account_sync_state WHERE account_id = ?1 LIMIT 1`).bind(accountId).first()
-      : Promise.resolve(null)
+      : Promise.resolve(null),
+    env.DB.prepare(`SELECT entity_type, entity_key FROM account_sync_tombstones WHERE account_id = ?1 AND deleted_at_ms >= ?2`).bind(accountId, sinceMs).all(),
+    env.DB.prepare(`SELECT COUNT(*) AS cnt FROM account_playlists WHERE account_id = ?1`).bind(accountId).first(),
+    env.DB.prepare(`SELECT COUNT(*) AS cnt FROM account_favorites WHERE account_id = ?1`).bind(accountId).first(),
+    env.DB.prepare(`SELECT COUNT(*) AS cnt FROM account_play_events WHERE account_id = ?1`).bind(accountId).first(),
+    env.DB.prepare(`SELECT COUNT(*) AS cnt FROM account_track_tags WHERE account_id = ?1`).bind(accountId).first()
   ]);
+
+  const deletedPlaylists = (tombRows?.results || []).filter((r) => r.entity_type === "playlist").map((r) => r.entity_key);
+  const deletedFavorites = (tombRows?.results || []).filter((r) => r.entity_type === "favorite").map((r) => r.entity_key);
 
   const entityResults = entityRows.results || [];
   const readEntities = (type) => entityResults
@@ -2333,7 +1499,16 @@ async function handleAccountSync(request, env) {
       mood: r.mood,
       vibe: r.vibe,
       updatedAtMs: r.updated_at_ms
-    }))
+    })),
+    deletedPlaylists,
+    deletedFavorites,
+    hasMoreEvents: (evRows.results || []).length >= 1000,
+    summary: {
+      playlistsCount: Number(plCnt?.cnt) || 0,
+      favoritesCount: Number(favCnt?.cnt) || 0,
+      playEventsCount: Number(evCnt?.cnt) || 0,
+      trackTagsCount: Number(tagCnt?.cnt) || 0
+    }
   };
   if (usesEntityIds) response.tracks = trackEntities;
   if (negotiation.version === SYNC_PROTOCOL_VERSION) {

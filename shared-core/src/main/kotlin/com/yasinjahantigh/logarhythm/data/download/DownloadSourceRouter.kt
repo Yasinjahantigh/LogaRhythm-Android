@@ -114,9 +114,10 @@ class DownloadSourceRouter @Inject constructor(
 
             publishStatus(isVpnActive = true, isBenchmarking = true)
             val targets = listOf(
-                DownloadSource.SAAVN to "https://saavn.dev/api/search/songs?query=a&limit=1",
+                DownloadSource.SAAVN to "https://saavn.sumit.co/api/search/songs?query=a&limit=1",
                 DownloadSource.DEEZER to "https://api.deezer.com/chart/0/tracks?limit=1",
-                DownloadSource.RADIOJAVAN to "https://api.radiojavan.com/api2/search?query=a"
+                DownloadSource.RADIOJAVAN to "https://api.radiojavan.com/api2/search?query=a",
+                DownloadSource.PERSIAN_WEB to "https://alismusic.ir/"
             )
 
             withContext(Dispatchers.IO) {
@@ -159,16 +160,19 @@ class DownloadSourceRouter @Inject constructor(
             }
         }
 
-        val rankedSources = sortByMeasuredSpeed(
+        val primarySources = sortByMeasuredSpeed(
             candidates = listOf(
                 DownloadSource.DEEZER,
                 DownloadSource.ITUNES,
-                DownloadSource.SAAVN,
                 DownloadSource.RADIOJAVAN
             ),
             vpnActive = true
         )
-        return rankedSources.map { it.raw } + "ytdlp"
+        return primarySources.map { it.raw } + listOf(
+            DownloadSource.PERSIAN_WEB.raw,
+            "ytdlp",
+            DownloadSource.SAAVN.raw
+        )
     }
 
     /**
@@ -194,7 +198,8 @@ class DownloadSourceRouter @Inject constructor(
         return sortByMeasuredSpeed(
             candidates = listOf(
                 DownloadSource.SAAVN,
-                DownloadSource.RADIOJAVAN
+                DownloadSource.RADIOJAVAN,
+                DownloadSource.PERSIAN_WEB
             ),
             vpnActive = true
         )
@@ -224,8 +229,9 @@ class DownloadSourceRouter @Inject constructor(
                 when (source) {
                     DownloadSource.RADIOJAVAN -> 0
                     DownloadSource.DEEZER -> 1
-                    DownloadSource.SAAVN -> 2
-                    else -> 3
+                    DownloadSource.PERSIAN_WEB -> 2
+                    DownloadSource.SAAVN -> 3
+                    else -> 4
                 }
             }
         }
@@ -301,18 +307,21 @@ class DownloadSourceRouter @Inject constructor(
         private const val FAILURE_COOLDOWN_MS = 90 * 1000L
         private const val FAILED_PENALTY_MS = 30_000L
 
-        private val NO_VPN_SEARCH_BUCKETS = listOf("itunes", "radiojavan", "deezer", "saavn", "ytdlp")
+        private val NO_VPN_SEARCH_BUCKETS = listOf("itunes", "deezer", "radiojavan", "persian_web", "ytdlp", "saavn")
         private val NO_VPN_AUDIO_SOURCES = listOf(
             DownloadSource.RADIOJAVAN,
+            DownloadSource.PERSIAN_WEB,
             DownloadSource.SAAVN
         )
 
         // Reasonable defaults before the first VPN probe finishes (overridden by live timings).
+        // JioSaavn is intentionally deprioritized to avoid irrelevant catalog matches.
         private val DEFAULT_VPN_PRIOR_MS = mapOf(
-            DownloadSource.SAAVN to 420L,
-            DownloadSource.DEEZER to 460L,
-            DownloadSource.ITUNES to 490L,
-            DownloadSource.RADIOJAVAN to 520L
+            DownloadSource.DEEZER to 420L,
+            DownloadSource.ITUNES to 460L,
+            DownloadSource.RADIOJAVAN to 500L,
+            DownloadSource.PERSIAN_WEB to 620L,
+            DownloadSource.SAAVN to 1_400L
         )
     }
 }

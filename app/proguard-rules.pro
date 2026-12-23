@@ -55,6 +55,13 @@
 -keep class * extends androidx.media3.session.MediaLibraryService
 -keep class com.yasinjahantigh.logarhythm.playback.StereoBalanceAudioProcessor { *; }
 
+# TinyASR JNI callback: tinyasr_jni.cpp resolves onProgress(F)V reflectively on the runtime
+# class of the ProgressSink passed to nativeTranscribe. Without these rules R8 renames or
+# merges the lambda method and the JNI lookup fails with NoSuchMethodError.
+-keep interface com.yasinjahantigh.logarhythm.data.audio.AndroidTinyAsrBinding$ProgressSink { *; }
+-keep class com.yasinjahantigh.logarhythm.data.audio.AndroidTinyAsrBinding$ProgressRelay { *; }
+-keep class * implements com.yasinjahantigh.logarhythm.data.audio.AndroidTinyAsrBinding$ProgressSink { *; }
+
 # Keep OkHttp / JSON / Parcelize / Coroutine reflection targets cleanly
 -dontwarn okhttp3.**
 -dontwarn okio.**

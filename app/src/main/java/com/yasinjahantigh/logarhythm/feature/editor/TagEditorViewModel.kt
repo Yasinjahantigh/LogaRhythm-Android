@@ -26,6 +26,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.yasinjahantigh.logarhythm.data.download.metadata.DeezerClient
 import com.yasinjahantigh.logarhythm.data.download.metadata.ItunesClient
+import com.yasinjahantigh.logarhythm.data.download.metadata.SoundCloudMetadataClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -41,6 +42,7 @@ class TagEditorViewModel @Inject constructor(
     private val metadataResolver: MetadataResolver,
     private val itunesClient: ItunesClient,
     private val deezerClient: DeezerClient,
+    private val soundCloudClient: SoundCloudMetadataClient,
     private val httpClient: OkHttpClient
 ) : ViewModel() {
 
@@ -135,9 +137,17 @@ class TagEditorViewModel @Inject constructor(
                 .map { CoverCandidate(it.url, it.title, it.artist) }
             val deezer = runCatching { deezerClient.searchCandidates(title, artist) }.getOrDefault(emptyList())
                 .map { CoverCandidate(it.url, it.title, it.artist) }
-            _coverCandidates.value = (itunes + deezer)
+            val soundCloudQuery = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" ").trim()
+            val soundCloud = if (soundCloudQuery.length >= 2) {
+                runCatching { soundCloudClient.searchCandidates(soundCloudQuery, limit = 6) }.getOrDefault(emptyList())
+                    .mapNotNull { hit ->
+                        val art = hit.artworkUrl?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        CoverCandidate(art, hit.title, "${hit.artist.ifBlank { artist }} • SoundCloud")
+                    }
+            } else emptyList()
+            _coverCandidates.value = (itunes + deezer + soundCloud)
                 .distinctBy { it.url }
-                .take(12)
+                .take(18)
             _findingCovers.value = false
         }
     }

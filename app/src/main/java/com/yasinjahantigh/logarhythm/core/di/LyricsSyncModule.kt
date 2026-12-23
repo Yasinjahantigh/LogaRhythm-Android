@@ -53,6 +53,8 @@ object LyricsSyncModule {
 
         override fun provide(): NativeTinyAsr? =
             if (AndroidTinyAsrBinding.isAvailable()) AndroidTinyAsrBinding() else null
+
+        override fun loadError(): String? = AndroidTinyAsrBinding.getLoadError()
     }
 
     @Provides

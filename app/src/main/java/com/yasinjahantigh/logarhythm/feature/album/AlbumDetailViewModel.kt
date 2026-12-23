@@ -43,6 +43,14 @@ class AlbumDetailViewModel @Inject constructor(
 
     fun playNext(track: Track) = playerController.playNext(track)
     fun addToQueue(track: Track) = playerController.addToQueue(track)
+    fun playTracks(selected: List<Track>) {
+        if (selected.isNotEmpty()) {
+            playerController.setShuffleEnabled(false)
+            playerController.play(selected, 0)
+        }
+    }
+    fun playNext(selected: List<Track>) = selected.asReversed().forEach(playerController::playNext)
+    fun addToQueue(selected: List<Track>) = selected.forEach(playerController::addToQueue)
 
     fun playAll() {
         val list = tracks.value

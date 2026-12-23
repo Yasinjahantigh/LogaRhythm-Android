@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
@@ -36,11 +37,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -92,8 +90,8 @@ fun MiniPlayerContent(
     tint: Color? = null
 ) {
     val scope = rememberCoroutineScope()
-    var dragOffsetX by remember { mutableFloatStateOf(0f) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val dragOffsetX = remember { Animatable(0f) }
+    val dragOffsetY = remember { Animatable(0f) }
     val haptic = LocalHapticFeedback.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val scheme = MaterialTheme.colorScheme
@@ -106,50 +104,57 @@ fun MiniPlayerContent(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                translationX = dragOffsetX
-                translationY = dragOffsetY
-                if (dragOffsetY > 0f) {
-                    alpha = (1f - dragOffsetY / 140f).coerceIn(0.45f, 1f)
+                translationX = dragOffsetX.value
+                translationY = dragOffsetY.value
+                val dy = dragOffsetY.value
+                if (dy > 0f) {
+                    alpha = (1f - dy / 140f).coerceIn(0.45f, 1f)
                 }
             }
             .draggable(
                 orientation = Orientation.Horizontal,
                 state = rememberDraggableState { delta ->
-                    dragOffsetX = (dragOffsetX + delta).coerceIn(-180f, 180f)
+                    scope.launch {
+                        dragOffsetX.snapTo((dragOffsetX.value + delta).coerceIn(-180f, 180f))
+                    }
                 },
-                onDragStopped = {
-                    val current = dragOffsetX
-                    if (abs(current) > 100f) {
+                onDragStopped = { velocity ->
+                    val current = dragOffsetX.value
+                    val triggered = abs(current) > 100f || abs(velocity) > 650f
+                    if (triggered) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val goNext = if (isRtl) current > 0 else current < 0
+                        val dir = if (abs(current) > 12f) current else velocity
+                        val goNext = if (isRtl) dir > 0 else dir < 0
                         if (goNext) onNext() else onPrevious()
                     }
                     scope.launch {
-                        androidx.compose.animation.core.animate(
-                            initialValue = dragOffsetX,
-                            targetValue = 0f,
-                            animationSpec = spring()
-                        ) { value, _ -> dragOffsetX = value }
+                        dragOffsetX.animateTo(0f, spring())
                     }
                 }
             )
             .draggable(
                 orientation = Orientation.Vertical,
-                enabled = onDismiss != null,
+                enabled = true,
                 state = rememberDraggableState { delta ->
-                    dragOffsetY = (dragOffsetY + delta).coerceIn(0f, 120f)
+                    val maxY = if (onDismiss != null) 120f else 0f
+                    scope.launch {
+                        dragOffsetY.snapTo((dragOffsetY.value + delta).coerceIn(-96f, maxY))
+                    }
                 },
-                onDragStopped = {
-                    if (dragOffsetY > 70f) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onDismiss?.invoke()
+                onDragStopped = { velocity ->
+                    val current = dragOffsetY.value
+                    when {
+                        current < -42f || velocity < -600f -> {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onExpand()
+                        }
+                        onDismiss != null && (current > 70f || velocity > 650f) -> {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onDismiss.invoke()
+                        }
                     }
                     scope.launch {
-                        androidx.compose.animation.core.animate(
-                            initialValue = dragOffsetY,
-                            targetValue = 0f,
-                            animationSpec = spring()
-                        ) { value, _ -> dragOffsetY = value }
+                        dragOffsetY.animateTo(0f, spring())
                     }
                 }
             )
@@ -240,36 +245,41 @@ fun MiniPlayerContent(
                             style = Stroke(width = stroke, cap = StrokeCap.Round)
                         )
                     }
-                    FilledIconButton(
+                    Surface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onTogglePlayPause()
                         },
+                        shape = CircleShape,
+                        color = accent,
+                        contentColor = scheme.onPrimary,
                         modifier = Modifier
                             .size(ringSize - 9.dp)
-                            .testTag("mini_player_play_pause"),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = accent,
-                            contentColor = scheme.onPrimary
-                        )
+                            .testTag("mini_player_play_pause")
                     ) {
-                        androidx.compose.animation.AnimatedContent(
-                            targetState = isPlaying,
-                            transitionSpec = {
-                                (androidx.compose.animation.scaleIn(initialScale = 0.72f) +
-                                    androidx.compose.animation.fadeIn())
-                                    .togetherWith(
-                                        androidx.compose.animation.scaleOut(targetScale = 0.72f) +
-                                            androidx.compose.animation.fadeOut()
-                                    )
-                            },
-                            label = "mini_play_pause_icon"
-                        ) { playing ->
-                            Icon(
-                                imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = stringResource(if (playing) R.string.cd_pause else R.string.cd_play),
-                                modifier = Modifier.size(24.dp)
-                            )
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            androidx.compose.animation.AnimatedContent(
+                                targetState = isPlaying,
+                                contentAlignment = Alignment.Center,
+                                transitionSpec = {
+                                    (androidx.compose.animation.scaleIn(initialScale = 0.72f) +
+                                        androidx.compose.animation.fadeIn())
+                                        .togetherWith(
+                                            androidx.compose.animation.scaleOut(targetScale = 0.72f) +
+                                                androidx.compose.animation.fadeOut()
+                                        )
+                                },
+                                label = "mini_play_pause_icon"
+                            ) { playing ->
+                                Icon(
+                                    imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = stringResource(if (playing) R.string.cd_pause else R.string.cd_play),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
                     }
                 }

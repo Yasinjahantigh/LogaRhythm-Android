@@ -52,7 +52,8 @@ fun PlayerQuickActions(
     onOpenAudioOutput: () -> Unit,
     onOpenQueue: () -> Unit,
     modifier: Modifier = Modifier,
-    showOutputAction: Boolean = true
+    showOutputAction: Boolean = true,
+    compact: Boolean = false
 ) {
     val scheme = MaterialTheme.colorScheme
     Surface(
@@ -72,6 +73,7 @@ fun PlayerQuickActions(
                 label = stringResource(R.string.player_action_lyrics),
                 active = showLyrics,
                 onClick = onToggleLyrics,
+                compact = compact,
                 modifier = Modifier.weight(1f).testTag("player_lyrics_toggle_button")
             )
             QuickAction(
@@ -79,6 +81,7 @@ fun PlayerQuickActions(
                 label = timerLabel ?: stringResource(R.string.player_action_timer),
                 active = timerLabel != null,
                 onClick = onOpenTimer,
+                compact = compact,
                 modifier = Modifier.weight(1f).testTag("player_sleep_timer_button")
             )
             if (showOutputAction) {
@@ -87,6 +90,7 @@ fun PlayerQuickActions(
                     label = outputLabel,
                     active = outputActive,
                     onClick = onOpenAudioOutput,
+                    compact = compact,
                     modifier = Modifier.weight(1f).testTag("player_audio_output_button")
                 )
             }
@@ -95,6 +99,7 @@ fun PlayerQuickActions(
                 label = stringResource(R.string.player_action_queue),
                 active = false,
                 onClick = onOpenQueue,
+                compact = compact,
                 modifier = Modifier.weight(1f).testTag("player_queue_button")
             )
         }
@@ -107,6 +112,7 @@ private fun QuickAction(
     label: String,
     active: Boolean,
     onClick: () -> Unit,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -122,7 +128,7 @@ private fun QuickAction(
     val tint = if (active) scheme.primary else scheme.onSurface.copy(alpha = 0.72f)
     Column(
         modifier = modifier
-            .defaultMinSize(minHeight = 42.dp)
+            .defaultMinSize(minHeight = if (compact) 36.dp else 42.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -130,14 +136,14 @@ private fun QuickAction(
             .clip(RoundedCornerShape(16.dp))
             .background(container)
             .clickable(onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 4.dp),
+            .padding(vertical = if (compact) 4.dp else 6.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = tint,
-            modifier = Modifier.size(19.dp)
+            modifier = Modifier.size(if (compact) 18.dp else 19.dp)
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(

@@ -3,6 +3,7 @@ package com.yasinjahantigh.logarhythm.feature.library
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,11 +12,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -23,6 +28,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -81,12 +90,31 @@ fun SelectionTopBar(
     }
 }
 
-/** Floating bar of bulk actions. Icons scroll horizontally so narrow phones keep every action. */
+/**
+ * Samsung Music-style fixed bottom bar of bulk actions.
+ * Keeps up to 4 primary actions (with destructive actions like Delete prioritized and always visible)
+ * directly on screen, tucking extra actions into an overflow menu so Delete is never scrolled away.
+ */
 @Composable
 fun SelectionActionBar(
     actions: List<SelectionAction>,
     modifier: Modifier = Modifier
 ) {
+    var showOverflow by remember { mutableStateOf(false) }
+    val (pinned, overflow) = remember(actions) {
+        if (actions.size <= 5) {
+            actions to emptyList()
+        } else {
+            // Always keep destructive (tinted) actions like Delete directly visible on the main bar.
+            val destructive = actions.filter { it.iconTint != null }
+            val normal = actions.filter { it.iconTint == null }
+            val slotsForNormal = (4 - destructive.size).coerceAtLeast(1)
+            val primary = normal.take(slotsForNormal) + destructive.take(4)
+            val extra = actions.filterNot { it in primary }
+            primary to extra
+        }
+    }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -99,16 +127,17 @@ fun SelectionActionBar(
     ) {
         Row(
             modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            actions.forEach { action ->
+            pinned.forEach { action ->
                 Column(
                     modifier = Modifier
-                        .widthIn(min = 74.dp)
+                        .weight(1f)
                         .clickable(onClick = action.onClick)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
@@ -121,12 +150,85 @@ fun SelectionActionBar(
                     Text(
                         text = action.label,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        color = action.iconTint ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
+            if (overflow.isNotEmpty()) {
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showOverflow = true }
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = stringResource(R.string.selection_more),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(23.dp)
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = stringResource(R.string.selection_more),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showOverflow,
+                        onDismissRequest = { showOverflow = false }
+                    ) {
+                        overflow.forEach { action ->
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = action.icon,
+                                        contentDescription = null,
+                                        tint = action.iconTint ?: MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                text = { Text(action.label) },
+                                onClick = {
+                                    showOverflow = false
+                                    action.onClick()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
+}
+
+@Composable
+fun BatchDeleteConfirmDialog(
+    count: Int,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.selection_delete_confirm_title)) },
+        text = { Text(stringResource(R.string.selection_delete_confirm_msg, count)) },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+            ) {
+                Text(stringResource(R.string.btn_delete))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.btn_cancel))
+            }
+        }
+    )
 }

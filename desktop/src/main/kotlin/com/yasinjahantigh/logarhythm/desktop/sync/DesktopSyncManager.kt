@@ -38,6 +38,9 @@ import com.yasinjahantigh.logarhythm.domain.sync.SyncPlatform
 import com.yasinjahantigh.logarhythm.domain.sync.SyncProtocol
 import com.yasinjahantigh.logarhythm.domain.sync.SyncRemoteCommand
 import com.yasinjahantigh.logarhythm.domain.sync.SyncEntityIdentity
+import com.yasinjahantigh.logarhythm.domain.sync.SyncAccountDevice
+import com.yasinjahantigh.logarhythm.domain.sync.SyncAccountSession
+import com.yasinjahantigh.logarhythm.domain.sync.SyncAccountSummary
 import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckOutcome
 import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckRequest
 import com.yasinjahantigh.logarhythm.domain.sync.SyncCursorAckRequest
@@ -94,6 +97,11 @@ data class DesktopSyncState(
     val isAccountBusy: Boolean = false,
     val isAccountSyncing: Boolean = false,
     val revealedRecoveryCode: String? = null,
+    val accountDevices: List<SyncAccountDevice> = emptyList(),
+    val accountSummary: SyncAccountSummary? = null,
+    val quickLoginCode: com.yasinjahantigh.logarhythm.domain.sync.SyncQuickLoginCode? = null,
+    val accountError: String? = null,
+    val accountNotice: String? = null,
     val activeJam: SyncJamSession? = null,
     val jamRole: SyncJamRole = SyncJamRole.NONE,
     val jamClockOffsetMs: Long = 0L,
@@ -207,6 +215,9 @@ class DesktopSyncManager(
     @Volatile
     private var lastAppliedJamRev: Long = 0L
 
+    @Volatile
+    private var lastProcessedRoomMetadataKey: String? = null
+
     private var cachedMatcherKey: Pair<List<Track>, List<String>>? = null
     private var cachedMatcherIndex: SyncTrackMatcher.Index? = null
 
@@ -311,11 +322,15 @@ class DesktopSyncManager(
     private fun matchLocalTrack(
         ref: SyncedTrackRef,
         localTracks: List<Track>,
-        matcher: SyncTrackMatcher.Index = getOrBuildMatcher(localTracks)
+        matcher: SyncTrackMatcher.Index = getOrBuildMatcher(localTracks),
+        localTrackIds: Set<String>? = null
     ): String? {
         val entityId = ref.entityId?.takeIf { it.isNotBlank() }
         val exactMatch = entityId?.let(database::findTrackIdBySyncEntityId)
-            ?.takeIf { localId -> localTracks.any { it.id == localId } }
+            ?.takeIf { localId ->
+                if (localTrackIds != null) localId in localTrackIds
+                else localTracks.any { it.id == localId }
+            }
         if (exactMatch != null) return exactMatch
 
         val fallbackId = matcher.match(ref.artist, ref.title, ref.durationMs).localTrackId ?: return null
@@ -357,12 +372,13 @@ class DesktopSyncManager(
 
     private fun rememberRoomEntityMetadata(room: SyncRoomSnapshot) {
         val localTracks = database.tracks.value
+        val localTrackIds = localTracks.mapTo(HashSet(localTracks.size * 2)) { it.id }
         val matcher = getOrBuildMatcher(localTracks)
         val localPlaylists = database.playlists.value
         for (device in room.devices) {
             val trackRefs = device.tracks + device.favorites + device.playlists.flatMap { it.tracks }
             for (ref in trackRefs) {
-                matchLocalTrack(ref, localTracks, matcher)?.let { localId ->
+                matchLocalTrack(ref, localTracks, matcher, localTrackIds)?.let { localId ->
                     rememberTrackSyncMetadata(ref, localId)
                 }
             }
@@ -569,6 +585,7 @@ class DesktopSyncManager(
     suspend fun leaveRoom() {
         stopJamJobs()
         pendingAutoPlayJamKey = null
+        lastProcessedRoomMetadataKey = null
         val cfg = settingsStore.current
         val roomId = cfg.syncRoomId
         val secret = cfg.syncRoomSecret
@@ -832,9 +849,32 @@ class DesktopSyncManager(
         }
     }
 
+    private fun roomMetadataKey(room: SyncRoomSnapshot, localTracksCount: Int, syncPlaylists: Boolean): String {
+        val sb = StringBuilder(256)
+        sb.append(room.roomId).append('|').append(localTracksCount).append('|').append(syncPlaylists)
+        for (dev in room.devices) {
+            sb.append(';')
+                .append(dev.deviceId).append(':')
+                .append(dev.tracks.size).append(',')
+                .append(dev.favorites.size).append(',')
+                .append(dev.playlists.size).append(',')
+                .append(dev.playlists.sumOf { it.tracks.size }).append(',')
+                .append(dev.playEvents.size).append(',')
+                .append(dev.playEvents.lastOrNull()?.timestamp ?: 0L).append(',')
+                .append(dev.playEvents.maxOfOrNull { it.timestamp } ?: 0L).append(',')
+                .append(dev.tracks.count { it.isFavorite })
+        }
+        return sb.toString()
+    }
+
     private fun onRoomReceived(room: SyncRoomSnapshot) {
-        rememberRoomEntityMetadata(room)
         val cfg = settingsStore.current
+        val localTracks = database.tracks.value
+        val metadataKey = roomMetadataKey(room, localTracks.size, cfg.syncPlaylists)
+        if (metadataKey == lastProcessedRoomMetadataKey) return
+        lastProcessedRoomMetadataKey = metadataKey
+
+        rememberRoomEntityMetadata(room)
         val selfId = cfg.syncDeviceId
         val peers = room.devices.filter { it.deviceId != selfId }
         if (peers.isEmpty()) return
@@ -846,18 +886,16 @@ class DesktopSyncManager(
         }
 
         // 2. Auto-sync Liked Songs (favorites) across devices
-        if (cfg.syncPlaylists) {
-            val localTracks = database.tracks.value
-            if (localTracks.isNotEmpty()) {
-                val favIds = database.favoriteIds.value
-                val matcher = SyncTrackMatcher.buildIndex(localTracks)
-                for (peer in peers) {
-                    val refs = peer.favorites + peer.tracks.filter { it.isFavorite }
-                    for (ref in refs) {
-                val localId = matchLocalTrack(ref, localTracks, matcher) ?: continue
-                        if (localId !in favIds) {
-                            database.setFavorite(localId, true)
-                        }
+        if (cfg.syncPlaylists && localTracks.isNotEmpty()) {
+            val favIds = database.favoriteIds.value
+            val localTrackIds = localTracks.mapTo(HashSet(localTracks.size * 2)) { it.id }
+            val matcher = getOrBuildMatcher(localTracks)
+            for (peer in peers) {
+                val refs = peer.favorites + peer.tracks.filter { it.isFavorite }
+                for (ref in refs) {
+                    val localId = matchLocalTrack(ref, localTracks, matcher, localTrackIds) ?: continue
+                    if (localId !in favIds) {
+                        database.setFavorite(localId, true)
                     }
                 }
             }
@@ -1511,7 +1549,7 @@ class DesktopSyncManager(
 
     private suspend fun applyJamToPlayer(jam: SyncJamSession, clockOffsetMs: Long) {
         val localTracks = database.tracks.value
-        val matcher = SyncTrackMatcher.buildIndex(localTracks)
+        val matcher = getOrBuildMatcher(localTracks)
         val missingQueue = jam.queue
             .drop((jam.queueIndex + 1).coerceAtLeast(0))
             .filter { qt -> matcher.match(qt.artist, qt.title, qt.durationMs).localTrackId == null }
@@ -1647,80 +1685,259 @@ class DesktopSyncManager(
         )
     }
 
-    // ── Offline-First Cloud Account (Recovery Code + optional email) ──────────────
+    // ── Spotify-Style & Offline-First Cloud Account ─────────────────────────────
+
+    fun clearAccountMessages() {
+        _state.update { it.copy(accountError = null, accountNotice = null) }
+    }
+
+    private fun saveDesktopSession(s: SyncAccountSession, revealRecovery: Boolean) {
+        settingsStore.update { cur ->
+            cur.copy(
+                syncAccountId = s.accountId,
+                syncAccountAuthToken = s.authToken.ifBlank { cur.syncAccountAuthToken },
+                syncAccountRecoveryCode = s.recoveryCode.ifBlank { cur.syncAccountRecoveryCode },
+                syncAccountEmail = s.optionalEmail.ifBlank { null },
+                syncAccountUsername = s.username.ifBlank { cur.syncAccountUsername },
+                syncAccountDisplayName = s.displayName.ifBlank { cur.syncAccountDisplayName },
+                syncAccountAvatarColor = s.avatarColor.ifBlank { cur.syncAccountAvatarColor },
+                syncAccountBio = s.bio.ifBlank { null },
+                syncAccountHasPassword = s.hasPassword,
+                syncLastAccountSyncAtMs = 0L
+            )
+        }
+        _state.update {
+            it.copy(
+                isAccountBusy = false,
+                accountError = null,
+                revealedRecoveryCode = if (revealRecovery && s.recoveryCode.isNotBlank()) s.recoveryCode else null
+            )
+        }
+    }
+
+    private fun desktopDeviceName(): String {
+        val cfg = settingsStore.current
+        return cfg.syncDeviceName.ifBlank { cfg.syncAccountDisplayName.orEmpty() }
+            .ifBlank { DesktopPlatformUtils.osFallbackDeviceName() }
+    }
+
+    suspend fun registerAccount(username: String, password: String, displayName: String, avatarColor: String = "#D6B36E", email: String = ""): Boolean {
+        _state.update { it.copy(isAccountBusy = true, accountError = null, accountNotice = null) }
+        val cfg = settingsStore.current
+        return when (val res = apiClient.registerAccount(
+            baseUrl = activeBaseUrl(),
+            username = username,
+            password = password,
+            displayName = displayName,
+            avatarColor = avatarColor,
+            optionalEmail = email,
+            deviceId = cfg.syncDeviceId,
+            deviceName = desktopDeviceName()
+        )) {
+            is SyncApiResult.Success -> {
+                saveDesktopSession(res.data, revealRecovery = true)
+                scope.launch(Dispatchers.IO) { syncAccountNow(silent = true); refreshAccountProfile() }
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name, lastError = res.kind, lastErrorDetail = res.detail) }
+                false
+            }
+        }
+    }
+
+    suspend fun loginAccount(identifier: String, password: String): Boolean {
+        _state.update { it.copy(isAccountBusy = true, accountError = null, accountNotice = null) }
+        val cfg = settingsStore.current
+        return when (val res = apiClient.loginAccount(
+            baseUrl = activeBaseUrl(),
+            identifier = identifier,
+            password = password,
+            deviceId = cfg.syncDeviceId,
+            deviceName = desktopDeviceName()
+        )) {
+            is SyncApiResult.Success -> {
+                saveDesktopSession(res.data, revealRecovery = false)
+                scope.launch(Dispatchers.IO) { syncAccountNow(silent = false); refreshAccountProfile() }
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name, lastError = res.kind, lastErrorDetail = res.detail) }
+                false
+            }
+        }
+    }
+
+    suspend fun claimQuickLogin(code: String): Boolean {
+        _state.update { it.copy(isAccountBusy = true, accountError = null, accountNotice = null) }
+        val cfg = settingsStore.current
+        return when (val res = apiClient.claimQuickLogin(
+            baseUrl = activeBaseUrl(),
+            code = code,
+            deviceId = cfg.syncDeviceId,
+            deviceName = desktopDeviceName()
+        )) {
+            is SyncApiResult.Success -> {
+                saveDesktopSession(res.data, revealRecovery = false)
+                scope.launch(Dispatchers.IO) { syncAccountNow(silent = false); refreshAccountProfile() }
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name) }
+                false
+            }
+        }
+    }
+
+    suspend fun startQuickLogin(): Boolean {
+        val token = settingsStore.current.syncAccountAuthToken ?: return false
+        return when (val res = apiClient.startQuickLogin(activeBaseUrl(), token)) {
+            is SyncApiResult.Success -> { _state.update { it.copy(quickLoginCode = res.data) }; true }
+            is SyncApiResult.Failure -> { _state.update { it.copy(accountError = res.detail ?: res.kind.name) }; false }
+        }
+    }
+
+    fun dismissQuickLoginCode() { _state.update { it.copy(quickLoginCode = null) } }
+
+    suspend fun refreshAccountProfile() {
+        val token = settingsStore.current.syncAccountAuthToken ?: return
+        when (val res = apiClient.fetchAccountMe(activeBaseUrl(), token)) {
+            is SyncApiResult.Success -> {
+                val d = res.data
+                settingsStore.update {
+                    it.copy(
+                        syncAccountUsername = d.session.username.ifBlank { null },
+                        syncAccountDisplayName = d.session.displayName.ifBlank { null },
+                        syncAccountAvatarColor = d.session.avatarColor.ifBlank { null },
+                        syncAccountBio = d.session.bio.ifBlank { null },
+                        syncAccountEmail = d.session.optionalEmail.ifBlank { null },
+                        syncAccountHasPassword = d.session.hasPassword
+                    )
+                }
+                _state.update { it.copy(accountDevices = d.devices, accountSummary = d.summary) }
+            }
+            is SyncApiResult.Failure -> Unit
+        }
+    }
+
+    suspend fun requestPasswordReset(identifier: String, contact: String, note: String): Boolean {
+        _state.update { it.copy(isAccountBusy = true, accountError = null, accountNotice = null) }
+        return when (val res = apiClient.requestPasswordReset(activeBaseUrl(), identifier, contact, note)) {
+            is SyncApiResult.Success -> {
+                _state.update { it.copy(isAccountBusy = false, accountNotice = "reset_requested") }
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name) }
+                false
+            }
+        }
+    }
+
+    suspend fun completePasswordReset(identifier: String, resetCode: String, newPassword: String): Boolean {
+        _state.update { it.copy(isAccountBusy = true, accountError = null, accountNotice = null) }
+        val cfg = settingsStore.current
+        return when (val res = apiClient.completePasswordReset(
+            baseUrl = activeBaseUrl(),
+            identifier = identifier,
+            resetCode = resetCode,
+            newPassword = newPassword,
+            deviceId = cfg.syncDeviceId,
+            deviceName = desktopDeviceName()
+        )) {
+            is SyncApiResult.Success -> {
+                saveDesktopSession(res.data, revealRecovery = false)
+                scope.launch(Dispatchers.IO) { syncAccountNow(silent = false); refreshAccountProfile() }
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name) }
+                false
+            }
+        }
+    }
+
+    suspend fun revokeAccountDevice(tokenPrefix: String) {
+        val token = settingsStore.current.syncAccountAuthToken ?: return
+        if (apiClient.revokeAccountDevice(activeBaseUrl(), token, tokenPrefix) is SyncApiResult.Success) {
+            refreshAccountProfile()
+        }
+    }
 
     suspend fun createAccount(optionalEmail: String = ""): Boolean {
-        _state.update { it.copy(isAccountBusy = true, lastError = null, lastErrorDetail = null) }
+        _state.update { it.copy(isAccountBusy = true, accountError = null, lastError = null, lastErrorDetail = null) }
         val cfg = settingsStore.current
         return when (val res = apiClient.createAccount(
             baseUrl = activeBaseUrl(),
             deviceId = cfg.syncDeviceId,
-            deviceName = cfg.syncDeviceName.ifBlank { DesktopPlatformUtils.osFallbackDeviceName() },
+            deviceName = desktopDeviceName(),
             optionalEmail = optionalEmail
         )) {
             is SyncApiResult.Success -> {
-                val s = res.data
-                settingsStore.update {
-                    it.copy(
-                        syncAccountId = s.accountId,
-                        syncAccountAuthToken = s.authToken,
-                        syncAccountRecoveryCode = s.recoveryCode,
-                        syncAccountEmail = s.optionalEmail.ifBlank { null },
-                        syncLastAccountSyncAtMs = 0L
-                    )
-                }
-                _state.update { it.copy(isAccountBusy = false, revealedRecoveryCode = s.recoveryCode) }
+                saveDesktopSession(res.data, revealRecovery = true)
                 scope.launch(Dispatchers.IO) { syncAccountNow(silent = true) }
                 true
             }
             is SyncApiResult.Failure -> {
-                _state.update { it.copy(isAccountBusy = false, lastError = res.kind, lastErrorDetail = res.detail) }
+                _state.update { it.copy(isAccountBusy = false, accountError = res.detail, lastError = res.kind, lastErrorDetail = res.detail) }
                 false
             }
         }
     }
 
     suspend fun recoverAccount(recoveryCode: String): Boolean {
-        _state.update { it.copy(isAccountBusy = true, lastError = null, lastErrorDetail = null) }
+        _state.update { it.copy(isAccountBusy = true, accountError = null, lastError = null, lastErrorDetail = null) }
         val cfg = settingsStore.current
         return when (val res = apiClient.recoverAccount(
             baseUrl = activeBaseUrl(),
             recoveryCode = recoveryCode,
             deviceId = cfg.syncDeviceId,
-            deviceName = cfg.syncDeviceName.ifBlank { DesktopPlatformUtils.osFallbackDeviceName() }
+            deviceName = desktopDeviceName()
         )) {
             is SyncApiResult.Success -> {
-                val s = res.data
-                settingsStore.update {
-                    it.copy(
-                        syncAccountId = s.accountId,
-                        syncAccountAuthToken = s.authToken,
-                        syncAccountRecoveryCode = s.recoveryCode,
-                        syncAccountEmail = s.optionalEmail.ifBlank { null },
-                        syncLastAccountSyncAtMs = 0L
-                    )
-                }
-                _state.update { it.copy(isAccountBusy = false, revealedRecoveryCode = null) }
+                saveDesktopSession(res.data, revealRecovery = false)
                 syncAccountNow(silent = false)
+                refreshAccountProfile()
+                true
             }
             is SyncApiResult.Failure -> {
-                _state.update { it.copy(isAccountBusy = false, lastError = res.kind, lastErrorDetail = res.detail) }
+                _state.update { it.copy(isAccountBusy = false, accountError = res.detail, lastError = res.kind, lastErrorDetail = res.detail) }
                 false
             }
         }
     }
 
-    fun signOutAccount() {
+    fun signOutAccount(allDevices: Boolean = false) {
+        val token = settingsStore.current.syncAccountAuthToken
+        if (!token.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { apiClient.logoutAccount(activeBaseUrl(), token, allDevices = allDevices) }
+            }
+        }
         settingsStore.update {
             it.copy(
                 syncAccountId = null,
                 syncAccountAuthToken = null,
                 syncAccountRecoveryCode = null,
                 syncAccountEmail = null,
+                syncAccountUsername = null,
+                syncAccountDisplayName = null,
+                syncAccountAvatarColor = null,
+                syncAccountBio = null,
+                syncAccountHasPassword = false,
                 syncLastAccountSyncAtMs = 0L
             )
         }
-        _state.update { it.copy(revealedRecoveryCode = null, isAccountBusy = false, isAccountSyncing = false) }
+        _state.update {
+            it.copy(
+                revealedRecoveryCode = null,
+                accountDevices = emptyList(),
+                accountSummary = null,
+                quickLoginCode = null,
+                isAccountBusy = false,
+                isAccountSyncing = false
+            )
+        }
     }
 
     suspend fun syncAccountNow(silent: Boolean = false): Boolean {
@@ -1823,7 +2040,16 @@ class DesktopSyncManager(
                         }
                     }
                 }
-                settingsStore.update { it.copy(syncLastAccountSyncAtMs = delta.serverTimeMs) }
+                val hasUnappliedLibraryData = allTracks.isEmpty() && (
+                    delta.favorites.isNotEmpty() ||
+                        delta.playlists.isNotEmpty() ||
+                        delta.trackTags.isNotEmpty() ||
+                        delta.deletedFavorites.isNotEmpty() ||
+                        delta.deletedPlaylists.isNotEmpty()
+                    )
+                if (!hasUnappliedLibraryData) {
+                    settingsStore.update { it.copy(syncLastAccountSyncAtMs = delta.serverTimeMs) }
+                }
                 _state.update { it.copy(isAccountSyncing = false) }
                 true
             }

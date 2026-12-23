@@ -9,33 +9,44 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VpnLock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,6 +85,7 @@ fun DownloadScreen(
     val query by viewModel.query.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
+    val alternatives by viewModel.alternatives.collectAsStateWithLifecycle()
     val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
     val sourceFilter by viewModel.sourceFilter.collectAsStateWithLifecycle()
     val categoryFilter by viewModel.categoryFilter.collectAsStateWithLifecycle()
@@ -262,9 +274,14 @@ fun DownloadScreen(
                     .fillMaxSize()
                     .widthIn(max = 840.dp)
             ) {
+                val activeDownloadCount = remember(history) { history.count { it.isActive } }
+                val failedDownloadCount = remember(history) {
+                    history.count { it.status == com.yasinjahantigh.logarhythm.domain.model.DownloadStatus.FAILED }
+                }
                 DownloadHeader(
                     onBack = onNavigateBack,
-                    onOpenSettings = { showSettings = true }
+                    onOpenSettings = { showSettings = true },
+                    isVpnActive = routingStatus.isVpnActive
                 )
                 com.yasinjahantigh.logarhythm.ui.components.FeatureMicroTip(
                     hintId = com.yasinjahantigh.logarhythm.ui.components.FeatureHintIds.DOWNLOAD_PREVIEW,
@@ -274,23 +291,15 @@ fun DownloadScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
                 )
-                TabRow(
-                    selectedTabIndex = selectedTab,
-                    containerColor = MaterialTheme.colorScheme.surface
-                ) {
-                    Tab(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        text = { Text(stringResource(R.string.download_tab_search)) },
-                        modifier = Modifier.testTag("download_tab_search")
-                    )
-                    Tab(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        text = { Text(stringResource(R.string.download_tab_downloads)) },
-                        modifier = Modifier.testTag("download_tab_downloads")
-                    )
-                }
+                DownloadSegmentedTabs(
+                    selectedTab = selectedTab,
+                    activeCount = activeDownloadCount,
+                    failedCount = failedDownloadCount,
+                    onSelectTab = { selectedTab = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -351,6 +360,7 @@ fun DownloadScreen(
                                 onCancel = viewModel::cancel,
                                 onRetry = viewModel::retry,
                                 onRetryAllFailed = viewModel::retryAllFailed,
+                                onFindAlternatives = viewModel::findAlternatives,
                                 onRemove = viewModel::remove,
                                 onClearFinished = viewModel::clearFinished,
                                 onEditTags = { item ->
@@ -411,7 +421,23 @@ fun DownloadScreen(
             onDownload = { startDownload(track) },
             onPlayLocal = playLocalAction,
             onDownloadAlbum = { viewModel.previewAlbum(track) },
+            onArtistClick = {
+                selectedTab = 0
+                viewModel.openArtistFromTrack(track)
+            },
             onDismiss = { inspectedTrack = null }
+        )
+    }
+
+    alternatives?.let { altState ->
+        DownloadAlternativesSheet(
+            state = altState,
+            onRetry = viewModel::retryAlternatives,
+            onDownload = { candidate ->
+                viewModel.downloadAlternative(candidate)
+                selectedTab = 1
+            },
+            onDismiss = viewModel::dismissAlternatives
         )
     }
 
@@ -456,13 +482,14 @@ fun DownloadScreen(
 @Composable
 private fun DownloadHeader(
     onBack: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    isVpnActive: Boolean
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+            .padding(start = 8.dp, end = 12.dp, top = 10.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(
@@ -474,13 +501,52 @@ private fun DownloadHeader(
                 contentDescription = stringResource(R.string.cd_back)
             )
         }
-        Text(
-            text = stringResource(R.string.download_screen_title),
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.weight(1f)
-        )
-        IconButton(
+        Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
+            Text(
+                text = stringResource(R.string.download_screen_title),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        // Subtle live connection pill (VPN / Direct)
+        Surface(
+            shape = CircleShape,
+            color = if (isVpnActive) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            },
+            modifier = Modifier.padding(end = 8.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isVpnActive) Color(0xFF22C55E)
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                        )
+                )
+                Icon(
+                    imageVector = Icons.Filled.VpnLock,
+                    contentDescription = null,
+                    modifier = Modifier.size(13.dp),
+                    tint = if (isVpnActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = stringResource(if (isVpnActive) R.string.download_status_vpn_on else R.string.download_status_direct),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isVpnActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        FilledTonalIconButton(
             onClick = onOpenSettings,
             modifier = Modifier.testTag("download_settings_button")
         ) {
@@ -488,6 +554,84 @@ private fun DownloadHeader(
                 imageVector = Icons.Filled.Tune,
                 contentDescription = stringResource(R.string.cd_download_settings)
             )
+        }
+    }
+}
+
+@Composable
+private fun DownloadSegmentedTabs(
+    selectedTab: Int,
+    activeCount: Int,
+    failedCount: Int,
+    onSelectTab: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.height(48.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val tabs = listOf(
+                Triple(0, Icons.Filled.Search, stringResource(R.string.download_tab_search)),
+                Triple(1, Icons.Filled.Download, stringResource(R.string.download_tab_downloads))
+            )
+            tabs.forEach { (idx, icon, label) ->
+                val isSelected = selectedTab == idx
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                    shadowElevation = if (isSelected) 2.dp else 0.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelectTab(idx) }
+                        .testTag(if (idx == 0) "download_tab_search" else "download_tab_downloads")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                        if (idx == 1 && (activeCount > 0 || failedCount > 0)) {
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = if (activeCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            ) {
+                                Text(
+                                    text = (if (activeCount > 0) activeCount else failedCount).toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (activeCount > 0) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onError,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

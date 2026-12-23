@@ -64,6 +64,31 @@ object LyricsTokenizer {
         return sb.toString()
     }
 
+    /**
+     * Infers a narrow ASR language hint (`"fa"` or `"en"`) when the lyrics are strongly
+     * dominated (>= 90% of at least 10 letters) by one script. Returns null for bilingual,
+     * very short, or ambiguous lyrics so the engine keeps multi-language decoding enabled.
+     */
+    fun detectLanguageHint(lines: List<String>): String? {
+        var persianCount = 0
+        var latinCount = 0
+        for (line in lines) {
+            for (ch in line) {
+                when (ch) {
+                    in '\u0600'..'\u06FF' -> if (ch.isLetter()) persianCount++
+                    in 'a'..'z', in 'A'..'Z' -> latinCount++
+                }
+            }
+        }
+        val total = persianCount + latinCount
+        if (total < 10) return null
+        return when {
+            persianCount.toDouble() / total >= 0.90 -> "fa"
+            latinCount.toDouble() / total >= 0.90 -> "en"
+            else -> null
+        }
+    }
+
     internal fun mapChar(raw: Char): Char? = when {
         raw == '‌' -> null // ZWNJ dropped entirely (word joiner across styles)
         raw == '\u064A' || raw == '\u0649' || raw == '\u0626' -> '\u06CC'

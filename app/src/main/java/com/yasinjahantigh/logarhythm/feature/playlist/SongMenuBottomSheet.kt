@@ -32,7 +32,9 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
@@ -98,7 +100,8 @@ fun SongMenuBottomSheet(
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onDeleteTrack: (() -> Unit)? = null,
     onEditTrack: (() -> Unit)? = null,
-    onHideTrack: (() -> Unit)? = null
+    onHideTrack: (() -> Unit)? = null,
+    onShowStats: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState()
     val context = LocalContext.current
@@ -389,6 +392,18 @@ fun SongMenuBottomSheet(
                     title = stringResource(R.string.trimmer_action),
                     tag = "menu_trim_ringtone",
                     onClick = { showTrimmerSheet = true }
+                )
+            }
+
+            if (onShowStats != null) {
+                SongMenuOption(
+                    icon = Icons.Default.BarChart,
+                    title = stringResource(R.string.action_track_stats),
+                    tag = "menu_track_stats",
+                    onClick = {
+                        onShowStats()
+                        onDismissRequest()
+                    }
                 )
             }
 

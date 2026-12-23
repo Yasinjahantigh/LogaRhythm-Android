@@ -3,10 +3,13 @@ package com.yasinjahantigh.logarhythm.data.download
 import com.yasinjahantigh.logarhythm.core.logging.SharedLog
 import com.yasinjahantigh.logarhythm.data.download.metadata.DeezerClient
 import com.yasinjahantigh.logarhythm.data.download.metadata.ItunesClient
+import com.yasinjahantigh.logarhythm.data.download.persian.PersianWebMusicClient
 import com.yasinjahantigh.logarhythm.data.download.radiojavan.RadioJavanClient
 import com.yasinjahantigh.logarhythm.data.download.saavn.SaavnClient
 import com.yasinjahantigh.logarhythm.domain.download.ArtistMerger
 import com.yasinjahantigh.logarhythm.domain.download.DownloadPipelineException
+import com.yasinjahantigh.logarhythm.domain.download.TrackResultMerger
+import com.yasinjahantigh.logarhythm.domain.library.MetadataNormalizer
 import com.yasinjahantigh.logarhythm.domain.model.DownloadErrorKind
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchCategory
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult
@@ -33,6 +36,7 @@ class DownloadSearchService @Inject constructor(
     private val ytDlp: ExternalMusicSearchProvider,
     private val saavn: SaavnClient,
     private val radioJavan: RadioJavanClient,
+    private val persianWeb: PersianWebMusicClient,
     private val deezer: DeezerClient,
     private val itunes: ItunesClient,
     private val sourceRouter: DownloadSourceRouter
@@ -72,7 +76,12 @@ class DownloadSearchService @Inject constructor(
                     }
                 }.distinctBy { "${it.kind.name}:${it.source.raw}:${it.id}" }
 
-                val ordered = ArtistMerger.mergeArtistResults(rawOrdered)
+                val artistMerged = ArtistMerger.mergeArtistResults(rawOrdered)
+                val priorityMap = bucketOrder.mapIndexedNotNull { idx, key ->
+                    DownloadSource.entries.firstOrNull { it.raw == key }?.let { it to idx }
+                }.toMap()
+                val merged = TrackResultMerger.mergeTrackResults(artistMerged, priorityMap)
+                val ordered = filterAndRankByRelevance(query, merged)
 
                 send(
                     Outcome(
@@ -165,7 +174,28 @@ class DownloadSearchService @Inject constructor(
             }
         }
 
-        if ((source == null || source == DownloadSource.SAAVN) &&
+        val queryHasPersian = MetadataNormalizer.containsPersian(query)
+        val shouldQueryPersianWeb = (category == DownloadSearchCategory.ALL || category == DownloadSearchCategory.TRACK) && (
+            source == DownloadSource.PERSIAN_WEB ||
+                (source == null && (!sourceRouter.isVpnActive() || queryHasPersian))
+            )
+        if (shouldQueryPersianWeb) {
+            jobs += launch(Dispatchers.IO) {
+                val started = System.nanoTime()
+                val outcome = safeRun {
+                    withTimeoutOrNull(FAST_API_TIMEOUT_MS) { persianWeb.search(query) }.orEmpty()
+                }
+                val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+                sourceRouter.recordLatency(DownloadSource.PERSIAN_WEB, elapsedMs, outcome.failure == null && outcome.results.isNotEmpty())
+                mutex.withLock {
+                    byBucket["persian_web"] = outcome.results
+                    outcome.failure?.let { failures += it }
+                }
+                publish(isFinal = false)
+            }
+        }
+
+        if (source == DownloadSource.SAAVN &&
             (category == DownloadSearchCategory.ALL || category == DownloadSearchCategory.TRACK)
         ) {
             jobs += launch(Dispatchers.IO) {
@@ -186,10 +216,30 @@ class DownloadSearchService @Inject constructor(
         jobs.forEach { it.join() }
 
         val fastCount = mutex.withLock { byBucket.values.sumOf { it.size } }
+        if (source == null && !shouldQueryPersianWeb &&
+            (category == DownloadSearchCategory.ALL || category == DownloadSearchCategory.TRACK) &&
+            fastCount == 0
+        ) {
+            val started = System.nanoTime()
+            val pwOutcome = safeRun {
+                withTimeoutOrNull(FAST_API_TIMEOUT_MS) { persianWeb.search(query) }.orEmpty()
+            }
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+            sourceRouter.recordLatency(DownloadSource.PERSIAN_WEB, elapsedMs, pwOutcome.failure == null && pwOutcome.results.isNotEmpty())
+            mutex.withLock {
+                byBucket["persian_web"] = pwOutcome.results
+                pwOutcome.failure?.let { failures += it }
+            }
+            if (pwOutcome.results.isNotEmpty()) {
+                publish(isFinal = false)
+            }
+        }
+
+        val updatedFastCount = mutex.withLock { byBucket.values.sumOf { it.size } }
         val explicitYtDlp = source?.usesYtDlp == true
         val fallbackYtDlp = source == null &&
             (category == DownloadSearchCategory.ALL || category == DownloadSearchCategory.TRACK) &&
-            fastCount == 0
+            updatedFastCount == 0
 
         if (explicitYtDlp || fallbackYtDlp) {
             val ytSources = when (source) {
@@ -210,6 +260,23 @@ class DownloadSearchService @Inject constructor(
                     byBucket["ytdlp"] = ytOutcome.results
                     ytOutcome.failure?.let { failures += it }
                 }
+            }
+        }
+
+        // JioSaavn is strictly a last-resort fallback when all primary catalogs + yt-dlp found nothing.
+        val totalSoFar = mutex.withLock { byBucket.values.sumOf { it.size } }
+        if (source == null && totalSoFar == 0 &&
+            (category == DownloadSearchCategory.ALL || category == DownloadSearchCategory.TRACK)
+        ) {
+            val started = System.nanoTime()
+            val saavnOutcome = safeRun {
+                withTimeoutOrNull(FAST_API_TIMEOUT_MS) { saavn.search(query) }.orEmpty()
+            }
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+            sourceRouter.recordLatency(DownloadSource.SAAVN, elapsedMs, saavnOutcome.failure == null && saavnOutcome.results.isNotEmpty())
+            mutex.withLock {
+                byBucket["saavn"] = saavnOutcome.results
+                saavnOutcome.failure?.let { failures += it }
             }
         }
 
@@ -249,8 +316,49 @@ class DownloadSearchService @Inject constructor(
         val failure: DownloadErrorKind?
     )
 
+    internal fun filterAndRankByRelevance(
+        query: String,
+        results: List<DownloadSearchResult>
+    ): List<DownloadSearchResult> {
+        val trimmed = query.trim()
+        if (results.isEmpty() || trimmed.isBlank() || trimmed.startsWith("http", ignoreCase = true)) {
+            return results
+        }
+        val tokens = com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(trimmed)
+            .lowercase()
+            .split(RELEVANCE_SPLIT_REGEX)
+            .filter { it.length >= 2 && it !in RELEVANCE_STOPWORDS }
+            .distinct()
+        if (tokens.isEmpty()) return results
+
+        val nonTracks = results.filter { it.kind != com.yasinjahantigh.logarhythm.domain.model.DownloadResultKind.TRACK }
+        val tracks = results.filter { it.kind == com.yasinjahantigh.logarhythm.domain.model.DownloadResultKind.TRACK }
+        if (tracks.isEmpty()) return results
+
+        val scoredTracks = tracks.mapNotNull { item ->
+            val hay = com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(
+                "${item.title} ${item.artist} ${item.album}"
+            ).lowercase()
+            val hits = tokens.count { tok ->
+                hay.contains(tok) || (tok.length >= 4 && hay.contains(tok.take(tok.length - 1)))
+            }
+            if (hits == 0) null else item to hits
+        }
+        if (scoredTracks.isEmpty()) return nonTracks
+
+        val maxHits = scoredTracks.maxOf { it.second }
+        val minRequired = if (tokens.size >= 2 && maxHits >= 2) 2 else 1
+        val filteredTracks = scoredTracks
+            .filter { it.second >= minRequired }
+            .sortedByDescending { it.second }
+            .map { it.first }
+        return nonTracks + filteredTracks
+    }
+
     private companion object {
         const val FAST_API_TIMEOUT_MS = 10_000L
         const val YT_FALLBACK_TIMEOUT_MS = 22_000L
+        val RELEVANCE_SPLIT_REGEX = Regex("""[^\p{L}\p{N}]+""")
+        val RELEVANCE_STOPWORDS = setOf("the", "and", "feat", "ft", "by", "from", "song", "music", "mp3", "دانلود", "آهنگ", "موزیک", "از")
     }
 }

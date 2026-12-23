@@ -37,6 +37,11 @@ class AndroidPcmExtractor @Inject constructor(
         extractPcmInternal(androidSource, 0, null)
     }
 
+    override suspend fun extractFullStereoPcm(track: Track): StereoPcm? = withContext(Dispatchers.IO) {
+        val androidSource = toAndroidSource(track) ?: return@withContext null
+        extractStereoPcmInternal(androidSource)
+    }
+
     override suspend fun extractPcmRange(track: Track, startMs: Long, durationMs: Long?): FloatArray? = withContext(Dispatchers.IO) {
         val androidSource = toAndroidSource(track) ?: return@withContext null
         extractPcmInternal(androidSource, startMs, durationMs)
@@ -114,7 +119,7 @@ class AndroidPcmExtractor @Inject constructor(
             var outputSampleRate = inputSampleRate
             var outputChannels = inputChannels
             var outputEncoding = pcmEncodingOf(format)
-            var resampler = StreamingLinearResampler(outputSampleRate)
+            var resampler = AntiAliasedStreamingResampler(outputSampleRate, TARGET_SAMPLE_RATE)
 
             // Seek to start position if needed
             if (startMs > 0) {
@@ -129,6 +134,7 @@ class AndroidPcmExtractor @Inject constructor(
 
             val info = MediaCodec.BufferInfo()
             val maxFrames = durationMs?.let { (it * TARGET_SAMPLE_RATE / 1000L).toInt() } ?: Int.MAX_VALUE
+            var consecutiveNoOutput = 0
 
             while (!outputDone && totalFrames < maxFrames) {
                 currentCoroutineContext().ensureActive()
@@ -160,6 +166,7 @@ class AndroidPcmExtractor @Inject constructor(
                 val outIndex = codec.dequeueOutputBuffer(info, 5_000)
                 when {
                     outIndex >= 0 -> {
+                        consecutiveNoOutput = 0
                         val outBuffer = codec.getOutputBuffer(outIndex)
                         if (outBuffer != null && info.size > 0) {
                             outBuffer.position(info.offset)
@@ -174,6 +181,12 @@ class AndroidPcmExtractor @Inject constructor(
                             outputDone = true
                         }
                     }
+                    outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (inputDone) {
+                            consecutiveNoOutput++
+                            if (consecutiveNoOutput >= 400) break
+                        }
+                    }
                     outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val newFormat = codec.outputFormat
                         if (newFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
@@ -182,7 +195,7 @@ class AndroidPcmExtractor @Inject constructor(
                                 // Flush any samples already decoded at the old rate before switching.
                                 emit(resampler.flush())
                                 outputSampleRate = newRate
-                                resampler = StreamingLinearResampler(outputSampleRate)
+                                resampler = AntiAliasedStreamingResampler(outputSampleRate, TARGET_SAMPLE_RATE)
                             }
                         }
                         if (newFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
@@ -229,6 +242,187 @@ class AndroidPcmExtractor @Inject constructor(
         }
     }
 
+    private suspend fun extractStereoPcmInternal(source: AndroidPcmSource): StereoPcm? {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        var inputDone = false
+        var outputDone = false
+        val leftBuffers = mutableListOf<FloatArray>()
+        val rightBuffers = mutableListOf<FloatArray>()
+
+        fun emitStereo(left: FloatArray, right: FloatArray) {
+            if (left.isNotEmpty() && right.isNotEmpty()) {
+                leftBuffers.add(left)
+                rightBuffers.add(right)
+            }
+        }
+
+        try {
+            when (source) {
+                is AndroidPcmSource.FilePath -> extractor.setDataSource(source.path)
+                is AndroidPcmSource.ContentUri -> extractor.setDataSource(source.context, source.uri, null)
+            }
+
+            val trackIndex = (0 until extractor.trackCount).firstOrNull {
+                val format = extractor.getTrackFormat(it)
+                format.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            } ?: return null
+
+            extractor.selectTrack(trackIndex)
+            val format = extractor.getTrackFormat(trackIndex)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
+
+            val inputSampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE))
+                format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            else 44_100
+            val inputChannels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT))
+                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            else 2
+
+            var outputSampleRate = inputSampleRate
+            var outputChannels = inputChannels
+            var outputEncoding = pcmEncodingOf(format)
+            var leftResampler = AntiAliasedStreamingResampler(outputSampleRate, TARGET_SAMPLE_RATE)
+            var rightResampler = AntiAliasedStreamingResampler(outputSampleRate, TARGET_SAMPLE_RATE)
+
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val info = MediaCodec.BufferInfo()
+            var consecutiveNoOutput = 0
+            while (!outputDone) {
+                currentCoroutineContext().ensureActive()
+
+                if (!inputDone) {
+                    val inIndex = codec.dequeueInputBuffer(5_000)
+                    if (inIndex >= 0) {
+                        val buffer = codec.getInputBuffer(inIndex)!!
+                        val size = extractor.readSampleData(buffer, 0)
+                        if (size < 0) {
+                            codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            codec.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+
+                val outIndex = codec.dequeueOutputBuffer(info, 5_000)
+                when {
+                    outIndex >= 0 -> {
+                        consecutiveNoOutput = 0
+                        val outBuffer = codec.getOutputBuffer(outIndex)
+                        if (outBuffer != null && info.size > 0) {
+                            outBuffer.position(info.offset)
+                            outBuffer.limit(info.offset + info.size)
+                            val channels = outputChannels.coerceAtLeast(1)
+                            val ordered = outBuffer.order(ByteOrder.nativeOrder())
+                            val (left, right) = decodeStereo(ordered, channels, outputEncoding)
+                            emitStereo(leftResampler.process(left), rightResampler.process(right))
+                        }
+                        codec.releaseOutputBuffer(outIndex, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            outputDone = true
+                        }
+                    }
+                    outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (inputDone) {
+                            consecutiveNoOutput++
+                            if (consecutiveNoOutput >= 400) break
+                        }
+                    }
+                    outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val newFormat = codec.outputFormat
+                        if (newFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            val newRate = newFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                            if (newRate > 0 && newRate != outputSampleRate) {
+                                emitStereo(leftResampler.flush(), rightResampler.flush())
+                                outputSampleRate = newRate
+                                leftResampler = AntiAliasedStreamingResampler(outputSampleRate, TARGET_SAMPLE_RATE)
+                                rightResampler = AntiAliasedStreamingResampler(outputSampleRate, TARGET_SAMPLE_RATE)
+                            }
+                        }
+                        if (newFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            val newChannels = newFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                            if (newChannels > 0) outputChannels = newChannels
+                        }
+                        if (newFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            outputEncoding = pcmEncodingOf(newFormat)
+                        }
+                    }
+                }
+            }
+
+            emitStereo(leftResampler.flush(), rightResampler.flush())
+            if (leftBuffers.isEmpty()) return null
+
+            val totalLeft = leftBuffers.sumOf { it.size }
+            val totalRight = rightBuffers.sumOf { it.size }
+            val total = minOf(totalLeft, totalRight)
+            val leftOut = FloatArray(total)
+            val rightOut = FloatArray(total)
+            var posL = 0
+            for (buf in leftBuffers) {
+                val count = minOf(buf.size, total - posL)
+                if (count <= 0) break
+                System.arraycopy(buf, 0, leftOut, posL, count)
+                posL += count
+            }
+            var posR = 0
+            for (buf in rightBuffers) {
+                val count = minOf(buf.size, total - posR)
+                if (count <= 0) break
+                System.arraycopy(buf, 0, rightOut, posR, count)
+                posR += count
+            }
+            return StereoPcm(leftOut, rightOut)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            return null
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    /** Decodes one MediaCodec output buffer (16-bit PCM or float PCM) into separate L/R channels. */
+    private fun decodeStereo(
+        buffer: java.nio.ByteBuffer,
+        channels: Int,
+        encoding: Int
+    ): Pair<FloatArray, FloatArray> {
+        val safeChannels = channels.coerceAtLeast(1)
+        if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
+            val floats = buffer.asFloatBuffer()
+            val frames = floats.remaining() / safeChannels
+            val left = FloatArray(frames)
+            val right = FloatArray(frames)
+            for (f in 0 until frames) {
+                val base = f * safeChannels
+                val l = floats.get(base)
+                left[f] = l
+                right[f] = if (safeChannels >= 2) floats.get(base + 1) else l
+            }
+            return left to right
+        } else {
+            val shorts = buffer.asShortBuffer()
+            val frames = shorts.remaining() / safeChannels
+            val left = FloatArray(frames)
+            val right = FloatArray(frames)
+            for (f in 0 until frames) {
+                val base = f * safeChannels
+                val l = shorts.get(base).toFloat() / 32768f
+                left[f] = l
+                right[f] = if (safeChannels >= 2) shorts.get(base + 1).toFloat() / 32768f else l
+            }
+            return left to right
+        }
+    }
+
     private fun pcmEncodingOf(format: MediaFormat): Int {
         if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
             return runCatching { format.getInteger(MediaFormat.KEY_PCM_ENCODING) }
@@ -264,61 +458,6 @@ class AndroidPcmExtractor @Inject constructor(
                 }
                 (sum.toFloat() / safeChannels) / 32768f
             }
-        }
-    }
-
-    /**
-     * Streaming linear-interpolation resampler. Keeping the fractional output position across
-     * MediaCodec buffers avoids losing up to one output sample per buffer, which could otherwise
-     * add up to hundreds of milliseconds of drift on long tracks.
-     */
-    private class StreamingLinearResampler(
-        private val fromRate: Int,
-        private val toRate: Int = TARGET_SAMPLE_RATE
-    ) {
-        private val ratio = fromRate.toDouble() / toRate.toDouble()
-        private var nextOutPosition = 0.0
-        private var lastSample = 0f
-        private var totalInput = 0L
-
-        fun process(input: FloatArray): FloatArray {
-            if (input.isEmpty()) return FloatArray(0)
-            if (fromRate == toRate) return input
-            // At most ~input.size * toRate/fromRate + 2 outputs can come out of one buffer.
-            val capacity = (input.size * toRate / fromRate) + 4
-            val out = FloatArray(capacity.coerceAtLeast(4))
-            var outCount = 0
-            for (sample in input) {
-                val globalIndex = totalInput
-                while (nextOutPosition < globalIndex.toDouble()) {
-                    val left = kotlin.math.floor(nextOutPosition)
-                    val frac = (nextOutPosition - left).toFloat()
-                    if (outCount == out.size) {
-                        // Safety guard; should not happen with the capacity above.
-                        return out
-                    }
-                    out[outCount++] = if (left.toLong() >= globalIndex - 1) {
-                        lastSample + (sample - lastSample) * frac
-                    } else {
-                        lastSample
-                    }
-                    nextOutPosition += ratio
-                }
-                lastSample = sample
-                totalInput++
-            }
-            return out.copyOf(outCount)
-        }
-
-        /** Emits any output positions still pending at the very end of the stream. */
-        fun flush(): FloatArray {
-            if (fromRate == toRate || totalInput == 0L) return FloatArray(0)
-            val pending = ArrayList<Float>()
-            while (nextOutPosition < totalInput.toDouble()) {
-                pending.add(lastSample)
-                nextOutPosition += ratio
-            }
-            return if (pending.isEmpty()) FloatArray(0) else FloatArray(pending.size) { pending[it] }
         }
     }
 }

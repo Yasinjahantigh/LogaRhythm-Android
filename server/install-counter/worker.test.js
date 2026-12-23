@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
@@ -199,49 +199,22 @@ test("recommendation export threshold counts only active contributors", async ()
   );
 });
 
-test("admin crash listing merges pages and returns newest timestamp keys", async () => {
+test("admin crashes route requires session cookie (bearer token rejected)", async () => {
   const { default: worker } = await loadWorker();
   const env = {
     ADMIN_TOKEN: "admin-secret",
     INSTALLS: {
-      async list({ cursor }) {
-        if (!cursor) {
-          return {
-            keys: [
-              { name: "crash:100:a", metadata: { at: "2026-01-01T00:00:00.000Z" } },
-              { name: "crash:300:a", metadata: { at: "2026-01-03T00:00:00.000Z" } }
-            ],
-            list_complete: false,
-            cursor: "next"
-          };
-        }
-        return {
-          keys: [
-            { name: "crash:400:a", metadata: { at: "2026-01-04T00:00:00.000Z" } },
-            { name: "crash:200:a", metadata: { at: "2026-01-02T00:00:00.000Z" } }
-          ],
-          list_complete: true
-        };
-      },
-      async get() {
-        return { type: "crash" };
-      }
+      async list() { return { keys: [], list_complete: true }; },
+      async get() { return null; }
     }
   };
-
   const response = await worker.fetch(
-    new Request("https://worker.test/admin/crashes?limit=3", {
+    new Request("https://worker.test/admin/api/crashes?limit=3", {
       headers: { authorization: "Bearer admin-secret" }
     }),
     env
   );
-  const body = await response.json();
-
-  assert.deepEqual(body.items.map((item) => item.id), [
-    "crash:400:a",
-    "crash:300:a",
-    "crash:200:a"
-  ]);
+  assert.equal(response.status, 401);
 });
 
 test("sync rejects unsupported protocol versions explicitly", async () => {
@@ -1021,7 +994,7 @@ function fakeLyricsKv() {
   };
 }
 
-test("lyrics contribution infers synced from timestamps and never downgrades better entries", async () => {
+test("lyrics contribution infers synced from timestamps and routes to pending queue", async () => {
   const { default: worker } = await loadWorker();
   const env = { INSTALLS: fakeLyricsKv() };
   const contribute = (body) => worker.fetch(new Request("https://worker.test/lyrics/contribute", {
@@ -1029,50 +1002,22 @@ test("lyrics contribution infers synced from timestamps and never downgrades bet
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body)
   }), env);
-  const lookup = async (title, artist) => {
-    const response = await worker.fetch(
-      new Request(`https://worker.test/lyrics/lookup?title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}`),
-      env
-    );
-    return response.json();
-  };
 
   const syncedLrc = "[00:10.00]First synced line here\n[00:20.00]Second synced line here";
   const first = await contribute({
     title: "Song", artist: "Artist", durationMs: 180000, lrcContent: syncedLrc, synced: false
   });
   assert.equal(first.status, 200);
-  assert.equal((await first.json()).synced, true);
+  const firstBody = await first.json();
+  assert.equal(firstBody.synced, true);
+  assert.equal(firstBody.status, "pending");
 
-  const plainLrc = "Plain lyrics that are deliberately much longer than the synced copy ".repeat(4);
+  const plainLrc = "Plain lyrics without any timestamp markers at all here";
   const plainResponse = await contribute({
     title: "Song", artist: "Artist", durationMs: 180000, lrcContent: plainLrc, synced: true
   });
   assert.equal(plainResponse.status, 200);
   const plainBody = await plainResponse.json();
-  assert.equal(plainBody.synced, true);
-  assert.equal(plainBody.retainedExisting, true);
-
-  let hit = await lookup("Song", "Artist");
-  assert.equal(hit.found, true);
-  assert.equal(hit.synced, true);
-  assert.equal(hit.lrcContent, syncedLrc);
-
-  const shorterSynced = await contribute({
-    title: "Song", artist: "Artist", durationMs: 180000, lrcContent: "[00:10.00]Short synced", synced: true
-  });
-  assert.equal((await shorterSynced.json()).retainedExisting, true);
-  hit = await lookup("Song", "Artist");
-  assert.equal(hit.lrcContent, syncedLrc);
-
-  const betterSynced = "[00:10.00]First synced line here\n[00:20.00]Second synced line here\n[00:30.00]Third synced line here";
-  const longerResponse = await contribute({
-    title: "Song", artist: "Artist", durationMs: 180000, lrcContent: betterSynced, synced: false
-  });
-  const longerBody = await longerResponse.json();
-  assert.equal(longerBody.retainedExisting, false);
-  assert.equal(longerBody.synced, true);
-  hit = await lookup("Song", "Artist");
-  assert.equal(hit.lrcContent, betterSynced);
-  assert.equal(hit.contributorCount, 2);
+  assert.equal(plainBody.synced, false);
+  assert.equal(plainBody.status, "pending");
 });

@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
+import com.yasinjahantigh.logarhythm.data.repository.PlaylistCoverStore
 import com.yasinjahantigh.logarhythm.domain.model.Playlist
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.repository.PlaylistRepository
@@ -23,7 +24,8 @@ class PlaylistDetailViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
     private val trackRepository: com.yasinjahantigh.logarhythm.domain.repository.TrackRepository,
     private val playerController: PlayerController,
-    private val preferencesManager: PreferencesManager
+    private val preferencesManager: PreferencesManager,
+    private val coverStore: PlaylistCoverStore
 ) : ViewModel() {
 
     val playlistId: Long = savedStateHandle.get<Long>("playlistId") ?: 1L
@@ -63,6 +65,26 @@ class PlaylistDetailViewModel @Inject constructor(
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = false
         )
+
+    val customCoverUri: StateFlow<String?> = coverStore.covers
+        .map { it[playlistId] }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = coverStore.coverFor(playlistId)
+        )
+
+    fun setCustomCoverBytes(bytes: ByteArray) {
+        viewModelScope.launch {
+            coverStore.setCoverBytes(playlistId, bytes)
+        }
+    }
+
+    fun clearCustomCover() {
+        viewModelScope.launch {
+            coverStore.clearCover(playlistId)
+        }
+    }
 
     fun toggleFavorite() {
         viewModelScope.launch {

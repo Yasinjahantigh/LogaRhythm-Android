@@ -102,5 +102,9 @@ fun lyricsSyncMessageText(strings: DesktopStrings, message: String): String = wh
     message == "not_found" -> strings.lyricsNotFound
     message == "already_has_lyrics" -> strings.lyricsSyncAlreadyHasLyrics
     message == "no_speech" -> strings.lyricsSyncNoSpeech
+    message == "approximate_saved" -> strings.lyricsSyncApproximateSaved
+    message == "low_confidence" -> strings.lyricsSyncLowConfidence
+    message == "no_alignment" -> strings.lyricsSyncNoAlignment
+    message == "decode_failed" -> strings.lyricsSyncDecodeFailed
     else -> strings.lyricsSyncFailed.replace("%s", message)
 }

@@ -70,6 +70,18 @@ class AndroidTinyAsrBinding @Inject constructor() : NativeTinyAsr {
         fun onProgress(fraction: Float)
     }
 
+    /**
+     * Concrete sink handed to JNI. Kept by name (and `onProgress` kept by name) in
+     * proguard-rules.pro because tinyasr_jni.cpp resolves the method reflectively.
+     */
+    private class ProgressRelay(
+        private val onProgress: (Float) -> Unit
+    ) : ProgressSink {
+        override fun onProgress(fraction: Float) {
+            onProgress(fraction)
+        }
+    }
+
     override fun transcribe(
         asr: ByteArray,
         vad: ByteArray,
@@ -91,12 +103,14 @@ class AndroidTinyAsrBinding @Inject constructor() : NativeTinyAsr {
         if (pcm.isEmpty()) return emptyList()
 
         val langsArg = langs.joinToString(",")
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+        val threads = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 3)
 
+        val prevPriority = runCatching { android.os.Process.getThreadPriority(android.os.Process.myTid()) }.getOrNull()
         val json = try {
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
             nativeTranscribe(
                 asr, vad, pcm, langsArg, beam, threads,
-                ProgressSink { fraction -> onProgress(fraction.coerceIn(0f, 1f)) }
+                ProgressRelay { fraction -> onProgress(fraction.coerceIn(0f, 1f)) }
             )
         } catch (e: UnsatisfiedLinkError) {
             val msg = "Native method missing - libtinyasr_jni.so may be outdated: ${e.message}. $NATIVE_ENGINE_BUILD_HINT"
@@ -106,6 +120,10 @@ class AndroidTinyAsrBinding @Inject constructor() : NativeTinyAsr {
             val msg = "Native transcription failed: ${e.message}"
             Log.e(TAG, msg, e)
             throw RuntimeException(msg, e)
+        } finally {
+            if (prevPriority != null) {
+                runCatching { android.os.Process.setThreadPriority(prevPriority) }
+            }
         }
 
         // The engine reports load/transcription failures as a plain message, not as JSON.

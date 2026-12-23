@@ -1,8 +1,17 @@
 package com.yasinjahantigh.logarhythm.data.sync
 
 import com.yasinjahantigh.logarhythm.domain.sync.CrowdsourcedLyricsEntry
+import com.yasinjahantigh.logarhythm.domain.sync.LyricsRequestResult
+import com.yasinjahantigh.logarhythm.domain.wrapped.CommunityPercentiles
+import com.yasinjahantigh.logarhythm.domain.wrapped.CommunityWrapped
+import com.yasinjahantigh.logarhythm.domain.wrapped.CommunityWrappedArtist
+import com.yasinjahantigh.logarhythm.domain.wrapped.CommunityWrappedTrack
 import com.yasinjahantigh.logarhythm.domain.sync.SyncAccountDelta
+import com.yasinjahantigh.logarhythm.domain.sync.SyncAccountDevice
+import com.yasinjahantigh.logarhythm.domain.sync.SyncAccountProfileDetails
 import com.yasinjahantigh.logarhythm.domain.sync.SyncAccountSession
+import com.yasinjahantigh.logarhythm.domain.sync.SyncAccountSummary
+import com.yasinjahantigh.logarhythm.domain.sync.SyncQuickLoginCode
 import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckRequest
 import com.yasinjahantigh.logarhythm.domain.sync.SyncCursorAckRequest
 import com.yasinjahantigh.logarhythm.domain.sync.SyncDeviceSnapshot
@@ -687,7 +696,7 @@ class SyncApiClient @Inject constructor(
             needComma = true
         }
 
-        private fun writeQuoted(s: String) {
+        fun writeQuoted(s: String) {
             sink.writeByte('"'.code)
             var start = 0
             for (i in 0 until s.length) {
@@ -1035,7 +1044,357 @@ class SyncApiClient @Inject constructor(
         )
     }
 
-    // ---- Offline-First Account (Recovery Code + optional email, D1 backed) --------------------
+    // ---- Offline-First / Spotify-Style Cloud Accounts (D1 + PBKDF2) --------------------------
+
+    private fun parseAccountSession(json: JSONObject, fallbackRecoveryCode: String = ""): SyncAccountSession? {
+        val accountId = json.optString("accountId").trim()
+        if (accountId.isBlank()) return null
+        return SyncAccountSession(
+            accountId = accountId,
+            recoveryCode = json.optString("recoveryCode").trim().ifBlank { fallbackRecoveryCode },
+            authToken = json.optString("authToken").trim(),
+            optionalEmail = json.optString("email").trim().ifBlank { json.optString("optionalEmail").trim() },
+            createdAtMs = json.optLong("createdAtMs", 0L),
+            username = json.optString("username").trim(),
+            displayName = json.optString("displayName").trim(),
+            avatarColor = json.optString("avatarColor").trim().ifBlank { "#D6B36E" },
+            bio = json.optString("bio").trim(),
+            hasPassword = json.optBoolean("hasPassword", false)
+        )
+    }
+
+    private fun parseAccountSummary(obj: JSONObject?): SyncAccountSummary? {
+        if (obj == null) return null
+        return SyncAccountSummary(
+            playlistsCount = obj.optInt("playlistsCount", 0),
+            favoritesCount = obj.optInt("favoritesCount", 0),
+            playEventsCount = obj.optInt("playEventsCount", 0),
+            trackTagsCount = obj.optInt("trackTagsCount", 0),
+            devicesCount = obj.optInt("devicesCount", 0)
+        )
+    }
+
+    suspend fun registerAccount(
+        baseUrl: String,
+        username: String,
+        password: String,
+        displayName: String,
+        avatarColor: String,
+        optionalEmail: String = "",
+        deviceId: String,
+        deviceName: String
+    ): SyncApiResult<SyncAccountSession> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("username", username.trim())
+            put("password", password)
+            put("displayName", displayName.trim().take(48))
+            put("avatarColor", avatarColor.trim())
+            put("deviceId", deviceId.take(80))
+            put("deviceName", deviceName.take(48))
+            put("platform", platform.raw)
+            if (optionalEmail.isNotBlank()) put("email", optionalEmail.trim().take(120))
+        }
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/account/register")
+                .header("Accept", "application/json")
+                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = true
+        ) { json ->
+            val session = parseAccountSession(json) ?: return@executeJsonRequest null
+            if (session.authToken.isBlank()) null else session
+        }
+    }
+
+    suspend fun loginAccount(
+        baseUrl: String,
+        identifier: String,
+        password: String,
+        deviceId: String,
+        deviceName: String
+    ): SyncApiResult<SyncAccountSession> = withContext(Dispatchers.IO) {
+        val cleanIdent = identifier.trim()
+        val body = JSONObject().apply {
+            put("identifier", cleanIdent)
+            if (cleanIdent.contains("@")) {
+                put("email", cleanIdent.lowercase())
+            }
+            put("password", password)
+            put("deviceId", deviceId.take(80))
+            put("deviceName", deviceName.take(48))
+            put("platform", platform.raw)
+        }
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/account/login")
+                .header("Accept", "application/json")
+                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = true
+        ) { json ->
+            val session = parseAccountSession(json) ?: return@executeJsonRequest null
+            if (session.authToken.isBlank()) null else session
+        }
+    }
+
+    suspend fun fetchAccountMe(
+        baseUrl: String,
+        authToken: String
+    ): SyncApiResult<SyncAccountProfileDetails> = withContext(Dispatchers.IO) {
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/account/me")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer $authToken")
+                .get()
+                .build(),
+            isPairEndpoint = false
+        ) { json ->
+            val accObj = json.optJSONObject("account") ?: return@executeJsonRequest null
+            val session = parseAccountSession(accObj) ?: return@executeJsonRequest null
+            val summary = parseAccountSummary(json.optJSONObject("summary")) ?: SyncAccountSummary()
+            val devArr = json.optJSONArray("devices")
+            val devices = if (devArr == null) emptyList() else List(devArr.length()) { i ->
+                val d = devArr.optJSONObject(i) ?: JSONObject()
+                SyncAccountDevice(
+                    id = d.optString("id"),
+                    deviceId = d.optString("deviceId"),
+                    deviceName = d.optString("deviceName", "Device"),
+                    platform = d.optString("platform", "unknown"),
+                    createdAtMs = d.optLong("createdAtMs", 0L),
+                    lastSeenMs = d.optLong("lastSeenMs", 0L),
+                    isCurrent = d.optBoolean("current", false)
+                )
+            }
+            SyncAccountProfileDetails(session = session, summary = summary, devices = devices)
+        }
+    }
+
+    suspend fun updateAccountProfile(
+        baseUrl: String,
+        authToken: String,
+        displayName: String? = null,
+        username: String? = null,
+        avatarColor: String? = null,
+        bio: String? = null,
+        email: String? = null
+    ): SyncApiResult<SyncAccountSession> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            if (displayName != null) put("displayName", displayName.trim().take(48))
+            if (username != null) put("username", username.trim())
+            if (avatarColor != null) put("avatarColor", avatarColor.trim())
+            if (bio != null) put("bio", bio.trim().take(180))
+            if (email != null) put("email", email.trim().take(120))
+        }
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/account/profile")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer $authToken")
+                .patch(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = false
+        ) { json ->
+            val accObj = json.optJSONObject("account") ?: return@executeJsonRequest null
+            parseAccountSession(accObj)
+        }
+    }
+
+    suspend fun changeAccountPassword(
+        baseUrl: String,
+        authToken: String,
+        newPassword: String,
+        currentPassword: String? = null,
+        recoveryCode: String? = null,
+        revokeOtherDevices: Boolean = false
+    ): SyncApiResult<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("newPassword", newPassword)
+            if (!currentPassword.isNullOrBlank()) put("currentPassword", currentPassword)
+            if (!recoveryCode.isNullOrBlank()) put("recoveryCode", recoveryCode.trim().uppercase())
+            put("revokeOtherDevices", revokeOtherDevices)
+        }
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/account/password")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer $authToken")
+                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = false
+        ) { Unit }
+    }
+
+    suspend fun rotateRecoveryCode(
+        baseUrl: String,
+        authToken: String
+    ): SyncApiResult<String> = withContext(Dispatchers.IO) {
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/account/recovery/rotate")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer $authToken")
+                .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = false
+        ) { json ->
+            json.optString("recoveryCode").trim().takeIf { it.isNotBlank() }
+        }
+    }
+
+    suspend fun logoutAccount(
+        baseUrl: String,
+        authToken: String,
+        allDevices: Boolean = false
+    ): SyncApiResult<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply { put("allDevices", allDevices) }
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/account/logout")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer $authToken")
+                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = false
+        ) { Unit }
+    }
+
+    suspend fun revokeAccountDevice(
+        baseUrl: String,
+        authToken: String,
+        tokenPrefix: String
+    ): SyncApiResult<Unit> = withContext(Dispatchers.IO) {
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/account/devices/${URLEncoder.encode(tokenPrefix, "UTF-8")}")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer $authToken")
+                .delete()
+                .build(),
+            isPairEndpoint = false
+        ) { Unit }
+    }
+
+    suspend fun startQuickLogin(
+        baseUrl: String,
+        authToken: String
+    ): SyncApiResult<SyncQuickLoginCode> = withContext(Dispatchers.IO) {
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/account/quick-login/start")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer $authToken")
+                .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = false
+        ) { json ->
+            val code = json.optString("code").trim()
+            if (code.length != 6) return@executeJsonRequest null
+            SyncQuickLoginCode(code = code, expiresAtMs = json.optLong("expiresAtMs", 0L))
+        }
+    }
+
+    suspend fun claimQuickLogin(
+        baseUrl: String,
+        code: String,
+        deviceId: String,
+        deviceName: String
+    ): SyncApiResult<SyncAccountSession> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("code", code.filter { it.isDigit() })
+            put("deviceId", deviceId.take(80))
+            put("deviceName", deviceName.take(48))
+            put("platform", platform.raw)
+        }
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/account/quick-login/claim")
+                .header("Accept", "application/json")
+                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = true
+        ) { json ->
+            val session = parseAccountSession(json) ?: return@executeJsonRequest null
+            if (session.authToken.isBlank()) null else session
+        }
+    }
+
+    suspend fun requestPasswordReset(
+        baseUrl: String,
+        identifier: String,
+        contact: String = "",
+        note: String = "",
+        installId: String = ""
+    ): SyncApiResult<Long> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("identifier", identifier.trim())
+            if (contact.isNotBlank()) put("contact", contact.trim().take(120))
+            if (note.isNotBlank()) put("note", note.trim().take(500))
+            if (installId.isNotBlank()) put("installId", installId.trim())
+        }
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/account/reset-request")
+                .header("Accept", "application/json")
+                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = true
+        ) { json ->
+            json.optLong("requestId", 0L)
+        }
+    }
+
+    suspend fun completePasswordReset(
+        baseUrl: String,
+        identifier: String,
+        resetCode: String,
+        newPassword: String,
+        deviceId: String,
+        deviceName: String
+    ): SyncApiResult<SyncAccountSession> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("identifier", identifier.trim())
+            put("resetCode", resetCode.trim().uppercase())
+            put("newPassword", newPassword)
+            put("deviceId", deviceId.take(80))
+            put("deviceName", deviceName.take(48))
+            put("platform", platform.raw)
+        }
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/account/reset-complete")
+                .header("Accept", "application/json")
+                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = true
+        ) { json ->
+            val session = parseAccountSession(json) ?: return@executeJsonRequest null
+            if (session.authToken.isBlank()) null else session
+        }
+    }
+
+    suspend fun deleteAccount(
+        baseUrl: String,
+        authToken: String,
+        password: String? = null,
+        recoveryCode: String? = null
+    ): SyncApiResult<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("confirmText", "DELETE")
+            if (!password.isNullOrBlank()) put("password", password)
+            if (!recoveryCode.isNullOrBlank()) put("recoveryCode", recoveryCode.trim().uppercase())
+        }
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/account")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer $authToken")
+                .delete(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = false
+        ) { Unit }
+    }
 
     suspend fun createAccount(
         baseUrl: String,
@@ -1057,17 +1416,9 @@ class SyncApiClient @Inject constructor(
                 .build(),
             isPairEndpoint = true
         ) { json ->
-            val accountId = json.optString("accountId").trim()
-            val recoveryCode = json.optString("recoveryCode").trim()
-            val authToken = json.optString("authToken").trim()
-            if (accountId.isBlank() || recoveryCode.isBlank() || authToken.isBlank()) return@executeJsonRequest null
-            SyncAccountSession(
-                accountId = accountId,
-                recoveryCode = recoveryCode,
-                authToken = authToken,
-                optionalEmail = json.optString("email").trim(),
-                createdAtMs = json.optLong("createdAtMs", System.currentTimeMillis())
-            )
+            val session = parseAccountSession(json) ?: return@executeJsonRequest null
+            if (session.recoveryCode.isBlank() || session.authToken.isBlank()) return@executeJsonRequest null
+            session
         }
     }
 
@@ -1091,16 +1442,9 @@ class SyncApiClient @Inject constructor(
                 .build(),
             isPairEndpoint = true
         ) { json ->
-            val accountId = json.optString("accountId").trim()
-            val authToken = json.optString("authToken").trim()
-            if (accountId.isBlank() || authToken.isBlank()) return@executeJsonRequest null
-            SyncAccountSession(
-                accountId = accountId,
-                recoveryCode = json.optString("recoveryCode").trim().ifBlank { recoveryCode.trim().uppercase() },
-                authToken = authToken,
-                optionalEmail = json.optString("email").trim(),
-                createdAtMs = json.optLong("createdAtMs", 0L)
-            )
+            val session = parseAccountSession(json, recoveryCode.trim().uppercase()) ?: return@executeJsonRequest null
+            if (session.authToken.isBlank()) return@executeJsonRequest null
+            session
         }
     }
 
@@ -1112,12 +1456,22 @@ class SyncApiClient @Inject constructor(
         playlists: List<SyncedPlaylistRef>? = null,
         favorites: List<SyncedTrackRef>? = null,
         playEvents: List<SyncPlayEventDto>? = null,
-        trackTags: List<SyncTrackTagRef>? = null
+        trackTags: List<SyncTrackTagRef>? = null,
+        deletedPlaylists: List<String>? = null
     ): SyncApiResult<SyncAccountDelta> = withContext(Dispatchers.IO) {
         val requestBody = streamingJsonBody {
             obj {
                 field("deviceId", deviceId.take(80))
                 fieldLong("sinceMs", sinceMs.coerceAtLeast(0L))
+                if (deletedPlaylists != null && deletedPlaylists.isNotEmpty()) {
+                    key("deletedPlaylists")
+                    arr {
+                        deletedPlaylists.take(100).forEach { name ->
+                            nextElement()
+                            writeQuoted(name.take(80))
+                        }
+                    }
+                }
                 if (playlists != null) {
                     key("playlists")
                     writePlaylists(playlists)
@@ -1181,12 +1535,20 @@ class SyncApiClient @Inject constructor(
                     }
                 }
             }
+            val delPlArr = json.optJSONArray("deletedPlaylists")
+            val deletedPl = if (delPlArr == null) emptyList() else List(delPlArr.length()) { delPlArr.optString(it) }.filter { it.isNotBlank() }
+            val delFavArr = json.optJSONArray("deletedFavorites")
+            val deletedFav = if (delFavArr == null) emptyList() else List(delFavArr.length()) { delFavArr.optString(it) }.filter { it.isNotBlank() }
             SyncAccountDelta(
                 serverTimeMs = json.optLong("serverTimeMs", System.currentTimeMillis()),
                 playlists = parsePlaylists(json.optJSONArray("playlists")),
                 favorites = parseTrackRefs(json.optJSONArray("favorites")),
                 playEvents = parsePlayEvents(json.optJSONArray("playEvents"), deviceId),
-                trackTags = parsedTags
+                trackTags = parsedTags,
+                deletedPlaylists = deletedPl,
+                deletedFavorites = deletedFav,
+                hasMoreEvents = json.optBoolean("hasMoreEvents", false),
+                summary = parseAccountSummary(json.optJSONObject("summary"))
             )
         }
     }
@@ -1256,6 +1618,111 @@ class SyncApiClient @Inject constructor(
                 synced = json.optBoolean("synced", lrc.contains('[')),
                 contributorCount = json.optInt("contributorCount", 1).coerceAtLeast(1)
             )
+        }
+    }
+
+    suspend fun requestLyrics(
+        baseUrl: String,
+        title: String,
+        artist: String,
+        album: String = "",
+        durationMs: Long = 0L
+    ): SyncApiResult<LyricsRequestResult> = withContext(Dispatchers.IO) {
+        if (title.isBlank()) {
+            return@withContext SyncApiResult.Failure(SyncErrorKind.INVALID_INPUT, "Empty title")
+        }
+        val body = JSONObject().apply {
+            put("title", title.trim().take(120))
+            put("artist", artist.trim().take(120))
+            put("album", album.trim().take(120))
+            put("durationMs", durationMs.coerceAtLeast(0L))
+        }
+        executeJsonRequest(
+            request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/lyrics/request")
+                .header("Accept", "application/json")
+                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build(),
+            isPairEndpoint = false
+        ) { json ->
+            LyricsRequestResult(
+                status = json.optString("status", "open"),
+                requestCount = json.optInt("requestCount", 1).coerceAtLeast(0)
+            )
+        }
+    }
+
+    suspend fun fetchCommunityWrapped(
+        baseUrl: String,
+        calendar: String,
+        year: Int
+    ): SyncApiResult<CommunityWrapped> = withContext(Dispatchers.IO) {
+        val calParam = if (calendar.equals("gregorian", ignoreCase = true)) "gregorian" else "jalali"
+        val url = "${baseUrl.trimEnd('/')}/wrapped/community?calendar=$calParam&year=$year"
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        try {
+            val shortClient = client.newBuilder()
+                .callTimeout(6, TimeUnit.SECONDS)
+                .build()
+            shortClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext SyncApiResult.Failure(SyncErrorKind.SERVER_ERROR, "HTTP ${resp.code}")
+                }
+                val raw = resp.body?.string().orEmpty()
+                val json = JSONObject(raw)
+                val monthsArr = json.optJSONArray("monthlyMinutes")
+                val monthly = List(12) { idx -> monthsArr?.optLong(idx, 0L) ?: 0L }
+                val tracksArr = json.optJSONArray("topTracks")
+                val tracks = if (tracksArr == null) emptyList() else List(tracksArr.length()) { i ->
+                    val o = tracksArr.optJSONObject(i) ?: JSONObject()
+                    CommunityWrappedTrack(
+                        artist = o.optString("artist"),
+                        title = o.optString("title"),
+                        plays = o.optInt("plays", 0),
+                        rank = o.optInt("rank", i + 1)
+                    )
+                }
+                val artistsArr = json.optJSONArray("topArtists")
+                val artists = if (artistsArr == null) emptyList() else List(artistsArr.length()) { i ->
+                    val o = artistsArr.optJSONObject(i) ?: JSONObject()
+                    CommunityWrappedArtist(
+                        artist = o.optString("artist"),
+                        plays = o.optInt("plays", 0)
+                    )
+                }
+                val pObj = json.optJSONObject("percentiles")
+                val percentiles = if (pObj != null) {
+                    CommunityPercentiles(
+                        p50 = pObj.optLong("p50", 0L),
+                        p75 = pObj.optLong("p75", 0L),
+                        p90 = pObj.optLong("p90", 0L),
+                        p95 = pObj.optLong("p95", 0L),
+                        p99 = pObj.optLong("p99", 0L)
+                    )
+                } else null
+                SyncApiResult.Success(
+                    CommunityWrapped(
+                        calendar = json.optString("calendar", calParam),
+                        year = json.optInt("year", year),
+                        listeners = json.optInt("listeners", 0),
+                        totalMinutes = json.optLong("totalMinutes", 0L),
+                        totalPlays = json.optLong("totalPlays", 0L),
+                        monthlyMinutes = monthly,
+                        topTracks = tracks,
+                        topArtists = artists,
+                        percentiles = percentiles,
+                        generatedAtMs = json.optLong("generatedAtMs", System.currentTimeMillis())
+                    )
+                )
+            }
+        } catch (e: IOException) {
+            SyncApiResult.Failure(SyncErrorKind.NETWORK, e.message)
+        } catch (e: Exception) {
+            SyncApiResult.Failure(SyncErrorKind.SERVER_ERROR, e.message)
         }
     }
 

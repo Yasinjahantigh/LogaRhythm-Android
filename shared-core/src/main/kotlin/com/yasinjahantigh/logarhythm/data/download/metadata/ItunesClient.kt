@@ -38,12 +38,21 @@ class ItunesClient @Inject constructor(
         withContext(Dispatchers.IO) {
             val query = term.trim()
             if (query.isBlank()) return@withContext emptyList()
-            val url = "https://itunes.apple.com/search?term=${URLEncoder.encode(query, "UTF-8")}&entity=song&limit=${limit.coerceIn(1, 50)}"
+            val url = "https://itunes.apple.com/search?term=${URLEncoder.encode(query, "UTF-8")}&media=music&entity=song&limit=${limit.coerceIn(1, 50)}"
             val results = HttpJson.get(client, url)?.optJSONArray("results") ?: return@withContext emptyList()
             (0 until results.length()).mapNotNull { index ->
                 val item = results.optJSONObject(index) ?: return@mapNotNull null
+                val wrapper = item.optString("wrapperType")
+                if (wrapper.isNotBlank() && !wrapper.equals("track", ignoreCase = true)) return@mapNotNull null
+                val kind = item.optString("kind")
+                if (kind.isNotBlank() && !kind.equals("song", ignoreCase = true)) return@mapNotNull null
+                val genre = item.optString("primaryGenreName").lowercase()
+                if (genre.contains("audiobook") || genre.contains("spoken word") || genre.contains("podcast")) {
+                    return@mapNotNull null
+                }
                 val id = item.optLong("trackId", 0L).takeIf { it > 0L }?.toString() ?: return@mapNotNull null
                 val title = item.optString("trackName").trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                if (NON_SONG_TITLE_REGEX.containsMatchIn(title)) return@mapNotNull null
                 val artist = item.optString("artistName").trim()
                 val art = highResArtwork(item.optString("artworkUrl100"))
                 val album = item.optString("collectionName").trim()
@@ -73,7 +82,7 @@ class ItunesClient @Inject constructor(
         withContext(Dispatchers.IO) {
             val query = term.trim()
             if (query.isBlank()) return@withContext emptyList()
-            val url = "https://itunes.apple.com/search?term=${URLEncoder.encode(query, "UTF-8")}&entity=album&limit=${limit.coerceIn(1, 30)}"
+            val url = "https://itunes.apple.com/search?term=${URLEncoder.encode(query, "UTF-8")}&media=music&entity=album&limit=${limit.coerceIn(1, 30)}"
             val results = HttpJson.get(client, url)?.optJSONArray("results") ?: return@withContext emptyList()
             (0 until results.length()).mapNotNull { index ->
                 val item = results.optJSONObject(index) ?: return@mapNotNull null
@@ -313,5 +322,9 @@ class ItunesClient @Inject constructor(
     private companion object {
         const val MIN_TITLE_SIMILARITY = 0.55
         const val DURATION_TOLERANCE_MS = 15_000L
+        val NON_SONG_TITLE_REGEX = Regex(
+            """^(?:kapitel|chapter|episode|part|teil)\s+\d+(?:[.,]\d+)?\b""",
+            RegexOption.IGNORE_CASE
+        )
     }
 }

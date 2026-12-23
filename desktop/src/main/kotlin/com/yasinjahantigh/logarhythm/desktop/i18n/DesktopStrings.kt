@@ -115,6 +115,24 @@ interface DesktopStrings {
     val lyricsNotFound: String
     val lyricsOffset: String
     val resetOffset: String
+    // Manual Lyrics Timing Studio
+    val lyricsEditTimings: String
+    val lyricsStudioTitle: String
+    val lyricsStudioCascade: String
+    val lyricsStudioStampNext: String
+    val lyricsStudioStampNow: String
+    val lyricsStudioPlayFrom: String
+    val lyricsStudioDuplicate: String
+    val lyricsStudioAddLine: String
+    val lyricsStudioInsertBelow: String
+    val lyricsStudioDelete: String
+    val lyricsStudioUndo: String
+    val lyricsStudioRedo: String
+    val lyricsStudioSort: String
+    val lyricsStudioAllMinus: String
+    val lyricsStudioAllPlus: String
+    val lyricsStudioSave: String
+    val lyricsStudioEmpty: String
     // On-device lyrics sync (TinyASR)
     val lyricsSyncTitle: String
     val lyricsSyncSubtitle: String
@@ -123,10 +141,14 @@ interface DesktopStrings {
     val lyricsGenerateDownloadAction: String
     val lyricsSyncRunning: String
     val lyricsSyncSaved: String
+    val lyricsSyncApproximateSaved: String
     val lyricsSyncGenerated: String
     val lyricsSyncNoText: String
     val lyricsSyncAlreadyHasLyrics: String
     val lyricsSyncNoSpeech: String
+    val lyricsSyncLowConfidence: String
+    val lyricsSyncNoAlignment: String
+    val lyricsSyncDecodeFailed: String
     val lyricsSyncFailed: String
     val lyricsSyncDownloadFailed: String
     val lyricsSyncModelMissing: String
@@ -148,6 +170,9 @@ interface DesktopStrings {
     val nothingPlaying: String
     // Smart Mixes
     val dailyMixesTitle: String
+    val artistMixesTitle: String
+    fun thisIsArtist(artist: String): String
+    fun artistRadio(artist: String): String
     val smartMixesTitle: String
     val mixTrackCount: (Int) -> String
     val emptyMixesHint: String
@@ -275,6 +300,11 @@ interface DesktopStrings {
     // Stats + Connect Full Player + Tag Editor + Tray + Ambient
     val navStats: String
     val statsTitle: String
+    val requestLyricsBtn: String
+    val requestLyricsSent: String
+    val wrappedEntryTitle: String
+    val wrappedEntrySubtitle: String
+    val wrappedPlayStory: String
     val statsSubtitle: String
     val statsRangeWeek: String
     val statsRangeMonth: String
@@ -506,17 +536,38 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val lyricsNotFound = "No lyrics found for this track."
     override val lyricsOffset = "Timing Offset"
     override val resetOffset = "Reset"
-    override val lyricsSyncTitle = "Lyrics Sync"
+    override val lyricsEditTimings = "Edit Timings"
+    override val lyricsStudioTitle = "Lyrics Timing Studio"
+    override val lyricsStudioCascade = "Shift following"
+    override val lyricsStudioStampNext = "Stamp & Next"
+    override val lyricsStudioStampNow = "Stamp now"
+    override val lyricsStudioPlayFrom = "Play from line"
+    override val lyricsStudioDuplicate = "Duplicate"
+    override val lyricsStudioAddLine = "Add line"
+    override val lyricsStudioInsertBelow = "Add below"
+    override val lyricsStudioDelete = "Delete"
+    override val lyricsStudioUndo = "Undo"
+    override val lyricsStudioRedo = "Redo"
+    override val lyricsStudioSort = "Sort by time"
+    override val lyricsStudioAllMinus = "All -0.2s"
+    override val lyricsStudioAllPlus = "All +0.2s"
+    override val lyricsStudioSave = "Save LRC"
+    override val lyricsStudioEmpty = "No lyric lines yet. Click Add line to start."
+    override val lyricsSyncTitle = "Lyrics Sync (Experimental)"
     override val lyricsSyncSubtitle = "Align plain lyrics with the audio on-device using the TinyASR model (Persian + English)."
-    override val lyricsSyncAction = "Sync Lyrics On-Device"
+    override val lyricsSyncAction = "Sync Lyrics On-Device (Experimental)"
     override val lyricsGenerateAction = "Transcribe Song to Text (On-Device)"
     override val lyricsGenerateDownloadAction = "Download Model & Transcribe"
     override val lyricsSyncRunning = "Syncing lyrics on device..."
     override val lyricsSyncSaved = "Synced lyrics saved."
+    override val lyricsSyncApproximateSaved = "Lyrics synced approximately and saved. Use the timing offset controls to fine-tune if needed."
     override val lyricsSyncGenerated = "Generated lyrics saved."
     override val lyricsSyncNoText = "This track has no lyrics text to sync."
     override val lyricsSyncAlreadyHasLyrics = "This track already has lyrics. Delete or edit the current lyrics before transcribing to avoid overwriting them."
     override val lyricsSyncNoSpeech = "No speech could be recognized in this audio."
+    override val lyricsSyncLowConfidence = "This song couldn't be synced accurately on this device. Your original lyrics were kept. You can fetch synced lyrics online or adjust timings manually."
+    override val lyricsSyncNoAlignment = "No lyric lines could be matched to this audio. Your original lyrics were kept. Try fetching synced lyrics online or adjusting timings manually."
+    override val lyricsSyncDecodeFailed = "Could not read the audio of this track. Your original lyrics were kept unchanged."
     override val lyricsSyncFailed = "Lyrics sync failed: %s"
     override val lyricsSyncDownloadFailed = "The speech model could not be downloaded. Check your connection and try again."
     override val lyricsSyncModelMissing = "Download the TinyASR model first (Settings > Lyrics Sync)."
@@ -537,6 +588,9 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val clearQueue = "Clear Queue"
     override val nothingPlaying = "Select a track to play"
     override val dailyMixesTitle = "Daily Mixes"
+    override val artistMixesTitle = "Artist Mixes"
+    override fun thisIsArtist(artist: String) = "This Is $artist"
+    override fun artistRadio(artist: String) = "$artist Radio"
     override val smartMixesTitle = "Smart Mixes"
     override val mixTrackCount: (Int) -> String = { "$it tracks" }
     override val emptyMixesHint = "Add and play a few songs to unlock personalized mixes."
@@ -659,6 +713,11 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val switchControlToDevice = "Control"
     override val navStats = "Statistics"
     override val statsTitle = "Listening Statistics"
+    override val requestLyricsBtn = "Request lyrics for this song"
+    override val requestLyricsSent = "Request saved — we will add it soon"
+    override val wrappedEntryTitle = "Your year in music is ready"
+    override val wrappedEntrySubtitle = "Open your animated listening story"
+    override val wrappedPlayStory = "Play Story"
     override val statsSubtitle = "Combined listening activity synced across your phone & desktop"
     override val statsRangeWeek = "7 Days"
     override val statsRangeMonth = "30 Days"
@@ -677,8 +736,8 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val statsTopAlbums = "Top Albums"
     override val statsRecentHistory = "Recent Listens"
     override val statsEmptyHint = "Play some music or sync your paired device to see your combined stats."
-    override val ambientModeLabel = "Karaoke Mode"
-    override val exitAmbientMode = "Exit Karaoke"
+    override val ambientModeLabel = "Ambient Lyrics"
+    override val exitAmbientMode = "Exit Ambient"
     override val editTagsTitle = "Edit Track Tags"
     override val tagTitleLabel = "Title"
     override val tagArtistLabel = "Artist"
@@ -713,7 +772,7 @@ val EnglishDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val dlGroupActive: (Int) -> String = { "Downloading ($it)" }
     override val dlGroupFailed: (Int) -> String = { "Failed ($it)" }
     override val dlGroupSaved: (Int) -> String = { "Downloaded ($it)" }
-    override val lyricsCrowdsourceToggle = "Share synced lyrics & prefer community synced lyrics"
+    override val lyricsCrowdsourceToggle = "Share synced lyrics & use community synced lyrics as fallback"
     override val recoConsentToggle = "Help improve recommendations"
     override val recoConsentDesc = "Listening data (what you play and how you react) is shared anonymously to improve suggestions. Audio files and file paths are never sent. Turn it off anytime."
     override val syncTabDevices = "Devices"
@@ -890,17 +949,38 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val lyricsNotFound = "متن آهنگی برای این قطعه پیدا نشد."
     override val lyricsOffset = "تنظیم زمان‌بندی"
     override val resetOffset = "بازنشانی"
-    override val lyricsSyncTitle = "هم‌زمان‌سازی لیریک"
+    override val lyricsEditTimings = "ویرایش دستی زمان‌بندی"
+    override val lyricsStudioTitle = "استودیو زمان‌بندی لیریک"
+    override val lyricsStudioCascade = "جابه‌جایی خطوط بعدی"
+    override val lyricsStudioStampNext = "ثبت زمان و خط بعدی"
+    override val lyricsStudioStampNow = "ثبت زمان فعلی"
+    override val lyricsStudioPlayFrom = "پخش از این خط"
+    override val lyricsStudioDuplicate = "تکرار خط"
+    override val lyricsStudioAddLine = "افزودن خط"
+    override val lyricsStudioInsertBelow = "افزودن پایین"
+    override val lyricsStudioDelete = "حذف"
+    override val lyricsStudioUndo = "واگرد"
+    override val lyricsStudioRedo = "از نو"
+    override val lyricsStudioSort = "مرتب‌سازی"
+    override val lyricsStudioAllMinus = "همه -۰.۲ث"
+    override val lyricsStudioAllPlus = "همه +۰.۲ث"
+    override val lyricsStudioSave = "ذخیره لیریک"
+    override val lyricsStudioEmpty = "هنوز خطی وجود ندارد. روی افزودن خط بزنید."
+    override val lyricsSyncTitle = "هم‌زمان‌سازی لیریک (آزمایشی)"
     override val lyricsSyncSubtitle = "تطبیق متن لیریک با صدای آهنگ روی خود دستگاه با مدل TinyASR (فارسی + انگلیسی)."
-    override val lyricsSyncAction = "هم‌زمان‌سازی لیریک روی دستگاه"
+    override val lyricsSyncAction = "هم‌زمان‌سازی لیریک روی دستگاه (آزمایشی)"
     override val lyricsGenerateAction = "تبدیل آهنگ به متن روی دستگاه"
     override val lyricsGenerateDownloadAction = "دانلود مدل و تبدیل به متن"
     override val lyricsSyncRunning = "در حال هم‌زمان‌سازی لیریک روی دستگاه..."
     override val lyricsSyncSaved = "لیریک هم‌زمان‌شده ذخیره شد."
+    override val lyricsSyncApproximateSaved = "لیریک به‌صورت تقریبی هم‌زمان و ذخیره شد. اگر لازم بود، با کنترل‌های تنظیم زمان‌بندی دقیق‌ترش کن."
     override val lyricsSyncGenerated = "لیریک ساخته‌شده ذخیره شد."
     override val lyricsSyncNoText = "این آهنگ متن لیریک برای هم‌زمان‌سازی ندارد."
     override val lyricsSyncAlreadyHasLyrics = "این آهنگ از قبل متن دارد؛ برای جلوگیری از پاک‌شدن آن، ابتدا متن فعلی را حذف یا ویرایش کن."
     override val lyricsSyncNoSpeech = "در این صدا گفتاری برای تشخیص پیدا نشد."
+    override val lyricsSyncLowConfidence = "امکان هم‌زمان‌سازی دقیق این آهنگ روی این دستگاه نبود و متن اصلی حفظ شد. می‌توانی لیریک هم‌زمان‌شده را آنلاین بگیر یا زمان‌ها را دستی تنظیم کنی."
+    override val lyricsSyncNoAlignment = "هیچ خطی از لیریک با صدای این آهنگ تطبیق داده نشد و متن اصلی حفظ شد. لیریک هم‌زمان‌شده را آنلاین امتحان کن یا زمان‌ها را دستی تنظیم کن."
+    override val lyricsSyncDecodeFailed = "خواندن صدای این آهنگ ممکن نشد. متن اصلی لیریک دست‌نخورده باقی ماند."
     override val lyricsSyncFailed = "هم‌زمان‌سازی لیریک ناموفق بود: %s"
     override val lyricsSyncDownloadFailed = "مدل گفتار دانلود نشد. اتصال اینترنت را بررسی کن و دوباره تلاش کن."
     override val lyricsSyncModelMissing = "ابتدا مدل TinyASR را دانلود کنید (تنظیمات > هم‌زمان‌سازی لیریک)."
@@ -921,6 +1001,9 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val clearQueue = "پاک کردن صف"
     override val nothingPlaying = "آهنگی برای پخش انتخاب کنید"
     override val dailyMixesTitle = "میکس‌های روزانه"
+    override val artistMixesTitle = "پلی‌لیست‌های خواننده"
+    override fun thisIsArtist(artist: String) = "بهترین‌های $artist"
+    override fun artistRadio(artist: String) = "رادیو $artist"
     override val smartMixesTitle = "میکس‌های هوشمند"
     override val mixTrackCount: (Int) -> String = { "$it آهنگ" }
     override val emptyMixesHint = "برای ساخت میکس‌های شخصی‌سازی‌شده چند آهنگ اضافه و پخش کنید."
@@ -1043,6 +1126,11 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val switchControlToDevice = "کنترل دستگاه"
     override val navStats = "آمار شنیدن"
     override val statsTitle = "آمار شنیدن (همگام‌سازی‌شده)"
+    override val requestLyricsBtn = "درخواست متن این آهنگ"
+    override val requestLyricsSent = "درخواستت ثبت شد؛ به‌زودی اضافه می‌شود"
+    override val wrappedEntryTitle = "سالِ موسیقی‌ات آماده است"
+    override val wrappedEntrySubtitle = "تماشای داستانِ انیمیشنی شنیده‌هایت"
+    override val wrappedPlayStory = "پخش داستان"
     override val statsSubtitle = "آمار یکپارچه از موبایل و کامپیوتر در کنار هم"
     override val statsRangeWeek = "۷ روز اخیر"
     override val statsRangeMonth = "۳۰ روز اخیر"
@@ -1061,8 +1149,8 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val statsTopAlbums = "برترین آلبوم‌ها"
     override val statsRecentHistory = "تاریخچه پخش"
     override val statsEmptyHint = "چند آهنگ گوش بدهید یا با گوشی همگام‌سازی کنید تا آمار یکپارچه نمایش داده شود."
-    override val ambientModeLabel = "حالت کارائوکه تمام‌صفحه"
-    override val exitAmbientMode = "خروج از حالت کارائوکه"
+    override val ambientModeLabel = "متن تمام‌صفحه"
+    override val exitAmbientMode = "خروج از متن تمام‌صفحه"
     override val editTagsTitle = "ویرایش تگ و لیریک آهنگ"
     override val tagTitleLabel = "عنوان"
     override val tagArtistLabel = "هنرمند"
@@ -1097,7 +1185,7 @@ val PersianDesktopStrings: DesktopStrings = object : DesktopStrings {
     override val dlGroupActive: (Int) -> String = { "در حال دانلود ($it)" }
     override val dlGroupFailed: (Int) -> String = { "خطادار ($it)" }
     override val dlGroupSaved: (Int) -> String = { "دانلودشده ($it)" }
-    override val lyricsCrowdsourceToggle = "اشتراک لیریک‌های سینک‌شده و استفادهٔ اولویت‌دار از لیریک‌های همگام کاربران"
+    override val lyricsCrowdsourceToggle = "اشتراک لیریک‌های سینک‌شده و استفادهٔ جایگزین از لیریک‌های همگام کاربران"
     override val recoConsentToggle = "به بهتر شدن پیشنهادها کمک کن"
     override val recoConsentDesc = "اطلاعات شنیدن (چی می‌گذاری و چه واکنشی داری) به‌صورت ناشناس برای بهترشدن پیشنهادها فرستاده می‌شه. فایل موسیقی و مسیر فایل‌ها ارسال نمی‌شن. هر وقت بخوای می‌تونی خاموشش کنی."
     override val syncTabDevices = "دستگاه‌ها"

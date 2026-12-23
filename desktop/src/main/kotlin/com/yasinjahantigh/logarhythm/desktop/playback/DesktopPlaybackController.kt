@@ -9,6 +9,8 @@ import com.yasinjahantigh.logarhythm.domain.playback.PlaySession
 import com.yasinjahantigh.logarhythm.domain.playback.PlaySessionTracker
 import com.yasinjahantigh.logarhythm.domain.playback.PlaySource
 import com.yasinjahantigh.logarhythm.domain.playback.QueueOrder
+import com.yasinjahantigh.logarhythm.domain.playback.ReplayGain
+import com.yasinjahantigh.logarhythm.domain.playback.ReplayGainMode
 import com.yasinjahantigh.logarhythm.domain.stats.ListenPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -61,6 +63,7 @@ class DesktopPlaybackController(
 
     private val _volume = MutableStateFlow(settingsStore.current.volume)
     val volume: StateFlow<Float> = _volume.asStateFlow()
+    private var preMuteVolume: Float = settingsStore.current.volume.takeIf { it > 0.01f } ?: 0.85f
 
     private val _playbackSpeed = MutableStateFlow(1.0f)
     val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
@@ -126,6 +129,7 @@ class DesktopPlaybackController(
         }
         _queue.value = targetQueue
         startTrackAtIndex(targetIdx)
+        persistQueueSnapshot()
     }
 
     /** Updates the queue without interrupting playback when the active track stays the same. */
@@ -183,6 +187,7 @@ class DesktopPlaybackController(
         }
         mutable.add(insertIdx, track)
         _queue.value = mutable
+        persistQueueSnapshot()
     }
 
     fun addToQueue(track: Track) {
@@ -195,6 +200,56 @@ class DesktopPlaybackController(
             originalQueue = originalQueue + track
         }
         _queue.value = current + track
+        persistQueueSnapshot()
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val q = _queue.value
+        if (fromIndex !in q.indices || toIndex !in q.indices || fromIndex == toIndex) return
+        val updated = q.toMutableList()
+        val moved = updated.removeAt(fromIndex)
+        updated.add(toIndex, moved)
+        val cur = _currentIndex.value
+        val nextCur = when {
+            cur == fromIndex -> toIndex
+            fromIndex < cur && toIndex >= cur -> cur - 1
+            fromIndex > cur && toIndex <= cur -> cur + 1
+            else -> cur
+        }
+        synchronized(shuffleLock) {
+            if (!_shuffleEnabled.value) {
+                originalQueue = updated.toList()
+            }
+        }
+        _queue.value = updated
+        _currentIndex.value = nextCur
+        persistQueueSnapshot()
+    }
+
+    fun restoreSavedQueue(availableTracks: List<Track>) {
+        if (_queue.value.isNotEmpty() || availableTracks.isEmpty()) return
+        val cfg = settingsStore.current
+        if (cfg.savedQueueTrackIds.isEmpty()) return
+        val byId = availableTracks.associateBy { it.id }
+        val restored = cfg.savedQueueTrackIds.mapNotNull { byId[it] }
+        if (restored.isEmpty()) return
+        val safeIdx = cfg.savedQueueIndex.coerceIn(0, restored.lastIndex)
+        synchronized(shuffleLock) {
+            originalQueue = restored
+            playHistory.clear()
+        }
+        _queue.value = restored
+        _currentIndex.value = safeIdx
+        _currentTrack.value = restored[safeIdx]
+        _durationMs.value = restored[safeIdx].durationMs
+        _positionMs.value = 0L
+        _isPlaying.value = false
+    }
+
+    private fun persistQueueSnapshot() {
+        val ids = _queue.value.take(500).map { it.id }
+        val idx = if (ids.isEmpty()) -1 else _currentIndex.value.coerceIn(0, ids.lastIndex)
+        settingsStore.update { it.copy(savedQueueTrackIds = ids, savedQueueIndex = idx) }
     }
 
     fun clearError() {
@@ -231,12 +286,16 @@ class DesktopPlaybackController(
             return
         }
         when {
-            index < cur -> _currentIndex.value = cur - 1
+            index < cur -> {
+                _currentIndex.value = cur - 1
+                persistQueueSnapshot()
+            }
             index == cur -> {
                 flushCurrentPlayEvent(completedNaturally = false)
                 val nextIdx = cur.coerceAtMost(updated.lastIndex)
                 startTrackAtIndex(nextIdx)
             }
+            else -> persistQueueSnapshot()
         }
     }
 
@@ -249,12 +308,18 @@ class DesktopPlaybackController(
         _queue.value = emptyList()
         _currentIndex.value = -1
         _currentTrack.value = null
+        activeTrackId = null
+        persistQueueSnapshot()
     }
 
     fun togglePlayPause() {
         if (_currentTrack.value == null) {
             _queue.value.firstOrNull() ?: return
             play(_queue.value, 0)
+            return
+        }
+        if (!_isPlaying.value && activeTrackId == null && _currentIndex.value in _queue.value.indices) {
+            startTrackAtIndex(_currentIndex.value)
             return
         }
         if (_isPlaying.value) pause() else resume()
@@ -297,9 +362,21 @@ fun pause() {
 
     fun setVolume(volume: Float) {
         val v = volume.coerceIn(0f, 1f)
+        if (v > 0.01f) {
+            preMuteVolume = v
+        }
         _volume.value = v
-        backend.setVolume(v)
+        backend.setVolume((v * activeReplayGainFactor * lastAppliedFadeGain).coerceIn(0f, 1f))
         settingsStore.update { it.copy(volume = v) }
+    }
+
+    fun toggleMute() {
+        if (_volume.value > 0.01f) {
+            preMuteVolume = _volume.value
+            setVolume(0f)
+        } else {
+            setVolume(preMuteVolume.coerceIn(0.05f, 1f))
+        }
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -448,6 +525,80 @@ fun pause() {
     @Volatile
     private var lastAppliedFadeGain: Float = 1.0f
 
+    @Volatile
+    private var activeReplayGainFactor: Float = 1.0f
+
+    private val replayGainCache = object : LinkedHashMap<String, Pair<Float?, Float?>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Float?, Float?>>?): Boolean =
+            size > 64
+    }
+
+    init {
+        backend.setEqualizer(settingsStore.current.eqEnabled, settingsStore.current.eqBandsDb)
+    }
+
+    fun setEqualizer(enabled: Boolean, bandsDb: List<Float>) {
+        val clamped = List(10) { idx -> bandsDb.getOrNull(idx)?.coerceIn(-12f, 12f) ?: 0f }
+        backend.setEqualizer(enabled, clamped)
+        settingsStore.update { it.copy(eqEnabled = enabled, eqBandsDb = clamped) }
+    }
+
+    fun setReplayGainMode(mode: ReplayGainMode) {
+        settingsStore.update { it.copy(replayGainMode = mode.name) }
+        val track = _currentTrack.value
+        activeReplayGainFactor = if (track != null) computeReplayGainFactor(File(track.filePath), mode) else 1.0f
+        backend.setVolume((_volume.value * activeReplayGainFactor * lastAppliedFadeGain).coerceIn(0f, 1f))
+    }
+
+    private fun computeReplayGainFactor(file: File, mode: ReplayGainMode): Float {
+        if (mode == ReplayGainMode.OFF || !file.isFile) return 1.0f
+        val (trackDb, albumDb) = readReplayGainDb(file)
+        val picked = ReplayGain.pick(mode, trackDb, albumDb) ?: return 1.0f
+        return ReplayGain.splitForOutput(picked, 0f).first
+    }
+
+    private fun readReplayGainDb(file: File): Pair<Float?, Float?> {
+        val key = file.absolutePath
+        synchronized(replayGainCache) {
+            replayGainCache[key]?.let { return it }
+        }
+        val regex = Regex("""(?i)(replaygain_track_gain|replaygain_album_gain|r128_track_gain|r128_album_gain)\x00?=?\s*([-+]?\d+(?:[.,]\d+)?(?:\s*dB)?)""")
+        var trackDb: Float? = null
+        var albumDb: Float? = null
+        runCatching {
+            val len = file.length()
+            val sampleSize = minOf(len, 65_536L).toInt()
+            if (sampleSize <= 0) return@runCatching
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val head = ByteArray(sampleSize)
+                raf.readFully(head)
+                val scanText = buildString(sampleSize * 2) {
+                    append(String(head, Charsets.ISO_8859_1))
+                    if (len > sampleSize * 2L) {
+                        val tail = ByteArray(sampleSize)
+                        raf.seek(len - sampleSize)
+                        raf.readFully(tail)
+                        append(' ')
+                        append(String(tail, Charsets.ISO_8859_1))
+                    }
+                }
+                for (m in regex.findAll(scanText)) {
+                    val tag = m.groupValues[1].lowercase()
+                    val rawVal = m.groupValues[2]
+                    when (tag) {
+                        "replaygain_track_gain" -> if (trackDb == null) trackDb = ReplayGain.parseDb(rawVal)
+                        "replaygain_album_gain" -> if (albumDb == null) albumDb = ReplayGain.parseDb(rawVal)
+                        "r128_track_gain" -> if (trackDb == null) trackDb = ReplayGain.parseR128(rawVal)
+                        "r128_album_gain" -> if (albumDb == null) albumDb = ReplayGain.parseR128(rawVal)
+                    }
+                }
+            }
+        }
+        val result = trackDb to albumDb
+        synchronized(replayGainCache) { replayGainCache[key] = result }
+        return result
+    }
+
     private fun startTrackAtIndex(index: Int) {
         val q = _queue.value
         if (index !in q.indices) return
@@ -463,12 +614,15 @@ activeTrackId = track.id
         recordedActiveListen = false
         beginSession(track)
         _isPlaying.value = true
-
-        val fadeSec = settingsStore.current.crossfadeSec.coerceIn(0, 8)
-        val initialVol = if (fadeSec > 0) (_volume.value * 0.2f) else _volume.value
-        lastAppliedFadeGain = if (fadeSec > 0) 0.2f else 1.0f
+        persistQueueSnapshot()
 
         val file = File(track.filePath)
+        val rgMode = ReplayGainMode.from(settingsStore.current.replayGainMode)
+        activeReplayGainFactor = computeReplayGainFactor(file, rgMode)
+        val fadeSec = settingsStore.current.crossfadeSec.coerceIn(0, 8)
+        val initialVol = if (fadeSec > 0) (_volume.value * activeReplayGainFactor * 0.2f) else (_volume.value * activeReplayGainFactor)
+        lastAppliedFadeGain = if (fadeSec > 0) 0.2f else 1.0f
+
         backend.play(
             file = file,
             knownDurationMs = track.durationMs,
@@ -500,11 +654,11 @@ onProgress = { pos, dur ->
                     }
                     if (kotlin.math.abs(gain - lastAppliedFadeGain) >= 0.04f || (gain == 1.0f && lastAppliedFadeGain < 1.0f)) {
                         lastAppliedFadeGain = gain
-                        backend.setVolume((_volume.value * gain).coerceIn(0f, 1f))
+                        backend.setVolume((_volume.value * activeReplayGainFactor * gain).coerceIn(0f, 1f))
                     }
                 } else if (lastAppliedFadeGain < 1.0f) {
                     lastAppliedFadeGain = 1.0f
-                    backend.setVolume(_volume.value)
+                    backend.setVolume((_volume.value * activeReplayGainFactor).coerceIn(0f, 1f))
                 }
             },
             onCompleted = {

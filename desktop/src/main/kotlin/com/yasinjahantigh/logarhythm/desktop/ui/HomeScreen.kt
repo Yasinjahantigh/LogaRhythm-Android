@@ -27,13 +27,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
@@ -41,6 +46,8 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -62,14 +69,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.desktop.DesktopAppContainer
 import com.yasinjahantigh.logarhythm.desktop.DesktopNavDestination
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopArtworkLoader
 import com.yasinjahantigh.logarhythm.desktop.i18n.LocalDesktopStrings
+import com.yasinjahantigh.logarhythm.domain.mix.ArtistMixGenerator
+import com.yasinjahantigh.logarhythm.domain.mix.ArtistMixKind
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
@@ -129,6 +147,14 @@ fun HomeScreen(
 
     val favoriteTracks = remember(tracks, favoriteIds) {
         tracks.filter { it.id in favoriteIds }
+    }
+
+    val artistMixes = remember(tracks, playEvents, favoriteIds) {
+        ArtistMixGenerator.generateHomeArtistMixes(
+            tracks = tracks,
+            playEvents = playEvents,
+            favoriteIds = favoriteIds
+        )
     }
 
     val recentlyPlayed = remember(tracks, playEvents) {
@@ -426,12 +452,18 @@ fun HomeScreen(
                             ) {
                                 rowItems.forEach { track ->
                                     val idx = tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                                    val isCurrentPick = currentTrack?.id == track.id
                                     QuickPickTile(
                                         container = container,
                                         track = track,
-                                        isCurrent = currentTrack?.id == track.id,
+                                        isCurrent = isCurrentPick,
                                         isPlaying = isPlaying,
-                                        onClick = { container.playbackController.play(tracks, idx) },
+                                        isFavorite = track.id in favoriteIds,
+                                        onClick = {
+                                            if (isCurrentPick) container.playbackController.togglePlayPause()
+                                            else container.playbackController.play(tracks, idx)
+                                        },
+                                        onAddToPlaylist = { playlistTargetTrack = track },
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -480,6 +512,40 @@ fun HomeScreen(
                                 subtitle = strings.mixTrackCount(entry.tracks.size),
                                 onClick = { container.playbackController.play(entry.tracks, 0) },
                                 onPlay = { container.playbackController.play(entry.tracks, 0) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Spotify-style Artist Mixes ("This Is [Artist]" & "[Artist] Radio")
+        if (artistMixes.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        strings.artistMixesTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        items(artistMixes, key = { it.id }) { mix ->
+                            val title = when (mix.kind) {
+                                ArtistMixKind.THIS_IS -> strings.thisIsArtist(mix.artistName)
+                                ArtistMixKind.RADIO -> strings.artistRadio(mix.artistName)
+                            }
+                            val subtitle = if (mix.subtitleArtists.isNotEmpty()) {
+                                mix.subtitleArtists.take(3).joinToString(" · ")
+                            } else {
+                                strings.mixTrackCount(mix.tracks.size)
+                            }
+                            HomeCoverCard(
+                                container = container,
+                                artworkUris = mix.artworkUris,
+                                title = title,
+                                subtitle = subtitle,
+                                onClick = { container.playbackController.play(mix.tracks, 0) },
+                                onPlay = { container.playbackController.play(mix.tracks, 0) }
                             )
                         }
                     }
@@ -608,78 +674,154 @@ private fun QuickPickTile(
     track: Track,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    isFavorite: Boolean,
     onClick: () -> Unit,
+    onAddToPlaylist: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalDesktopStrings.current
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
+    var menuExpanded by remember { mutableStateOf(false) }
+    var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
+    var tileSize by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
 
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = when {
-            isCurrent -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.36f)
-            isHovered -> MaterialTheme.colorScheme.surfaceContainerHigh
-            else -> MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        border = BorderStroke(
-            1.dp,
-            if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
-        ),
-        modifier = modifier
-            .height(64.dp)
-            .hoverable(interactionSource)
-            .clip(MaterialTheme.shapes.small)
-            .clickable(onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxSize().padding(end = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+    Box(modifier = modifier) {
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = when {
+                isCurrent -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.36f)
+                isHovered -> MaterialTheme.colorScheme.surfaceContainerHigh
+                else -> MaterialTheme.colorScheme.surfaceContainerLow
+            },
+            border = BorderStroke(
+                1.dp,
+                if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .onSizeChanged { tileSize = it }
+                .hoverable(interactionSource)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .pointerInput(track.id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                val pos = event.changes.firstOrNull()?.position
+                                event.changes.forEach { it.consume() }
+                                menuOffset = if (pos != null && tileSize.height > 0) {
+                                    with(density) {
+                                        DpOffset(pos.x.toDp(), (pos.y - tileSize.height).toDp())
+                                    }
+                                } else DpOffset.Zero
+                                menuExpanded = true
+                            }
+                        }
+                    }
+                }
+                .clip(MaterialTheme.shapes.small)
+                .clickable(onClick = onClick)
         ) {
-            DesktopArtwork(
-                container = container,
-                uriOrPath = track.artworkUri,
-                contentDescription = track.title,
-                modifier = Modifier.size(64.dp),
-                shape = MaterialTheme.shapes.extraSmall,
-                iconSize = 24.dp,
-                borderAlpha = 0f,
-                maxDimPx = DesktopArtworkLoader.SizeBucket.THUMB.maxDimPx
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+            Row(
+                modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                DesktopArtwork(
+                    container = container,
+                    uriOrPath = track.artworkUri,
+                    contentDescription = track.title,
+                    modifier = Modifier.size(64.dp),
+                    shape = MaterialTheme.shapes.extraSmall,
+                    iconSize = 24.dp,
+                    borderAlpha = 0f,
+                    maxDimPx = DesktopArtworkLoader.SizeBucket.THUMB.maxDimPx
                 )
-                Text(
-                    text = track.artist.ifBlank { strings.unknownArtist },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (isHovered || isCurrent) {
-                FilledIconButton(
-                    onClick = onClick,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = if (isCurrent && isPlaying) strings.pause else strings.play,
-                        modifier = Modifier.size(18.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = track.artist.ifBlank { strings.unknownArtist },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                if (isHovered || isCurrent) {
+                    FilledIconButton(
+                        onClick = onClick,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isCurrent && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (isCurrent && isPlaying) strings.pause else strings.play,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+        if (menuExpanded) {
+            DropdownMenu(
+                expanded = true,
+                offset = menuOffset,
+                onDismissRequest = { menuExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text(if (isCurrent && isPlaying) strings.pause else strings.play) },
+                    leadingIcon = { Icon(if (isCurrent && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, null) },
+                    onClick = {
+                        menuExpanded = false
+                        onClick()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(strings.playNextInQueue) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null) },
+                    onClick = {
+                        menuExpanded = false
+                        container.playbackController.playNextInQueue(track)
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(strings.addToQueue) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
+                    onClick = {
+                        menuExpanded = false
+                        container.playbackController.addToQueue(track)
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(strings.addToPlaylist) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
+                    onClick = {
+                        menuExpanded = false
+                        onAddToPlaylist()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(if (isFavorite) strings.unfavorite else strings.favorite) },
+                    leadingIcon = { Icon(if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, null) },
+                    onClick = {
+                        menuExpanded = false
+                        container.database.toggleFavorite(track.id)
+                    }
+                )
             }
         }
     }
@@ -707,6 +849,7 @@ private fun HomeCoverCard(
         modifier = Modifier
             .width(172.dp)
             .hoverable(interactionSource)
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {

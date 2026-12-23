@@ -80,7 +80,7 @@ class WeeklyListeningStatsWorker @AssistedInject constructor(
                 firstDayOfWeek = Calendar.MONDAY
                 timeInMillis = timeMs
             }
-            val year = cal.get(Calendar.YEAR)
+            val year = cal.weekYear
             val week = cal.get(Calendar.WEEK_OF_YEAR)
             return String.format(Locale.US, "%04d-W%02d", year, week)
         }

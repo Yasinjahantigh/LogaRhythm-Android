@@ -17,6 +17,7 @@ class DownloadSourceRouterTest {
         val router = createRouter()
         val ordered = router.sortByMeasuredSpeed(
             candidates = listOf(
+                DownloadSource.PERSIAN_WEB,
                 DownloadSource.SAAVN,
                 DownloadSource.DEEZER,
                 DownloadSource.RADIOJAVAN
@@ -24,6 +25,7 @@ class DownloadSourceRouterTest {
             vpnActive = false
         )
         assertEquals(DownloadSource.RADIOJAVAN, ordered.first())
+        assertEquals(DownloadSource.SAAVN, ordered.last())
     }
 
     @Test

@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSource
 import com.yasinjahantigh.logarhythm.domain.sync.ExistingMusicFolder
 import com.yasinjahantigh.logarhythm.domain.sync.SyncCatalogSource
@@ -1473,6 +1474,13 @@ class PreferencesManager @Inject constructor(
     private val keySyncRecoveryPreview = stringPreferencesKey("key_sync_recovery_preview")
     private val keySyncAccountEmail = stringPreferencesKey("key_sync_account_email")
     private val keySyncLastAccountSyncAt = longPreferencesKey("key_sync_last_account_sync_at")
+    private val keySyncAccountUsername = stringPreferencesKey("key_sync_account_username")
+    private val keySyncAccountDisplayName = stringPreferencesKey("key_sync_account_display_name")
+    private val keySyncAccountAvatarColor = stringPreferencesKey("key_sync_account_avatar_color")
+    private val keySyncAccountBio = stringPreferencesKey("key_sync_account_bio")
+    private val keySyncAccountHasPassword = booleanPreferencesKey("key_sync_account_has_password")
+    private val keySyncDeletedPlaylists = stringSetPreferencesKey("key_sync_deleted_playlists")
+    private val keySyncUnfavoritedKeys = stringSetPreferencesKey("key_sync_unfavorited_keys")
 
     val syncPreferences: Flow<SyncPreferences> = dataStore.data.map { prefs ->
         SyncPreferences(
@@ -1491,7 +1499,12 @@ class PreferencesManager @Inject constructor(
             accountId = prefs[keySyncAccountId]?.takeIf { it.isNotBlank() },
             recoveryCodePreview = prefs[keySyncRecoveryPreview]?.takeIf { it.isNotBlank() },
             accountEmail = prefs[keySyncAccountEmail]?.takeIf { it.isNotBlank() },
-            lastAccountSyncAtMs = prefs[keySyncLastAccountSyncAt] ?: 0L
+            lastAccountSyncAtMs = prefs[keySyncLastAccountSyncAt] ?: 0L,
+            accountUsername = prefs[keySyncAccountUsername]?.takeIf { it.isNotBlank() },
+            accountDisplayName = prefs[keySyncAccountDisplayName]?.takeIf { it.isNotBlank() },
+            accountAvatarColor = prefs[keySyncAccountAvatarColor]?.takeIf { it.isNotBlank() },
+            accountBio = prefs[keySyncAccountBio]?.takeIf { it.isNotBlank() },
+            accountHasPassword = prefs[keySyncAccountHasPassword] ?: false
         )
     }.distinctUntilChanged()
 
@@ -1639,7 +1652,12 @@ class PreferencesManager @Inject constructor(
         accountId: String?,
         recoveryCodePreview: String?,
         email: String?,
-        lastSyncAtMs: Long = 0L
+        lastSyncAtMs: Long = 0L,
+        username: String? = null,
+        displayName: String? = null,
+        avatarColor: String? = null,
+        bio: String? = null,
+        hasPassword: Boolean? = null
     ) {
         dataStore.edit { prefs ->
             if (accountId.isNullOrBlank()) {
@@ -1647,18 +1665,136 @@ class PreferencesManager @Inject constructor(
                 prefs.remove(keySyncRecoveryPreview)
                 prefs.remove(keySyncAccountEmail)
                 prefs.remove(keySyncLastAccountSyncAt)
+                prefs.remove(keySyncAccountUsername)
+                prefs.remove(keySyncAccountDisplayName)
+                prefs.remove(keySyncAccountAvatarColor)
+                prefs.remove(keySyncAccountBio)
+                prefs.remove(keySyncAccountHasPassword)
+                prefs.remove(keySyncDeletedPlaylists)
+                prefs.remove(keySyncUnfavoritedKeys)
             } else {
                 prefs[keySyncAccountId] = accountId.trim()
                 if (!recoveryCodePreview.isNullOrBlank()) prefs[keySyncRecoveryPreview] = recoveryCodePreview.trim()
                 if (!email.isNullOrBlank()) prefs[keySyncAccountEmail] = email.trim()
                 else prefs.remove(keySyncAccountEmail)
                 if (lastSyncAtMs > 0L) prefs[keySyncLastAccountSyncAt] = lastSyncAtMs
+                if (username != null) {
+                    if (username.isBlank()) prefs.remove(keySyncAccountUsername)
+                    else prefs[keySyncAccountUsername] = username.trim()
+                }
+                if (displayName != null) {
+                    if (displayName.isBlank()) prefs.remove(keySyncAccountDisplayName)
+                    else prefs[keySyncAccountDisplayName] = displayName.trim()
+                }
+                if (avatarColor != null) {
+                    if (avatarColor.isBlank()) prefs.remove(keySyncAccountAvatarColor)
+                    else prefs[keySyncAccountAvatarColor] = avatarColor.trim()
+                }
+                if (bio != null) {
+                    if (bio.isBlank()) prefs.remove(keySyncAccountBio)
+                    else prefs[keySyncAccountBio] = bio.trim()
+                }
+                if (hasPassword != null) {
+                    prefs[keySyncAccountHasPassword] = hasPassword
+                }
             }
+        }
+    }
+
+    val pendingSyncDeletedPlaylists: Flow<Set<String>> = dataStore.data
+        .map { it[keySyncDeletedPlaylists] ?: emptySet() }
+        .distinctUntilChanged()
+
+    val pendingSyncUnfavoritedKeys: Flow<Set<String>> = dataStore.data
+        .map { it[keySyncUnfavoritedKeys] ?: emptySet() }
+        .distinctUntilChanged()
+
+    suspend fun addPendingDeletedPlaylist(name: String) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        dataStore.edit { prefs ->
+            prefs[keySyncDeletedPlaylists] = (prefs[keySyncDeletedPlaylists] ?: emptySet()) + clean
+        }
+    }
+
+    suspend fun clearPendingDeletedPlaylists(names: Set<String>) {
+        if (names.isEmpty()) return
+        dataStore.edit { prefs ->
+            val next = (prefs[keySyncDeletedPlaylists] ?: emptySet()) - names
+            if (next.isEmpty()) prefs.remove(keySyncDeletedPlaylists) else prefs[keySyncDeletedPlaylists] = next
+        }
+    }
+
+    suspend fun addPendingUnfavoritedKey(artist: String, title: String) {
+        val key = "${artist.trim()}::${title.trim()}"
+        if (title.isBlank()) return
+        dataStore.edit { prefs ->
+            prefs[keySyncUnfavoritedKeys] = (prefs[keySyncUnfavoritedKeys] ?: emptySet()) + key
+        }
+    }
+
+    suspend fun clearPendingUnfavoritedKeys(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        dataStore.edit { prefs ->
+            val next = (prefs[keySyncUnfavoritedKeys] ?: emptySet()) - keys
+            if (next.isEmpty()) prefs.remove(keySyncUnfavoritedKeys) else prefs[keySyncUnfavoritedKeys] = next
         }
     }
 
     suspend fun setSyncLastAccountSyncAt(timestampMs: Long) {
         dataStore.edit { it[keySyncLastAccountSyncAt] = timestampMs }
+    }
+
+    // ---- Nowruz / Yearly Wrapped & Lyrics Requests -----------------------------------------
+    private val keyWrappedCalendar = stringPreferencesKey("key_wrapped_calendar")
+    private val keyWrappedLanguage = stringPreferencesKey("key_wrapped_language")
+    private val keyWrappedSetupDone = booleanPreferencesKey("key_wrapped_setup_done")
+    private val keyWrappedBannerDismissedYear = intPreferencesKey("key_wrapped_banner_dismissed_year")
+    private val keyLyricsRequestedKeys = stringSetPreferencesKey("key_lyrics_requested_keys")
+
+    val wrappedCalendar: Flow<String> = dataStore.data
+        .map { it[keyWrappedCalendar] ?: "jalali" }
+        .distinctUntilChanged()
+
+    val wrappedLanguage: Flow<String> = dataStore.data
+        .map { it[keyWrappedLanguage] ?: "app" }
+        .distinctUntilChanged()
+
+    val wrappedSetupDone: Flow<Boolean> = dataStore.data
+        .map { it[keyWrappedSetupDone] ?: false }
+        .distinctUntilChanged()
+
+    val wrappedBannerDismissedYear: Flow<Int> = dataStore.data
+        .map { it[keyWrappedBannerDismissedYear] ?: 0 }
+        .distinctUntilChanged()
+
+    val lyricsRequestedKeys: Flow<Set<String>> = dataStore.data
+        .map { it[keyLyricsRequestedKeys] ?: emptySet() }
+        .distinctUntilChanged()
+
+    suspend fun setWrappedSetup(calendar: String, language: String) {
+        val normCal = if (calendar.equals("gregorian", ignoreCase = true)) "gregorian" else "jalali"
+        val normLang = when (language.lowercase()) {
+            "fa", "en" -> language.lowercase()
+            else -> "app"
+        }
+        dataStore.edit { prefs ->
+            prefs[keyWrappedCalendar] = normCal
+            prefs[keyWrappedLanguage] = normLang
+            prefs[keyWrappedSetupDone] = true
+        }
+    }
+
+    suspend fun dismissWrappedBannerForYear(year: Int) {
+        dataStore.edit { prefs -> prefs[keyWrappedBannerDismissedYear] = year }
+    }
+
+    suspend fun addRequestedLyricsKey(key: String) {
+        if (key.isBlank()) return
+        dataStore.edit { prefs ->
+            val current = prefs[keyLyricsRequestedKeys] ?: emptySet()
+            prefs[keyLyricsRequestedKeys] = current + key
+        }
     }
 
     private fun parseExistingMusicFolders(raw: String?): List<ExistingMusicFolder> {

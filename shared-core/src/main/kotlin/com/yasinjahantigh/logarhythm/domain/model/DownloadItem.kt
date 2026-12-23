@@ -12,6 +12,7 @@ const val DOWNLOAD_TAG_WRITE_FAILED_DETAIL = "tag_write_failed"
 /** Where a downloadable search result comes from. */
 enum class DownloadSource(val raw: String) {
     RADIOJAVAN("radiojavan"),
+    PERSIAN_WEB("persian_web"),
     DEEZER("deezer"),
     ITUNES("itunes"),
     YOUTUBE("youtube"),

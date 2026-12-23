@@ -45,7 +45,7 @@ object ArtworkColorExtractor {
             val imageLoader = Coil.imageLoader(context.applicationContext)
             val request = ImageRequest.Builder(context)
                 .data(artworkUri)
-                .memoryCacheKey(cacheKey)
+                .memoryCacheKey("$cacheKey#swatch64")
                 .diskCacheKey(cacheKey)
                 .size(64, 64)
                 .allowHardware(false)
@@ -75,12 +75,14 @@ object ArtworkColorExtractor {
         val pixels = IntArray(width * height)
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
 
-        var bestR = -1
-        var bestG = 0
-        var bestB = 0
-        var highestScore = -1f
+        // Quantize into 4-bit-per-channel RGB buckets (16x16x16) so a dominant cluster wins over a tiny logo pixel.
+        val bucketCount = 4096
+        val counts = IntArray(bucketCount)
+        val sumR = IntArray(bucketCount)
+        val sumG = IntArray(bucketCount)
+        val sumB = IntArray(bucketCount)
 
-        val step = max(1, min(width, height) / 16)
+        val step = max(1, min(width, height) / 24)
         val inv255 = 1f / 255f
 
         var y = 0
@@ -100,17 +102,13 @@ object ArtworkColorExtractor {
                     if (maxInt > 0) {
                         val delta = maxInt - minInt
                         val saturation = delta.toFloat() / maxInt.toFloat()
-                        if (saturation > 0.15f) {
-                            val lightness = (maxInt + minInt) * (0.5f * inv255)
-                            if (lightness in 0.15f..0.85f) {
-                                val score = saturation * (1f - kotlin.math.abs(lightness - 0.5f))
-                                if (score > highestScore) {
-                                    highestScore = score
-                                    bestR = r
-                                    bestG = g
-                                    bestB = b
-                                }
-                            }
+                        val lightness = (maxInt + minInt) * (0.5f * inv255)
+                        if (saturation > 0.14f && lightness in 0.14f..0.86f) {
+                            val bucket = ((r ushr 4) shl 8) or ((g ushr 4) shl 4) or (b ushr 4)
+                            counts[bucket]++
+                            sumR[bucket] += r
+                            sumG[bucket] += g
+                            sumB[bucket] += b
                         }
                     }
                 }
@@ -119,6 +117,28 @@ object ArtworkColorExtractor {
             y += step
         }
 
-        return if (bestR >= 0) Color(bestR, bestG, bestB) else fallbackColor
+        var bestBucket = -1
+        var highestScore = -1f
+        for (i in 0 until bucketCount) {
+            val cnt = counts[i]
+            if (cnt == 0) continue
+            val avgR = sumR[i] / cnt
+            val avgG = sumG[i] / cnt
+            val avgB = sumB[i] / cnt
+            val maxInt = max(avgR, max(avgG, avgB))
+            val minInt = min(avgR, min(avgG, avgB))
+            if (maxInt <= 0) continue
+            val saturation = (maxInt - minInt).toFloat() / maxInt.toFloat()
+            val lightness = (maxInt + minInt) * (0.5f * inv255)
+            val score = kotlin.math.sqrt(cnt.toFloat()) * saturation * (1f - kotlin.math.abs(lightness - 0.5f))
+            if (score > highestScore) {
+                highestScore = score
+                bestBucket = i
+            }
+        }
+
+        if (bestBucket < 0) return fallbackColor
+        val cnt = counts[bestBucket]
+        return Color(sumR[bestBucket] / cnt, sumG[bestBucket] / cnt, sumB[bestBucket] / cnt)
     }
 }

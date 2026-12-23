@@ -97,6 +97,24 @@ class DesktopLyricsSyncControllerTest {
     }
 
     @Test
+    fun approximate_sync_persists_lrc_and_surfaces_notice() = runBlocking {
+        database.saveLyrics(track.id, lrcText = null, plainText = "First line\nSecond line", source = "lrclib")
+        val controller = DesktopLyricsSyncController(
+            FakeLyricsSyncManager(approximate = true),
+            database
+        )
+
+        val synced = controller.syncExistingLyrics(track)
+
+        assertTrue(synced)
+        assertEquals("approximate_saved", controller.state.value.message)
+        val record = database.getLyricsRecord(track.id)
+        assertEquals("tinyasr_sync", record?.source)
+        assertTrue(record?.lyrics?.isSynced == true)
+        assertEquals(2, record?.lyrics?.lines?.size)
+    }
+
+    @Test
     fun failed_sync_surfaces_the_error_message() = runBlocking {
         database.saveLyrics(track.id, lrcText = null, plainText = "First line", source = "lrclib")
         val controller = DesktopLyricsSyncController(
@@ -280,7 +298,8 @@ class DesktopLyricsSyncControllerTest {
         private val syncFailure: String? = null,
         initialModelAvailable: Boolean = true,
         private val downloadResult: Boolean = true,
-        private val reAlignFailure: String? = null
+        private val reAlignFailure: String? = null,
+        private val approximate: Boolean = false
     ) : LyricsSyncManager {
         override var isModelAvailable: Boolean = initialModelAvailable
         override var isNativeEngineAvailable: Boolean = true
@@ -331,7 +350,8 @@ class DesktopLyricsSyncControllerTest {
                     engine = "tinyasr",
                     durationMs = 1_000L,
                     warnings = emptyList()
-                )
+                ),
+                approximate = approximate
             )
         }
 

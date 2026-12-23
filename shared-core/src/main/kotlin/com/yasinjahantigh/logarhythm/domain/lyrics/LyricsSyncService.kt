@@ -1,6 +1,9 @@
 package com.yasinjahantigh.logarhythm.domain.lyrics
 
+import com.yasinjahantigh.logarhythm.data.audio.VocalAudioPreprocessor
+import com.yasinjahantigh.logarhythm.data.audio.VocalInterval
 import com.yasinjahantigh.logarhythm.domain.model.NativeEngineUnavailableException
+import kotlinx.coroutines.CancellationException
 
 /**
  * Editable lyric draft produced by the missing-lyrics path. The ASR transcript is kept so an
@@ -74,6 +77,16 @@ class LyricsSyncService(
      * the missing native library does not block editing an already transcribed draft.
      */
     companion object {
+        private const val SAMPLE_RATE_HZ = 16_000
+        private const val MIN_GAP_RECOVERY_SAMPLES = 48_000
+        private const val MAX_RECOVERY_GAPS = 2
+        private const val MIN_GAP_DURATION_MS = 3_000L
+        private const val MAX_GAP_DURATION_MS = 45_000L
+        private const val GAP_SLICE_PAD_MS = 500L
+        private const val GAP_KEEP_TOLERANCE_MS = 250L
+        private const val PASS1_PROGRESS_SHARE = 0.80f
+        private const val PASS2_PROGRESS_SHARE = 0.20f
+
         fun forReAlign(splitGapMs: Long = LyricsDraft.DEFAULT_SPLIT_GAP_MS): LyricsSyncService =
             LyricsSyncService(engine = null, splitGapMs = splitGapMs)
     }
@@ -84,16 +97,132 @@ class LyricsSyncService(
         pcm: FloatArray,
         songDurationMs: Long? = null,
         languageHint: String? = null,
+        vocalIntervals: List<VocalInterval> = emptyList(),
+        enableGapRecovery: Boolean = true,
         onProgress: (Float) -> Unit = {}
     ): SyncedLyricsResult {
-        val transcript = requireEngine().transcribe(pcm, languageHint, onProgress)
-        return LyricsAligner.alignAndBuild(
+        val activeEngine = requireEngine()
+        val transcript = activeEngine.transcribe(pcm, languageHint) { ratio ->
+            onProgress(ratio.coerceIn(0f, 1f) * PASS1_PROGRESS_SHARE)
+        }
+        val pass1 = LyricsAligner.alignAndBuild(
             textLines = textLines,
             speechTranscript = transcript,
             songDurationMs = songDurationMs,
             config = alignmentConfig,
-            engine = engine?.engineName
+            engine = activeEngine.engineName,
+            vocalIntervals = vocalIntervals
         )
+
+        if (!enableGapRecovery || pcm.size < MIN_GAP_RECOVERY_SAMPLES || pass1.matchedLineCount < 1) {
+            onProgress(1f)
+            return pass1
+        }
+
+        val pcmDurationMs = (pcm.size.toLong() * 1_000L) / SAMPLE_RATE_HZ
+        val gaps = findRecoveryGaps(pass1.lines, pcmDurationMs)
+        if (gaps.isEmpty()) {
+            onProgress(1f)
+            return pass1
+        }
+
+        val keptTokens = transcript.tokens.toMutableList()
+        var recoveredAny = false
+        gaps.forEachIndexed { idx, gap ->
+            val sliceStartMs = maxOf(0L, gap.startMs - GAP_SLICE_PAD_MS)
+            val sliceEndMs = minOf(pcmDurationMs, gap.endMs + GAP_SLICE_PAD_MS)
+            val startSample = ((sliceStartMs * SAMPLE_RATE_HZ) / 1_000L).toInt().coerceIn(0, pcm.size)
+            val endSample = ((sliceEndMs * SAMPLE_RATE_HZ) / 1_000L).toInt().coerceIn(startSample, pcm.size)
+            if (endSample - startSample < SAMPLE_RATE_HZ / 2) return@forEachIndexed
+
+            val boostedSlice = VocalAudioPreprocessor.enhanceVocalsForAsr(
+                mono = pcm.copyOfRange(startSample, endSample),
+                sampleRate = SAMPLE_RATE_HZ,
+                aggressive = true
+            )
+            val baseProgress = PASS1_PROGRESS_SHARE + (idx.toFloat() / gaps.size) * PASS2_PROGRESS_SHARE
+            val sliceSpan = PASS2_PROGRESS_SHARE / gaps.size
+            val sliceTranscript = try {
+                activeEngine.transcribe(boostedSlice, languageHint) { ratio ->
+                    onProgress(baseProgress + ratio.coerceIn(0f, 1f) * sliceSpan)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@forEachIndexed
+            }
+
+            val shifted = sliceTranscript.tokens.mapNotNull { token ->
+                val shiftedStart = token.startMs + sliceStartMs
+                val shiftedEnd = token.endMs + sliceStartMs
+                if (shiftedStart in (gap.startMs - GAP_KEEP_TOLERANCE_MS)..(gap.endMs + GAP_KEEP_TOLERANCE_MS)) {
+                    SpeechToken(token.text, shiftedStart, maxOf(shiftedEnd, shiftedStart))
+                } else {
+                    null
+                }
+            }
+            if (shifted.isNotEmpty()) {
+                keptTokens.removeAll { it.startMs > gap.startMs && it.startMs < gap.endMs }
+                keptTokens.addAll(shifted)
+                recoveredAny = true
+            }
+        }
+
+        onProgress(1f)
+        if (!recoveredAny) return pass1
+
+        keptTokens.sortBy { it.startMs }
+        val mergedTranscript = transcript.copy(tokens = keptTokens)
+        val pass2 = LyricsAligner.alignAndBuild(
+            textLines = textLines,
+            speechTranscript = mergedTranscript,
+            songDurationMs = songDurationMs,
+            config = alignmentConfig,
+            engine = activeEngine.engineName,
+            vocalIntervals = vocalIntervals
+        )
+
+        val improved = pass2.matchedLineCount > pass1.matchedLineCount ||
+            (pass2.matchedLineCount == pass1.matchedLineCount && pass2.matchedTokenCount > pass1.matchedTokenCount)
+        return if (improved) pass2 else pass1
+    }
+
+    private data class RecoveryGap(val startMs: Long, val endMs: Long, val untimedCount: Int)
+
+    private fun findRecoveryGaps(lines: List<SyncedLine>, pcmDurationMs: Long): List<RecoveryGap> {
+        if (lines.isEmpty() || pcmDurationMs < MIN_GAP_DURATION_MS) return emptyList()
+        val gaps = ArrayList<RecoveryGap>()
+        var i = 0
+        while (i < lines.size) {
+            val isUntimedLyric = lines[i].startMs == null && lines[i].textTokens > 0
+            if (!isUntimedLyric) {
+                i++
+                continue
+            }
+            val runStart = i
+            var untimedCount = 0
+            while (i < lines.size && lines[i].startMs == null) {
+                if (lines[i].textTokens > 0) untimedCount++
+                i++
+            }
+            val runEnd = i - 1
+            if (untimedCount < 2) continue
+
+            val prevAnchor = (runStart - 1 downTo 0).firstOrNull { lines[it].startMs != null }?.let { lines[it] }
+            val nextAnchor = (runEnd + 1 until lines.size).firstOrNull { lines[it].startMs != null }?.let { lines[it] }
+            val rawStart = prevAnchor?.let { it.endMs ?: it.startMs } ?: 0L
+            val rawEnd = nextAnchor?.startMs ?: pcmDurationMs
+            val startMs = rawStart.coerceIn(0L, pcmDurationMs)
+            val endMs = rawEnd.coerceIn(startMs, pcmDurationMs)
+            val span = endMs - startMs
+            if (span in MIN_GAP_DURATION_MS..MAX_GAP_DURATION_MS) {
+                gaps.add(RecoveryGap(startMs, endMs, untimedCount))
+            }
+        }
+        return gaps
+            .sortedByDescending { it.untimedCount }
+            .take(MAX_RECOVERY_GAPS)
+            .sortedBy { it.startMs }
     }
 
     /** Build an editable draft from audio (missing-lyrics path). No text input. */

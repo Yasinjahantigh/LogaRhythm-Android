@@ -162,7 +162,12 @@ data class SyncPreferences(
     val accountId: String? = null,
     val recoveryCodePreview: String? = null,
     val accountEmail: String? = null,
-    val lastAccountSyncAtMs: Long = 0L
+    val lastAccountSyncAtMs: Long = 0L,
+    val accountUsername: String? = null,
+    val accountDisplayName: String? = null,
+    val accountAvatarColor: String? = null,
+    val accountBio: String? = null,
+    val accountHasPassword: Boolean = false
 ) {
     val isPaired: Boolean get() = !roomId.isNullOrBlank()
     val hasAccount: Boolean get() = !accountId.isNullOrBlank()
@@ -181,7 +186,41 @@ data class SyncAccountSession(
     val recoveryCode: String = "",
     val authToken: String = "",
     val optionalEmail: String = "",
-    val createdAtMs: Long = 0L
+    val createdAtMs: Long = 0L,
+    val username: String = "",
+    val displayName: String = "",
+    val avatarColor: String = "#D6B36E",
+    val bio: String = "",
+    val hasPassword: Boolean = false
+)
+
+data class SyncAccountDevice(
+    val id: String,
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String,
+    val createdAtMs: Long = 0L,
+    val lastSeenMs: Long = 0L,
+    val isCurrent: Boolean = false
+)
+
+data class SyncAccountSummary(
+    val playlistsCount: Int = 0,
+    val favoritesCount: Int = 0,
+    val playEventsCount: Int = 0,
+    val trackTagsCount: Int = 0,
+    val devicesCount: Int = 0
+)
+
+data class SyncAccountProfileDetails(
+    val session: SyncAccountSession,
+    val summary: SyncAccountSummary,
+    val devices: List<SyncAccountDevice>
+)
+
+data class SyncQuickLoginCode(
+    val code: String,
+    val expiresAtMs: Long
 )
 
 data class SyncTrackTagRef(
@@ -199,7 +238,11 @@ data class SyncAccountDelta(
     val playlists: List<SyncedPlaylistRef> = emptyList(),
     val favorites: List<SyncedTrackRef> = emptyList(),
     val playEvents: List<SyncPlayEventDto> = emptyList(),
-    val trackTags: List<SyncTrackTagRef> = emptyList()
+    val trackTags: List<SyncTrackTagRef> = emptyList(),
+    val deletedPlaylists: List<String> = emptyList(),
+    val deletedFavorites: List<String> = emptyList(),
+    val hasMoreEvents: Boolean = false,
+    val summary: SyncAccountSummary? = null
 )
 
 data class CrowdsourcedLyricsEntry(
@@ -379,5 +422,10 @@ data class JamFallbackDisplay(
     val artworkUrl: String? = null,
     val lyrics: Lyrics? = null,
     val isLoading: Boolean = false
+)
+
+data class LyricsRequestResult(
+    val status: String,
+    val requestCount: Int
 )
 

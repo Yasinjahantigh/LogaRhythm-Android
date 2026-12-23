@@ -109,19 +109,19 @@ private val DESKTOP_GUIDE_ITEMS = listOf(
         icon = Icons.Filled.Lyrics,
         titleEn = "Synced Lyrics, Sources, Timing Offset & Translation",
         titleFa = "متن همگام، منابع، تنظیم زمان‌بندی و ترجمه",
-        descEn = "Fetch community synced lyrics first, fall back to web providers with candidates, nudge the timing by 0.1s, translate into eight languages, and share lyrics you sync on-device.",
-        descFa = "اول متن‌های همگام کاربران را بگیرید و در صورت نبودشان از منابع وب با گزینه‌های پیشنهادی استفاده کنید، زمان‌بندی را با گام ۰.۱ ثانیه تنظیم کنید، به هشت زبان ترجمه کنید و متن‌های همگام‌شده روی دستگاه را به اشتراک بگذارید.",
+        descEn = "Fetch synced lyrics from web providers first, fall back to community synced lyrics, adjust timing by 0.1s, translate into eight languages, and share lyrics you sync on-device.",
+        descFa = "اول متن‌های همگام را از منابع وب بگیرید و در صورت نبودشان از متن‌های همگام کاربران استفاده کنید، زمان‌بندی را با گام ۰.۱ ثانیه تنظیم کنید، به هشت زبان ترجمه کنید و متن‌های همگام‌شده روی دستگاه را به اشتراک بگذارید.",
         whereEn = "Full Player → Lyrics tab",
         whereFa = "پلیر کامل ← تب متن آهنگ"
     ),
     DesktopGuideItem(
         icon = Icons.Filled.AutoAwesome,
-        titleEn = "Karaoke Mode & Instrumental Breaks",
-        titleFa = "حالت کارائوکه و بخش‌های بی‌کلام",
+        titleEn = "Ambient Lyrics & Instrumental Breaks",
+        titleFa = "متن تمام‌صفحه و بخش‌های بی‌کلام",
         descEn = "Go full screen with large synced lines and animated dots during instrumental breaks.",
         descFa = "تمام‌صفحه با خط‌های بزرگ متن همگام و انیمیشن بخش‌های بی‌کلام.",
-        whereEn = "Full Player header → Karaoke Mode",
-        whereFa = "بالای پلیر ← حالت کارائوکه تمام‌صفحه"
+        whereEn = "Full Player header → Ambient Lyrics",
+        whereFa = "بالای پلیر ← متن تمام‌صفحه"
     ),
     DesktopGuideItem(
         icon = Icons.Filled.CloudDownload,

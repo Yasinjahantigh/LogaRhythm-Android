@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
@@ -37,6 +38,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,6 +83,7 @@ fun DownloadHistoryTab(
     onClearFinished: () -> Unit,
     modifier: Modifier = Modifier,
     onRetryAllFailed: (() -> Unit)? = null,
+    onFindAlternatives: ((DownloadItem) -> Unit)? = null,
     onEditTags: ((DownloadItem) -> Unit)? = null,
     onInspect: ((DownloadItem) -> Unit)? = null
 ) {
@@ -261,6 +264,7 @@ fun DownloadHistoryTab(
                     onCancel = onCancel,
                     onRetry = onRetry,
                     onRemove = { pendingRemoveItem = it },
+                    onFindAlternatives = onFindAlternatives,
                     onEditTags = onEditTags,
                     onInspect = onInspect
                 )
@@ -283,6 +287,7 @@ fun DownloadHistoryTab(
                     onCancel = onCancel,
                     onRetry = onRetry,
                     onRemove = { pendingRemoveItem = it },
+                    onFindAlternatives = onFindAlternatives,
                     onEditTags = onEditTags,
                     onInspect = onInspect
                 )
@@ -301,6 +306,7 @@ fun DownloadHistoryTab(
                     onCancel = onCancel,
                     onRetry = onRetry,
                     onRemove = { pendingRemoveItem = it },
+                    onFindAlternatives = onFindAlternatives,
                     onEditTags = onEditTags,
                     onInspect = onInspect
                 )
@@ -319,6 +325,7 @@ fun DownloadHistoryTab(
                     onCancel = onCancel,
                     onRetry = onRetry,
                     onRemove = { pendingRemoveItem = it },
+                    onFindAlternatives = onFindAlternatives,
                     onEditTags = onEditTags,
                     onInspect = onInspect
                 )
@@ -363,6 +370,7 @@ private fun DownloadHistoryItem(
     onCancel: (DownloadItem) -> Unit,
     onRetry: (DownloadItem) -> Unit,
     onRemove: (DownloadItem) -> Unit,
+    onFindAlternatives: ((DownloadItem) -> Unit)? = null,
     onEditTags: ((DownloadItem) -> Unit)? = null,
     onInspect: ((DownloadItem) -> Unit)? = null
 ) {
@@ -458,6 +466,21 @@ private fun DownloadHistoryItem(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (onFindAlternatives != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        FilledTonalButton(
+                            onClick = { onFindAlternatives(item) },
+                            modifier = Modifier.testTag("download_find_alternatives_${item.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = stringResource(R.string.download_alternatives_action))
+                        }
+                    }
                 }
                 if (item.status == DownloadStatus.QUEUED &&
                     item.statusDetail == DOWNLOAD_NETWORK_RETRY_DETAIL
@@ -545,6 +568,13 @@ private fun DownloadHistoryItem(
                                 onClick = { menuExpanded = false; onShare(item) }
                             )
                         } else {
+                            if (onFindAlternatives != null && item.status == DownloadStatus.FAILED) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.download_alternatives_action)) },
+                                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                    onClick = { menuExpanded = false; onFindAlternatives(item) }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.download_retry)) },
                                 leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },

@@ -29,7 +29,15 @@ data class LyricsMatchScore(
 object LyricsTextNormalizer {
 
     private val BRACKET_NOISE = Regex(
-        """[\(\[\{][^\)\]\}]*(official|lyric|music\s*video|video|audio|visuali[sz]er|remix|remaster|live|prod\.?|feat\.?|ft\.?|nightcore|sped\s*up|slowed|bass\s*boost|color\s*coded)[^\)\]\}]*[\)\]\}]""",
+        """[\(\[\{][^\)\]\}]*(official|lyric|music\s*video|video|audio|visuali[sz]er|remix|remaster|live|prod\.?|feat\.?|ft\.?|nightcore|sped\s*up|speed\s*up|slowed|reverb|bass\s*boost|8d|chopped|color\s*coded)[^\)\]\}]*[\)\]\}]""",
+        RegexOption.IGNORE_CASE
+    )
+    private val UNBRACKETED_VARIANT_NOISE = Regex(
+        """\s*[-–—|/]*\s*\b(?:slowed\s*(?:&|\+|and|n)?\s*reverb(?:ed)?|slowed\s+down|sped\s*up|speed\s*up|nightcore|8d\s+audio|bass\s*boost(?:ed)?|chopped\s*(?:&|\+|and)\s*screwed)\b\s*.*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SPEED_VARIANT_REGEX = Regex(
+        """\b(?:slowed|sped\s*up|speed\s*up|nightcore|reverb(?:ed)?|8d\s+audio|chopped\s*(?:&|\+|and)\s*screwed)\b""",
         RegexOption.IGNORE_CASE
     )
     private val LEADING_TRACK = Regex("""^\d{1,3}[\s.\-_]+""")
@@ -37,14 +45,17 @@ object LyricsTextNormalizer {
     private val ARTIST_SPLIT = Regex("""\s*(?:,|;|&|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b)\s*""", RegexOption.IGNORE_CASE)
     private val ARTIST_SUFFIX = Regex("""\s*[-–—]\s*topic$""", RegexOption.IGNORE_CASE)
 
+    fun isSpeedVariant(rawTitle: String): Boolean = SPEED_VARIANT_REGEX.containsMatchIn(rawTitle)
+
     fun queryTitle(raw: String): String = raw
         .replace('_', ' ')
         .replace(FILE_EXTENSION, "")
         .replace(LEADING_TRACK, "")
         .replace(BRACKET_NOISE, " ")
+        .replace(UNBRACKETED_VARIANT_NOISE, " ")
         .replace(Regex("""\s*[\(\[]\s*[\)\]]"""), " ")
         .replace(Regex("""\s+"""), " ")
-        .trim()
+        .trim(' ', '-', '–', '—', '|', '/')
 
     fun queryArtist(raw: String): String {
         val cleaned = raw.replace(ARTIST_SUFFIX, "").trim()
@@ -77,12 +88,14 @@ object LyricsMatchScorer {
         if (titleScore == 0) {
             return LyricsMatchScore(0, 0, 0, 0, 0, confident = false)
         }
+        val isVariant = LyricsTextNormalizer.isSpeedVariant(query.title)
         val artistScore = artistScore(wantedArtist, foundArtist)
-        val durationScore = durationScore(query.durationMs, candidate.durationMs)
+        val durationScore = if (isVariant) 1 else durationScore(query.durationMs, candidate.durationMs)
         val albumScore = albumScore(query.album, candidate.albumName)
         val total = titleScore + artistScore + durationScore + albumScore
 
-        val artistUsable = wantedArtist.isBlank() || artistScore > 0
+        // YouTube Slowed & Reverb uploads often use a fan channel name instead of the original artist.
+        val artistUsable = wantedArtist.isBlank() || artistScore > 0 || (isVariant && titleScore >= 6)
         val confident = if (candidate.isSynced) {
             total >= 6 && artistUsable
         } else {

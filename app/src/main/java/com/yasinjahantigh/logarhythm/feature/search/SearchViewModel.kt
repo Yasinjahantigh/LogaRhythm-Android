@@ -2,10 +2,15 @@ package com.yasinjahantigh.logarhythm.feature.search
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.yasinjahantigh.logarhythm.core.utils.SearchUtils
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.domain.model.Track
+import com.yasinjahantigh.logarhythm.domain.repository.LyricSearchMatch
+import com.yasinjahantigh.logarhythm.domain.repository.LyricsRepository
+import com.yasinjahantigh.logarhythm.domain.repository.OnlineLyricSearchHit
 import com.yasinjahantigh.logarhythm.domain.repository.TrackRepository
 import com.yasinjahantigh.logarhythm.playback.PlayerController
+import kotlinx.coroutines.flow.first
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -27,6 +32,7 @@ import javax.inject.Inject
 @HiltViewModel
 class SearchViewModel @Inject constructor(
     private val trackRepository: TrackRepository,
+    private val lyricsRepository: LyricsRepository,
     private val playerController: PlayerController,
     private val preferencesManager: PreferencesManager
 ) : ViewModel() {
@@ -44,6 +50,41 @@ class SearchViewModel @Inject constructor(
     val currentTrack: StateFlow<Track?> = playerController.currentTrack
     val isPlaying: StateFlow<Boolean> = playerController.isPlaying
 
+    private val _onlineLyricHits = MutableStateFlow<List<OnlineLyricSearchHit>>(emptyList())
+    val onlineLyricHits: StateFlow<List<OnlineLyricSearchHit>> = _onlineLyricHits.asStateFlow()
+
+    private val _searchingOnlineLyrics = MutableStateFlow(false)
+    val searchingOnlineLyrics: StateFlow<Boolean> = _searchingOnlineLyrics.asStateFlow()
+
+    fun searchLyricsOnline(query: String = _searchQuery.value) {
+        val term = query.trim()
+        if (term.length < 3 || _searchingOnlineLyrics.value) return
+        viewModelScope.launch {
+            _searchingOnlineLyrics.value = true
+            _onlineLyricHits.value = try {
+                lyricsRepository.searchOnlineByLyrics(term)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            } finally {
+                _searchingOnlineLyrics.value = false
+            }
+        }
+    }
+
+    fun playLyricMatch(match: LyricSearchMatch) {
+        saveRecentQuery()
+        playerController.play(listOf(match.track), 0)
+        val ts = match.timestampMs
+        if (ts != null && ts > 0L) {
+            viewModelScope.launch {
+                delay(220L)
+                playerController.seekTo(ts)
+            }
+        }
+    }
+
     fun playNext(track: Track) = playerController.playNext(track)
     fun addToQueue(track: Track) = playerController.addToQueue(track)
 
@@ -54,19 +95,40 @@ class SearchViewModel @Inject constructor(
                 flowOf(SearchResults())
             } else {
                 flow {
-                    // Invalidate results immediately; debounce only the database work, not the UI state.
-                    emit(SearchResults(isLoading = true))
-                    delay(250L)
+                    // Keep results responsive without flashing a full-screen spinner on every keystroke.
+                    delay(80L)
+                    val normQuery = SearchUtils.normalize(trimmed).lowercase()
+                    val lyricMatches = if (trimmed.length >= 3) {
+                        val all = runCatching { trackRepository.getAllTracks().first() }.getOrDefault(emptyList())
+                        runCatching { lyricsRepository.searchTracksByLyrics(trimmed, all) }.getOrDefault(emptyList())
+                    } else emptyList()
                     emitAll(
                         combine(
                             trackRepository.searchTracks(trimmed),
                             trackRepository.searchAlbums(trimmed),
                             trackRepository.searchArtists(trimmed)
                         ) { songs, albums, artists ->
+                            val rankedSongs = if (normQuery.isEmpty()) songs else songs.sortedWith(
+                                compareBy(
+                                    { track ->
+                                        val nt = SearchUtils.normalize(track.title).lowercase()
+                                        val na = SearchUtils.normalize(track.artist).lowercase()
+                                        when {
+                                            nt == normQuery -> 0
+                                            nt.startsWith(normQuery) -> 1
+                                            nt.contains(normQuery) -> 2
+                                            na.startsWith(normQuery) || na.contains(normQuery) -> 3
+                                            else -> 4
+                                        }
+                                    },
+                                    { it.title.lowercase() }
+                                )
+                            )
                             SearchResults(
-                                songs = songs,
+                                songs = rankedSongs,
                                 albums = albums,
                                 artists = artists,
+                                lyricMatches = lyricMatches,
                                 isLoading = false
                             )
                         }
@@ -82,10 +144,12 @@ class SearchViewModel @Inject constructor(
 
     fun onQueryChange(query: String) {
         _searchQuery.value = query
+        if (query.trim().length < 3) _onlineLyricHits.value = emptyList()
     }
 
     fun clearQuery() {
         _searchQuery.value = ""
+        _onlineLyricHits.value = emptyList()
     }
 
     fun saveRecentQuery(query: String = _searchQuery.value) {

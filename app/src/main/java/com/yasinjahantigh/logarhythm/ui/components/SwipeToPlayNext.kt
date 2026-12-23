@@ -33,11 +33,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.R
 
@@ -61,6 +63,7 @@ fun SwipeToPlayNext(
     val swipeShape = MaterialTheme.shapes.large
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val threshold = remember(density) { with(density) { 80.dp.toPx() } }
     val maxOffset = remember(density) { with(density) { 128.dp.toPx() } }
     val accessibilityLabel = stringResource(R.string.swipe_play_next_action)
@@ -116,7 +119,8 @@ fun SwipeToPlayNext(
                 .fillMaxWidth()
                 .draggable(
                     state = rememberDraggableState { delta ->
-                        offset = (offset + delta).coerceIn(0f, maxOffset)
+                        val directed = if (isRtl) -delta else delta
+                        offset = (offset + directed).coerceIn(0f, maxOffset)
                         if (!crossedThreshold && offset >= threshold) {
                             crossedThreshold = true
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -136,7 +140,7 @@ fun SwipeToPlayNext(
                         crossedThreshold = false
                     }
                 )
-                .graphicsLayer { translationX = offset }
+                .graphicsLayer { translationX = if (isRtl) -offset else offset }
         ) {
             content()
         }

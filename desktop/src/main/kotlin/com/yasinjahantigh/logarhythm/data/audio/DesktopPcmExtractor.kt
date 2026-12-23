@@ -6,7 +6,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import javax.inject.Inject
@@ -15,7 +14,6 @@ import javax.sound.sampled.AudioInputStream
 import javax.sound.sampled.AudioSystem
 
 private const val TARGET_SAMPLE_RATE = 16_000
-private const val TARGET_CHANNELS = 1
 private val TARGET_FORMAT = AudioFormat.Encoding.PCM_SIGNED
 
 /**
@@ -27,6 +25,11 @@ class DesktopPcmExtractor @Inject constructor() : PcmExtractor {
     override suspend fun extractFullPcm(track: Track): FloatArray? = withContext(Dispatchers.IO) {
         val path = toDesktopPath(track) ?: return@withContext null
         extractPcmInternal(path, 0, null)
+    }
+
+    override suspend fun extractFullStereoPcm(track: Track): StereoPcm? = withContext(Dispatchers.IO) {
+        val path = toDesktopPath(track) ?: return@withContext null
+        extractStereoPcmInternal(path)
     }
 
     override suspend fun extractPcmRange(track: Track, startMs: Long, durationMs: Long?): FloatArray? = withContext(Dispatchers.IO) {
@@ -49,6 +52,28 @@ class DesktopPcmExtractor @Inject constructor() : PcmExtractor {
         return path?.takeIf { it.isNotBlank() }
     }
 
+    private fun openPcmStream(file: File): AudioInputStream? {
+        val audioInputStream = AudioSystem.getAudioInputStream(file)
+        val baseFormat = audioInputStream.format
+        if (baseFormat.encoding == TARGET_FORMAT && !baseFormat.isBigEndian && baseFormat.sampleSizeInBits == 16) {
+            return audioInputStream
+        }
+        val pcmFormat = AudioFormat(
+            TARGET_FORMAT,
+            baseFormat.sampleRate,
+            16,
+            baseFormat.channels,
+            baseFormat.channels * 2,
+            baseFormat.sampleRate,
+            false // Force little-endian to match ByteOrder.LITTLE_ENDIAN decoding.
+        )
+        if (!AudioSystem.isConversionSupported(pcmFormat, baseFormat)) {
+            audioInputStream.close()
+            return null
+        }
+        return AudioSystem.getAudioInputStream(pcmFormat, audioInputStream)
+    }
+
     private suspend fun extractPcmInternal(
         path: String,
         startMs: Long,
@@ -57,136 +82,179 @@ class DesktopPcmExtractor @Inject constructor() : PcmExtractor {
         val file = File(path)
         if (!file.exists() || !file.isFile) return null
 
-        var audioInputStream: AudioInputStream? = null
+        var pcmStream: AudioInputStream? = null
         try {
-            // Get audio input stream (SPI decoders handle MP3/FLAC/OGG/etc.)
-            audioInputStream = AudioSystem.getAudioInputStream(file)
-            val baseFormat = audioInputStream.format
-
-            // Convert to PCM_SIGNED if needed
-            var pcmStream = audioInputStream
-            if (baseFormat.encoding != TARGET_FORMAT) {
-                val pcmFormat = AudioFormat(
-                    TARGET_FORMAT,
-                    baseFormat.sampleRate,
-                    16, // sample size in bits
-                    baseFormat.channels,
-                    baseFormat.channels * 2, // frame size
-                    baseFormat.sampleRate,
-                    baseFormat.isBigEndian
-                )
-                if (!AudioSystem.isConversionSupported(pcmFormat, baseFormat)) {
-                    return null
-                }
-                pcmStream = AudioSystem.getAudioInputStream(pcmFormat, audioInputStream)
-            }
-
+            pcmStream = openPcmStream(file) ?: return null
             val pcmFormat = pcmStream.format
             val originalSampleRate = pcmFormat.sampleRate.toInt()
-            val originalChannels = pcmFormat.channels
+            val originalChannels = pcmFormat.channels.coerceAtLeast(1)
+            val frameSize = originalChannels * 2
 
-            // Calculate frame positions for seeking
             val framesPerMs = originalSampleRate / 1000.0
             val startFrame = (startMs * framesPerMs).toLong()
             val maxFrames = durationMs?.let { (it * framesPerMs).toLong() }
 
-            // Skip to start position
             if (startFrame > 0) {
-                val skipped = pcmStream.skip(startFrame * originalChannels * 2) // 2 bytes per sample
-                if (skipped < startFrame * originalChannels * 2) {
-                    return null // Could not seek to position
+                val targetSkip = startFrame * frameSize
+                var totalSkipped = 0L
+                while (totalSkipped < targetSkip) {
+                    val skipped = pcmStream.skip(targetSkip - totalSkipped)
+                    if (skipped <= 0L) return null
+                    totalSkipped += skipped
                 }
             }
 
-            // Read all frames
             val buffer = ByteArray(8192)
+            var leftover = 0
             val outputFrames = mutableListOf<FloatArray>()
             var totalFramesRead = 0L
-            val frameSize = originalChannels * 2 // 16-bit = 2 bytes
+            val resampler = AntiAliasedStreamingResampler(originalSampleRate, TARGET_SAMPLE_RATE)
 
             while (true) {
                 currentCoroutineContext().ensureActive()
 
-                val bytesRead = pcmStream.read(buffer)
+                val bytesRead = pcmStream.read(buffer, leftover, buffer.size - leftover)
                 if (bytesRead < 0) break
 
-                val framesRead = bytesRead / frameSize
-                if (framesRead == 0) continue
+                val available = leftover + bytesRead
+                val framesRead = available / frameSize
+                val consumed = framesRead * frameSize
+                leftover = available - consumed
 
-                // Check duration limit
-                if (maxFrames != null && totalFramesRead + framesRead > maxFrames) {
-                    val allowedFrames = (maxFrames - totalFramesRead).toInt()
-                    processFrames(buffer, allowedFrames, originalChannels, outputFrames)
-                    totalFramesRead += allowedFrames
-                    break
+                if (framesRead > 0) {
+                    if (maxFrames != null && totalFramesRead + framesRead > maxFrames) {
+                        val allowedFrames = (maxFrames - totalFramesRead).toInt()
+                        val mono = decodeMonoFrames(buffer, allowedFrames, originalChannels)
+                        val resampled = resampler.process(mono)
+                        if (resampled.isNotEmpty()) outputFrames.add(resampled)
+                        totalFramesRead += allowedFrames
+                        break
+                    }
+                    val mono = decodeMonoFrames(buffer, framesRead, originalChannels)
+                    val resampled = resampler.process(mono)
+                    if (resampled.isNotEmpty()) outputFrames.add(resampled)
+                    totalFramesRead += framesRead
                 }
 
-                processFrames(buffer, framesRead, originalChannels, outputFrames)
-                totalFramesRead += framesRead
+                if (leftover > 0 && consumed > 0) {
+                    System.arraycopy(buffer, consumed, buffer, 0, leftover)
+                }
             }
 
+            val tail = resampler.flush()
+            if (tail.isNotEmpty()) outputFrames.add(tail)
             if (outputFrames.isEmpty()) return null
 
-            // Concatenate and resample
-            val totalSize = outputFrames.sumOf { it.size }
-            var result = FloatArray(totalSize)
-            var pos = 0
-            for (buf in outputFrames) {
-                System.arraycopy(buf, 0, result, pos, buf.size)
-                pos += buf.size
-            }
-
-            // Resample to 16 kHz if needed
-            if (originalSampleRate != TARGET_SAMPLE_RATE) {
-                result = resampleLinear(result, originalSampleRate, TARGET_SAMPLE_RATE)
-            }
-
-            return result
-
+            return concat(outputFrames)
         } catch (e: Exception) {
             return null
         } finally {
-            runCatching { audioInputStream?.close() }
+            runCatching { pcmStream?.close() }
         }
     }
 
-    private fun processFrames(
+    private suspend fun extractStereoPcmInternal(path: String): StereoPcm? {
+        val file = File(path)
+        if (!file.exists() || !file.isFile) return null
+
+        var pcmStream: AudioInputStream? = null
+        try {
+            pcmStream = openPcmStream(file) ?: return null
+            val pcmFormat = pcmStream.format
+            val originalSampleRate = pcmFormat.sampleRate.toInt()
+            val originalChannels = pcmFormat.channels.coerceAtLeast(1)
+            val frameSize = originalChannels * 2
+
+            val buffer = ByteArray(8192)
+            var leftover = 0
+            val leftOutputs = mutableListOf<FloatArray>()
+            val rightOutputs = mutableListOf<FloatArray>()
+            val leftResampler = AntiAliasedStreamingResampler(originalSampleRate, TARGET_SAMPLE_RATE)
+            val rightResampler = AntiAliasedStreamingResampler(originalSampleRate, TARGET_SAMPLE_RATE)
+
+            while (true) {
+                currentCoroutineContext().ensureActive()
+
+                val bytesRead = pcmStream.read(buffer, leftover, buffer.size - leftover)
+                if (bytesRead < 0) break
+
+                val available = leftover + bytesRead
+                val framesRead = available / frameSize
+                val consumed = framesRead * frameSize
+                leftover = available - consumed
+
+                if (framesRead > 0) {
+                    val (left, right) = decodeStereoFrames(buffer, framesRead, originalChannels)
+                    val resL = leftResampler.process(left)
+                    val resR = rightResampler.process(right)
+                    if (resL.isNotEmpty() && resR.isNotEmpty()) {
+                        leftOutputs.add(resL)
+                        rightOutputs.add(resR)
+                    }
+                }
+
+                if (leftover > 0 && consumed > 0) {
+                    System.arraycopy(buffer, consumed, buffer, 0, leftover)
+                }
+            }
+
+            val tailL = leftResampler.flush()
+            val tailR = rightResampler.flush()
+            if (tailL.isNotEmpty() && tailR.isNotEmpty()) {
+                leftOutputs.add(tailL)
+                rightOutputs.add(tailR)
+            }
+            if (leftOutputs.isEmpty()) return null
+
+            val leftAll = concat(leftOutputs)
+            val rightAll = concat(rightOutputs)
+            val minLen = minOf(leftAll.size, rightAll.size)
+            return StereoPcm(
+                if (leftAll.size == minLen) leftAll else leftAll.copyOf(minLen),
+                if (rightAll.size == minLen) rightAll else rightAll.copyOf(minLen)
+            )
+        } catch (e: Exception) {
+            return null
+        } finally {
+            runCatching { pcmStream?.close() }
+        }
+    }
+
+    private fun decodeMonoFrames(buffer: ByteArray, frameCount: Int, channels: Int): FloatArray {
+        val shorts = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        return FloatArray(frameCount) { f ->
+            var sum = 0
+            val base = f * channels
+            for (c in 0 until channels) sum += shorts.get(base + c)
+            (sum.toFloat() / channels) / 32768f
+        }
+    }
+
+    private fun decodeStereoFrames(
         buffer: ByteArray,
         frameCount: Int,
-        channels: Int,
-        outputFrames: MutableList<FloatArray>
-    ) {
-        val byteBuffer = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-        val floatFrames = FloatArray(frameCount)
+        channels: Int
+    ): Pair<FloatArray, FloatArray> {
+        val shorts = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val left = FloatArray(frameCount)
+        val right = FloatArray(frameCount)
         for (f in 0 until frameCount) {
-            var sum = 0
-            for (c in 0 until channels) {
-                sum += byteBuffer.get(f * channels + c)
-            }
-            floatFrames[f] = (sum.toFloat() / channels) / 32768f
+            val base = f * channels
+            val l = shorts.get(base).toFloat() / 32768f
+            left[f] = l
+            right[f] = if (channels >= 2) shorts.get(base + 1).toFloat() / 32768f else l
         }
-        outputFrames.add(floatFrames)
+        return left to right
     }
 
-    /**
-     * Linear interpolation resampling.
-     * Simple but effective for ASR purposes.
-     */
-    private fun resampleLinear(input: FloatArray, fromRate: Int, toRate: Int): FloatArray {
-        if (fromRate == toRate) return input
-        val ratio = fromRate.toDouble() / toRate
-        val outputSize = (input.size / ratio).toInt()
-        val output = FloatArray(outputSize)
-        for (i in 0 until outputSize) {
-            val srcPos = i * ratio
-            val idx = srcPos.toInt()
-            val frac = srcPos - idx
-            if (idx + 1 < input.size) {
-                output[i] = input[idx] + (input[idx + 1] - input[idx]) * frac.toFloat()
-            } else if (idx < input.size) {
-                output[i] = input[idx]
-            }
+    private fun concat(buffers: List<FloatArray>): FloatArray {
+        val totalSize = buffers.sumOf { it.size }
+        val result = FloatArray(totalSize)
+        var pos = 0
+        for (buf in buffers) {
+            System.arraycopy(buf, 0, result, pos, buf.size)
+            pos += buf.size
         }
-        return output
+        return result
     }
 }

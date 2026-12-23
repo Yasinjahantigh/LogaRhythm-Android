@@ -22,6 +22,13 @@ interface PcmExtractor {
     suspend fun extractFullPcm(track: Track): FloatArray?
 
     /**
+     * Extracts the entire audio track as separate 16 kHz left and right float PCM channels for
+     * stereo center-channel vocal isolation. Returns null when stereo extraction is unsupported
+     * or the track cannot be decoded; callers should fall back to [extractFullPcm].
+     */
+    suspend fun extractFullStereoPcm(track: Track): StereoPcm? = null
+
+    /**
      * Extracts a portion of the audio track as 16 kHz mono float PCM.
      *
      * @param startMs start position in milliseconds.

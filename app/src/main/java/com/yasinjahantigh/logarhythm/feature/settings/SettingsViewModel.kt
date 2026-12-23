@@ -96,8 +96,64 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun signOutSyncAccount() {
-        viewModelScope.launch { syncManager.signOutAccount() }
+    fun signOutSyncAccount(allDevices: Boolean = false) {
+        viewModelScope.launch { syncManager.signOutAccount(allDevices) }
+    }
+
+    fun registerSyncAccount(username: String, password: String, displayName: String, avatarColor: String, email: String) {
+        viewModelScope.launch { syncManager.registerAccount(username, password, displayName, avatarColor, email) }
+    }
+
+    fun loginSyncAccount(identifier: String, password: String) {
+        viewModelScope.launch { syncManager.loginAccount(identifier, password) }
+    }
+
+    fun claimQuickLogin(code: String) {
+        viewModelScope.launch { syncManager.claimQuickLogin(code) }
+    }
+
+    fun startQuickLogin() {
+        viewModelScope.launch { syncManager.startQuickLogin() }
+    }
+
+    fun dismissQuickLogin() {
+        syncManager.dismissQuickLoginCode()
+    }
+
+    fun requestPasswordReset(identifier: String, contact: String, note: String) {
+        viewModelScope.launch { syncManager.requestPasswordReset(identifier, contact, note) }
+    }
+
+    fun completePasswordReset(identifier: String, resetCode: String, newPassword: String) {
+        viewModelScope.launch { syncManager.completePasswordReset(identifier, resetCode, newPassword) }
+    }
+
+    fun refreshAccountProfile() {
+        viewModelScope.launch { syncManager.refreshAccountProfile() }
+    }
+
+    fun updateAccountProfile(displayName: String, username: String, avatarColor: String, bio: String, email: String) {
+        viewModelScope.launch { syncManager.updateAccountProfile(displayName, username, avatarColor, bio, email) }
+    }
+
+    fun changeAccountPassword(newPassword: String, currentPassword: String?, recoveryCode: String?, revokeOthers: Boolean) {
+        viewModelScope.launch { syncManager.changeAccountPassword(newPassword, currentPassword, recoveryCode, revokeOthers) }
+    }
+
+    fun rotateRecoveryCode() {
+        viewModelScope.launch { syncManager.rotateRecoveryCode() }
+    }
+
+    fun revokeAccountDevice(tokenPrefix: String) {
+        viewModelScope.launch { syncManager.revokeAccountDevice(tokenPrefix) }
+    }
+
+    fun deleteSyncAccount(password: String?, recoveryCode: String?) {
+        viewModelScope.launch { syncManager.deleteAccount(password, recoveryCode) }
+    }
+
+    fun clearAccountMessages() {
+        syncManager.clearAccountMessages()
     }
 
     fun storedRecoveryCode(): String? = syncManager.loadStoredRecoveryCode()

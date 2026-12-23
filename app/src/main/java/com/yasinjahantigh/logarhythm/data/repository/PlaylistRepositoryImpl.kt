@@ -1,5 +1,6 @@
 package com.yasinjahantigh.logarhythm.data.repository
 
+import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.data.room.PlaylistDao
 import com.yasinjahantigh.logarhythm.data.room.PlaylistEntity
 import com.yasinjahantigh.logarhythm.data.room.PlaylistTrackEntity
@@ -9,6 +10,7 @@ import com.yasinjahantigh.logarhythm.domain.repository.PlaylistRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -17,9 +19,20 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class PlaylistRepositoryImpl @Inject constructor(
-    private val playlistDao: PlaylistDao
+class PlaylistRepositoryImpl private constructor(
+    private val playlistDao: PlaylistDao,
+    private val preferencesManager: PreferencesManager?,
+    private val coverStore: PlaylistCoverStore?,
+    @Suppress("UNUSED_PARAMETER") marker: Int
 ) : PlaylistRepository {
+    @Inject
+    constructor(
+        playlistDao: PlaylistDao,
+        preferencesManager: PreferencesManager,
+        coverStore: PlaylistCoverStore
+    ) : this(playlistDao, preferencesManager, coverStore, 0)
+
+    constructor(playlistDao: PlaylistDao) : this(playlistDao, null, null, 0)
 
     init {
         CoroutineScope(Dispatchers.IO).launch {
@@ -68,7 +81,12 @@ class PlaylistRepositoryImpl @Inject constructor(
 
     override suspend fun deletePlaylist(playlistId: Long) = withContext(Dispatchers.IO) {
         if (playlistId != Playlist.FAVORITES_ID) {
+            val name = playlistDao.getPlaylistById(playlistId).first()?.name
             playlistDao.deletePlaylist(playlistId)
+            coverStore?.clearCover(playlistId)
+            if (!name.isNullOrBlank()) {
+                preferencesManager?.addPendingDeletedPlaylist(name)
+            }
         }
     }
 
@@ -104,7 +122,11 @@ class PlaylistRepositoryImpl @Inject constructor(
         ensureFavoritesPlaylist()
         val isFav = playlistDao.isTrackInPlaylist(Playlist.FAVORITES_ID, trackId).first()
         if (isFav) {
+            val removed = playlistDao.getPlaylistTracks(Playlist.FAVORITES_ID).first().firstOrNull { it.id == trackId }
             playlistDao.deletePlaylistTrack(Playlist.FAVORITES_ID, trackId)
+            if (removed != null) {
+                preferencesManager?.addPendingUnfavoritedKey(removed.artist, removed.title)
+            }
         } else {
             playlistDao.prependPlaylistTracks(Playlist.FAVORITES_ID, listOf(trackId))
         }
@@ -116,11 +138,22 @@ class PlaylistRepositoryImpl @Inject constructor(
         playlistDao.prependPlaylistTracks(Playlist.FAVORITES_ID, trackIds)
     }
 
-    override fun getAllPlaylistArtworkUris(): Flow<Map<Long, List<String>>> =
-        playlistDao.getAllPlaylistArtworkRows().map { rows ->
+    override fun getAllPlaylistArtworkUris(): Flow<Map<Long, List<String>>> {
+        val trackArtFlow = playlistDao.getAllPlaylistArtworkRows().map { rows ->
             rows.groupBy { it.playlistId }
                 .mapValues { (_, items) ->
                     items.map { it.artworkUri }.distinct().take(4)
                 }
         }
+        val customFlow = coverStore?.covers ?: return trackArtFlow
+        return combine(trackArtFlow, customFlow) { trackArt, custom ->
+            if (custom.isEmpty()) {
+                trackArt
+            } else {
+                val merged = trackArt.toMutableMap()
+                custom.forEach { (id, uri) -> merged[id] = listOf(uri) }
+                merged
+            }
+        }
+    }
 }

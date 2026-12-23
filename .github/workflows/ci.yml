@@ -87,7 +87,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable-x86_64-pc-windows-gnu
+          toolchain: stable-x86_64-pc-windows-msvc
 
       - name: Build TinyASR native engine
         run: node .github/scripts/build_tinyasr.mjs windows
@@ -104,6 +104,26 @@ jobs:
           $entries = & jar tf desktop/build/libs/desktop.jar
           if ($LASTEXITCODE -ne 0 -or $entries -notcontains 'win32-x86-64/tinyasr.dll') {
             throw 'TinyASR native engine missing from desktop.jar'
+          }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead('desktop/build/libs/desktop.jar')
+          try {
+            $dllEntry = $zip.GetEntry('win32-x86-64/tinyasr.dll')
+            $ms = New-Object System.IO.MemoryStream
+            $stream = $dllEntry.Open()
+            try { $stream.CopyTo($ms) } finally { $stream.Dispose() }
+            $ascii = [System.Text.Encoding]::ASCII.GetString($ms.ToArray())
+            $dllRefs = [regex]::Matches($ascii, '[A-Za-z0-9_\-\.]+\.dll', 'IgnoreCase') |
+              ForEach-Object { $_.Value.ToLowerInvariant() } | Sort-Object -Unique
+            Write-Host "tinyasr.dll referenced DLL strings: $($dllRefs -join ', ')"
+            $forbidden = @('libwinpthread', 'libgcc', 'libstdc++', 'vcruntime140', 'msvcp140')
+            foreach ($bad in $forbidden) {
+              if ($dllRefs | Where-Object { $_ -like "*$bad*" }) {
+                throw "tinyasr.dll references non-system runtime DLL matching '$bad'"
+              }
+            }
+          } finally {
+            $zip.Dispose()
           }
 
       - name: Upload Windows Distributable

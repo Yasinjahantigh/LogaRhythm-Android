@@ -83,7 +83,7 @@ class LibraryViewModel @Inject constructor(
 
     fun prefetchArtistPhotos(artists: List<Artist>) {
         if (artists.isNotEmpty()) {
-            artistPhotoRepository.prefetchBatch(artists.map { it.name })
+            artistPhotoRepository.prefetchBatch(artists.map { it.name }, limit = 20)
         }
     }
 

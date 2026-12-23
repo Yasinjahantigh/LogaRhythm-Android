@@ -19,6 +19,7 @@ import com.yasinjahantigh.logarhythm.domain.sync.SyncCommandAckOutcome
 import com.yasinjahantigh.logarhythm.domain.sync.SyncIncrementalPullResponse
 import com.yasinjahantigh.logarhythm.domain.sync.SyncPlayEventDto
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTombstone
+import com.yasinjahantigh.logarhythm.domain.sync.TrackKeyNormalizer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -244,6 +245,18 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
                     "CREATE INDEX IF NOT EXISTS idx_sync_entity_metadata_entity ON sync_entity_metadata(entity_type, entity_id)"
                 )
                 st.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_play_events_timestamp ON play_events(timestamp DESC)"
+                )
+                st.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_play_events_track_id ON play_events(track_id)"
+                )
+                st.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_playlist_tracks_playlist_id ON playlist_tracks(playlist_id, position)"
+                )
+                st.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_download_history_created_at ON download_history(created_at DESC)"
+                )
+                st.execute(
                     """
                     CREATE TABLE IF NOT EXISTS sync_cursors (
                         room_id TEXT NOT NULL,
@@ -376,16 +389,6 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
             } finally {
                 connection.autoCommit = prevAutoCommit
             }
-            listOf(
-                "ALTER TABLE tracks ADD COLUMN mood TEXT NOT NULL DEFAULT ''",
-                "ALTER TABLE tracks ADD COLUMN vibe TEXT NOT NULL DEFAULT ''",
-                "ALTER TABLE play_events ADD COLUMN title TEXT NOT NULL DEFAULT ''",
-                "ALTER TABLE play_events ADD COLUMN artist TEXT NOT NULL DEFAULT ''",
-                "ALTER TABLE play_events ADD COLUMN album TEXT NOT NULL DEFAULT ''",
-                "ALTER TABLE play_events ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0"
-            ).forEach { ddl ->
-                connection.createStatement().use { st -> runCatching { st.execute(ddl) } }
-            }
             refreshAllLocked()
         }
     }
@@ -434,6 +437,7 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
                 ps.setInt(20, if (record.isDownloaded) 1 else 0)
                 ps.executeUpdate()
             }
+            val hasEmbeddedLyrics = !record.embeddedLyrics.isNullOrBlank()
             record.embeddedLyrics?.takeIf { it.isNotBlank() }?.let { raw ->
                 val parsed = LrcParser.parse(raw)
                 if (!parsed.isEmpty) {
@@ -452,17 +456,8 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
                     }
                 }
             }
-            listOf(
-                "ALTER TABLE tracks ADD COLUMN mood TEXT NOT NULL DEFAULT ''",
-                "ALTER TABLE tracks ADD COLUMN vibe TEXT NOT NULL DEFAULT ''",
-                "ALTER TABLE play_events ADD COLUMN title TEXT NOT NULL DEFAULT ''",
-                "ALTER TABLE play_events ADD COLUMN artist TEXT NOT NULL DEFAULT ''",
-                "ALTER TABLE play_events ADD COLUMN album TEXT NOT NULL DEFAULT ''",
-                "ALTER TABLE play_events ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0"
-            ).forEach { ddl ->
-                connection.createStatement().use { st -> runCatching { st.execute(ddl) } }
-            }
-            refreshAllLocked()
+            refreshTracksLocked()
+            if (hasEmbeddedLyrics) refreshLyricsIdsLocked()
         }
     }
 
@@ -1411,37 +1406,64 @@ class DesktopDatabase(paths: DesktopPaths) : Closeable {
     fun mergeRemotePlayEvents(localDeviceId: String, incoming: List<SyncPlayEventDto>) {
         if (incoming.isEmpty()) return
         synchronized(lock) {
-            var changed = false
-            connection.prepareStatement(
-                """
-                INSERT INTO synced_play_events (
-                    event_key, source_device_id, title, artist, album, duration_ms, timestamp, listened_ms, skipped
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(event_key) DO UPDATE SET
-                    listened_ms = MAX(synced_play_events.listened_ms, excluded.listened_ms),
-                    skipped = MIN(synced_play_events.skipped, excluded.skipped)
-                WHERE excluded.listened_ms > synced_play_events.listened_ms
-                   OR excluded.skipped < synced_play_events.skipped
-                """.trimIndent()
-            ).use { ps ->
-                for (e in incoming) {
-                    if (e.sourceDeviceId.isBlank() || e.sourceDeviceId == localDeviceId) continue
-                    if (e.title.isBlank() || e.timestamp <= 0L || e.listenedMs <= 0L) continue
-                    ps.setString(1, "${e.sourceDeviceId}:${e.timestamp}")
-                    ps.setString(2, e.sourceDeviceId)
-                    ps.setString(3, e.title)
-                    ps.setString(4, e.artist)
-                    ps.setString(5, e.album)
-                    ps.setLong(6, e.durationMs)
-                    ps.setLong(7, e.timestamp)
-                    ps.setLong(8, e.listenedMs)
-                    ps.setInt(9, if (e.skipped) 1 else 0)
-                    ps.addBatch()
-                    changed = true
+            val prevAutoCommit = connection.autoCommit
+            connection.autoCommit = false
+            var anyMutated = false
+            try {
+                var queued = false
+                connection.prepareStatement(
+                    """
+                    INSERT INTO synced_play_events (
+                        event_key, source_device_id, title, artist, album, duration_ms, timestamp, listened_ms, skipped
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(event_key) DO UPDATE SET
+                        listened_ms = MAX(synced_play_events.listened_ms, excluded.listened_ms),
+                        skipped = MIN(synced_play_events.skipped, excluded.skipped)
+                    WHERE excluded.listened_ms > synced_play_events.listened_ms
+                       OR excluded.skipped < synced_play_events.skipped
+                    """.trimIndent()
+                ).use { ps ->
+                    val dedupIncoming = LinkedHashMap<Pair<Long, String>, SyncPlayEventDto>(incoming.size)
+                    for (e in incoming) {
+                        if (e.sourceDeviceId.isBlank() || e.sourceDeviceId == localDeviceId) continue
+                        if (e.title.isBlank() || e.timestamp <= 0L || e.listenedMs <= 0L) continue
+                        val eventKey = (e.timestamp / 1000L) to TrackKeyNormalizer.titleKey(e.artist, e.title)
+                        val existing = dedupIncoming[eventKey]
+                        if (existing == null) {
+                            dedupIncoming[eventKey] = e
+                        } else {
+                            dedupIncoming[eventKey] = existing.copy(
+                                listenedMs = maxOf(existing.listenedMs, e.listenedMs),
+                                skipped = existing.skipped && e.skipped
+                            )
+                        }
+                    }
+                    for (e in dedupIncoming.values) {
+                        ps.setString(1, "${e.sourceDeviceId}:${e.timestamp}")
+                        ps.setString(2, e.sourceDeviceId)
+                        ps.setString(3, e.title)
+                        ps.setString(4, e.artist)
+                        ps.setString(5, e.album)
+                        ps.setLong(6, e.durationMs)
+                        ps.setLong(7, e.timestamp)
+                        ps.setLong(8, e.listenedMs)
+                        ps.setInt(9, if (e.skipped) 1 else 0)
+                        ps.addBatch()
+                        queued = true
+                    }
+                    if (queued) {
+                        val counts = ps.executeBatch()
+                        anyMutated = counts.any { it != 0 }
+                    }
                 }
-                if (changed) ps.executeBatch()
+                connection.commit()
+            } catch (t: Throwable) {
+                runCatching { connection.rollback() }
+                throw t
+            } finally {
+                connection.autoCommit = prevAutoCommit
             }
-            if (changed) refreshSyncedRemotePlayEventsLocked()
+            if (anyMutated) refreshSyncedRemotePlayEventsLocked()
         }
     }
 

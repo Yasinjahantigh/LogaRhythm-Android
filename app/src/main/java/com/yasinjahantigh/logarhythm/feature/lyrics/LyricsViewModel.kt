@@ -6,6 +6,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.data.lyrics.LyricsTranslationService
+import com.yasinjahantigh.logarhythm.data.sync.SyncApiClient
+import com.yasinjahantigh.logarhythm.data.sync.SyncApiResult
 import com.yasinjahantigh.logarhythm.data.sync.SyncManager
 import com.yasinjahantigh.logarhythm.domain.model.LyricLine
 import com.yasinjahantigh.logarhythm.domain.model.Lyrics
@@ -13,6 +15,7 @@ import com.yasinjahantigh.logarhythm.domain.model.SourceType
 import com.yasinjahantigh.logarhythm.domain.lyrics.LrcParser
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsInstrumentalDetector
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsMismatch
+import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncErrors
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncPrompt
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncPromptPolicy
 import com.yasinjahantigh.logarhythm.domain.model.Track
@@ -28,7 +31,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -52,6 +57,7 @@ class LyricsViewModel @Inject constructor(
     private val preferencesManager: PreferencesManager,
     private val lyricsTranslationService: LyricsTranslationService,
     private val syncManager: SyncManager,
+    private val syncApiClient: SyncApiClient,
     private val trackRepository: TrackRepository,
     private val lyricsSyncManager: com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncManager,
     @param:ApplicationContext private val context: Context
@@ -137,6 +143,9 @@ class LyricsViewModel @Inject constructor(
     private val _isLyricsSyncRunning = MutableStateFlow(false)
     val isLyricsSyncRunning: StateFlow<Boolean> = _isLyricsSyncRunning.asStateFlow()
 
+    private val _syncingTrackId = MutableStateFlow<String?>(null)
+    val syncingTrackId: StateFlow<String?> = _syncingTrackId.asStateFlow()
+
     private val _isGeneratingLyrics = MutableStateFlow(false)
     val isGeneratingLyrics: StateFlow<Boolean> = _isGeneratingLyrics.asStateFlow()
 
@@ -164,6 +173,7 @@ class LyricsViewModel @Inject constructor(
 
     private var loadJob: Job? = null
     private var translateJob: Job? = null
+    private var syncJob: Job? = null
 
     // Reactive flow of lyrics for the currently active track
     val currentLyrics: StateFlow<Lyrics?> = currentTrack.flatMapLatest { track ->
@@ -443,6 +453,22 @@ class LyricsViewModel @Inject constructor(
         }
     }
 
+    val isPlaying: StateFlow<Boolean> = playerController.isPlaying
+    val trackDurationMs: StateFlow<Long> = playerController.duration
+    val playbackSpeed: StateFlow<Float> = playerController.playbackSpeed
+
+    fun togglePlayPause() {
+        if (playerController.isPlaying.value) {
+            playerController.pause()
+        } else {
+            playerController.resume()
+        }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        playerController.setPlaybackSpeed(speed.coerceIn(0.5f, 2.0f))
+    }
+
     fun seekTo(positionMs: Long) {
         val remoteId = syncManager.controlledRemoteDeviceId.value
         if (remoteId != null) {
@@ -506,69 +532,85 @@ class LyricsViewModel @Inject constructor(
         startLyricsSync(targetTrack, downloadModel = true)
     }
 
+    fun cancelLyricsSync() {
+        syncJob?.cancel()
+        syncJob = null
+        _syncingTrackId.value = null
+        _isLyricsSyncRunning.value = false
+        _isGeneratingLyrics.value = false
+        _isLyricsSyncModelDownloading.value = false
+        _lyricsSyncProgress.value = 0f
+    }
+
     private fun startLyricsSync(targetTrack: Track?, downloadModel: Boolean) {
         val track = targetTrack ?: return
         if (_isLyricsSyncRunning.value) return
-        viewModelScope.launch(Dispatchers.IO) {
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch(Dispatchers.Default) {
             _isLyricsSyncRunning.value = true
+            _syncingTrackId.value = track.id
             _lyricsSyncProgress.value = 0f
             _lyricsSyncMessage.value = null
             try {
-                var progressOffset = 0f
-                var progressScale = 1f
-                if (downloadModel) {
-                    if (!lyricsSyncManager.isModelAvailable) {
-                        _isLyricsSyncModelDownloading.value = true
-                        val downloaded = lyricsSyncManager.downloadModel { ratio ->
-                            _lyricsSyncProgress.value = ratio * 0.2f
+                withTimeout(600_000L) {
+                    var progressOffset = 0f
+                    var progressScale = 1f
+                    if (downloadModel) {
+                        if (!lyricsSyncManager.isModelAvailable) {
+                            _isLyricsSyncModelDownloading.value = true
+                            val downloaded = lyricsSyncManager.downloadModel { ratio ->
+                                _lyricsSyncProgress.value = ratio * 0.2f
+                            }
+                            preferencesManager.setTinyasrModelDownloaded(downloaded)
+                            lyricsSyncManager.modelPath?.let { preferencesManager.setTinyasrModelPath(it) }
+                            _isLyricsSyncModelDownloading.value = false
+                            if (!downloaded) {
+                                _lyricsSyncMessage.value = "lyrics_sync_download_failed"
+                                return@withTimeout
+                            }
+                            progressOffset = 0.2f
+                            progressScale = 0.8f
                         }
-                        preferencesManager.setTinyasrModelDownloaded(downloaded)
-                        lyricsSyncManager.modelPath?.let { preferencesManager.setTinyasrModelPath(it) }
-                        _isLyricsSyncModelDownloading.value = false
-                        if (!downloaded) {
-                            _lyricsSyncMessage.value = "lyrics_sync_download_failed"
-                            return@launch
-                        }
-                        progressOffset = 0.2f
-                        progressScale = 0.8f
+                        preferencesManager.setLyricsSyncEnabled(true)
                     }
-                    preferencesManager.setLyricsSyncEnabled(true)
-                }
 
-                val plain = lyricsRepository.loadSyncSourceText(track)
-                if (plain.isBlank()) {
-                    _lyricsSyncMessage.value = "lyrics_sync_no_text"
-                    return@launch
-                }
+                    val plain = lyricsRepository.loadSyncSourceText(track)
+                    if (plain.isBlank()) {
+                        _lyricsSyncMessage.value = "lyrics_sync_no_text"
+                        return@withTimeout
+                    }
 
-                when (
-                    val result = lyricsSyncManager.syncExistingLyrics(track, plain) { ratio ->
-                        _lyricsSyncProgress.value = progressOffset + ratio * progressScale
-                    }
-                ) {
-                    is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncResult.Success -> {
-                        if (result.lrcContent.isBlank()) {
-                            _lyricsSyncMessage.value =
-                                "lyrics_sync_failed:No lyric lines could be aligned with the audio."
-                            return@launch
+                    when (
+                        val result = lyricsSyncManager.syncExistingLyrics(track, plain) { ratio ->
+                            _lyricsSyncProgress.value = progressOffset + ratio * progressScale
                         }
-                        val embedded = lyricsRepository.saveSyncedLyrics(
-                            track = track,
-                            lrcContent = result.lrcContent,
-                            originalText = plain,
-                            source = "tinyasr_sync"
-                        )
-                        if (embedded) preferencesManager.clearLyricsMismatchDismissal(track.id)
-                        _lyricsSyncMessage.value = if (embedded) {
-                            "lyrics_sync_saved"
-                        } else {
-                            "lyrics_sync_cached"
+                    ) {
+                        is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncResult.Success -> {
+                            if (result.lrcContent.isBlank()) {
+                                _lyricsSyncMessage.value = "lyrics_sync_no_alignment"
+                                return@withTimeout
+                            }
+                            val embedded = lyricsRepository.saveSyncedLyrics(
+                                track = track,
+                                lrcContent = result.lrcContent,
+                                originalText = plain,
+                                source = "tinyasr_sync"
+                            )
+                            if (embedded) preferencesManager.clearLyricsMismatchDismissal(track.id)
+                            _lyricsSyncMessage.value = when {
+                                result.approximate && embedded -> "lyrics_sync_approximate_saved"
+                                result.approximate -> "lyrics_sync_approximate_cached"
+                                embedded -> "lyrics_sync_saved"
+                                else -> "lyrics_sync_cached"
+                            }
                         }
-                    }
-                    is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncResult.Failure -> {
-                        _lyricsSyncMessage.value = "lyrics_sync_failed:${result.error}"
+                        is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncResult.Failure -> {
+                            _lyricsSyncMessage.value = syncFailureMessageKey(result.error)
+                        }
                     }
                 }
+            } catch (_: TimeoutCancellationException) {
+                _lyricsSyncMessage.value = "lyrics_sync_failed:timeout"
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -576,7 +618,9 @@ class LyricsViewModel @Inject constructor(
             } finally {
                 _isLyricsSyncModelDownloading.value = false
                 _isLyricsSyncRunning.value = false
-                _lyricsSyncProgress.value = 1f
+                _syncingTrackId.value = null
+                _lyricsSyncProgress.value = 0f
+                syncJob = null
             }
         }
     }
@@ -592,78 +636,84 @@ class LyricsViewModel @Inject constructor(
             _lyricsSyncMessage.value = "lyrics_sync_no_local_audio"
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch(Dispatchers.Default) {
             _isLyricsSyncRunning.value = true
+            _syncingTrackId.value = track.id
             _isGeneratingLyrics.value = true
             _lyricsSyncProgress.value = 0f
             _lyricsSyncMessage.value = null
             try {
-                // Never replace existing lyrics with a transcription. The user can delete/edit
-                // the current lyrics first if they explicitly want a fresh draft.
-                val existing = lyricsRepository.getLyrics(track).first()
-                if (existing != null && !existing.isEmpty) {
-                    _lyricsSyncMessage.value = "lyrics_sync_already_has_lyrics"
-                    return@launch
-                }
+                withTimeout(600_000L) {
+                    // Never replace existing lyrics with a transcription. The user can delete/edit
+                    // the current lyrics first if they explicitly want a fresh draft.
+                    val existing = lyricsRepository.getLyrics(track).first()
+                    if (existing != null && !existing.isEmpty) {
+                        _lyricsSyncMessage.value = "lyrics_sync_already_has_lyrics"
+                        return@withTimeout
+                    }
 
-                var progressOffset = 0f
-                var progressScale = 1f
-                if (!lyricsSyncManager.isModelAvailable) {
-                    _isLyricsSyncModelDownloading.value = true
-                    val downloaded = lyricsSyncManager.downloadModel { ratio ->
-                        _lyricsSyncProgress.value = ratio * 0.2f
+                    var progressOffset = 0f
+                    var progressScale = 1f
+                    if (!lyricsSyncManager.isModelAvailable) {
+                        _isLyricsSyncModelDownloading.value = true
+                        val downloaded = lyricsSyncManager.downloadModel { ratio ->
+                            _lyricsSyncProgress.value = ratio * 0.2f
+                        }
+                        preferencesManager.setTinyasrModelDownloaded(downloaded)
+                        lyricsSyncManager.modelPath?.let { preferencesManager.setTinyasrModelPath(it) }
+                        _isLyricsSyncModelDownloading.value = false
+                        if (!downloaded) {
+                            _lyricsSyncMessage.value = "lyrics_sync_download_failed"
+                            return@withTimeout
+                        }
+                        progressOffset = 0.2f
+                        progressScale = 0.8f
                     }
-                    preferencesManager.setTinyasrModelDownloaded(downloaded)
-                    lyricsSyncManager.modelPath?.let { preferencesManager.setTinyasrModelPath(it) }
-                    _isLyricsSyncModelDownloading.value = false
-                    if (!downloaded) {
-                        _lyricsSyncMessage.value = "lyrics_sync_download_failed"
-                        return@launch
-                    }
-                    progressOffset = 0.2f
-                    progressScale = 0.8f
-                }
 
-                when (
-                    val result = lyricsSyncManager.generateLyricsFromAudio(track) { ratio ->
-                        _lyricsSyncProgress.value = progressOffset + ratio * progressScale
-                    }
-                ) {
-                    is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsDraftResult.Success -> {
-                        val draftText = result.draft.lines.joinToString("\n").trim()
-                        if (draftText.isBlank()) {
-                            _lyricsSyncMessage.value = "lyrics_sync_no_speech"
-                            return@launch
+                    when (
+                        val result = lyricsSyncManager.generateLyricsFromAudio(track) { ratio ->
+                            _lyricsSyncProgress.value = progressOffset + ratio * progressScale
                         }
-                        // The draft already carries the ASR transcript; re-aligning it against
-                        // those timings produces a synced draft without running the engine again.
-                        val aligned = try {
-                            lyricsSyncManager.reAlignDraft(track, result.draft)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            null
+                    ) {
+                        is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsDraftResult.Success -> {
+                            val draftText = result.draft.lines.joinToString("\n").trim()
+                            if (draftText.isBlank()) {
+                                _lyricsSyncMessage.value = "lyrics_sync_no_speech"
+                                return@withTimeout
+                            }
+                            // The draft already carries the ASR transcript; re-aligning it against
+                            // those timings produces a synced draft without running the engine again.
+                            val aligned = try {
+                                lyricsSyncManager.reAlignDraft(track, result.draft)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                null
+                            }
+                            val syncedLrc = (aligned as? com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncResult.Success)
+                                ?.lrcContent
+                                ?.takeIf { it.isNotBlank() }
+                            val embedded = lyricsRepository.saveSyncedLyrics(
+                                track = track,
+                                lrcContent = syncedLrc ?: draftText,
+                                originalText = draftText,
+                                source = "tinyasr_generated"
+                            )
+                            if (embedded) preferencesManager.clearLyricsMismatchDismissal(track.id)
+                            _lyricsSyncMessage.value = if (embedded) {
+                                "lyrics_sync_generated_saved"
+                            } else {
+                                "lyrics_sync_generated_cached"
+                            }
                         }
-                        val syncedLrc = (aligned as? com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncResult.Success)
-                            ?.lrcContent
-                            ?.takeIf { it.isNotBlank() }
-                        val embedded = lyricsRepository.saveSyncedLyrics(
-                            track = track,
-                            lrcContent = syncedLrc ?: draftText,
-                            originalText = draftText,
-                            source = "tinyasr_generated"
-                        )
-                        if (embedded) preferencesManager.clearLyricsMismatchDismissal(track.id)
-                        _lyricsSyncMessage.value = if (embedded) {
-                            "lyrics_sync_generated_saved"
-                        } else {
-                            "lyrics_sync_generated_cached"
+                        is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsDraftResult.Failure -> {
+                            _lyricsSyncMessage.value = syncFailureMessageKey(result.error)
                         }
-                    }
-                    is com.yasinjahantigh.logarhythm.domain.lyrics.LyricsDraftResult.Failure -> {
-                        _lyricsSyncMessage.value = "lyrics_sync_failed:${result.error}"
                     }
                 }
+            } catch (_: TimeoutCancellationException) {
+                _lyricsSyncMessage.value = "lyrics_sync_failed:timeout"
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -672,13 +722,23 @@ class LyricsViewModel @Inject constructor(
                 _isLyricsSyncModelDownloading.value = false
                 _isGeneratingLyrics.value = false
                 _isLyricsSyncRunning.value = false
-                _lyricsSyncProgress.value = 1f
+                _syncingTrackId.value = null
+                _lyricsSyncProgress.value = 0f
+                syncJob = null
             }
         }
     }
 
     fun consumeLyricsSyncMessage() {
         _lyricsSyncMessage.value = null
+    }
+
+    private fun syncFailureMessageKey(error: String): String = when (error) {
+        LyricsSyncErrors.NO_TEXT -> "lyrics_sync_no_text"
+        LyricsSyncErrors.DECODE_FAILED -> "lyrics_sync_decode_failed"
+        LyricsSyncErrors.NO_ALIGNMENT -> "lyrics_sync_no_alignment"
+        LyricsSyncErrors.LOW_CONFIDENCE -> "lyrics_sync_low_confidence"
+        else -> "lyrics_sync_failed:$error"
     }
 
     fun deleteLyrics(targetTrack: Track? = currentTrack.value, removeFromFile: Boolean = true) {
@@ -910,5 +970,60 @@ class LyricsViewModel @Inject constructor(
             }
         }
         return active
+    }
+
+    // ---- Lyrics Request (missing lyrics queue on worker) ----
+
+    sealed class LyricsRequestState {
+        data object Idle : LyricsRequestState()
+        data object Loading : LyricsRequestState()
+        data class Requested(val count: Int) : LyricsRequestState()
+        data object AlreadyAvailable : LyricsRequestState()
+        data object Error : LyricsRequestState()
+    }
+
+    val canRequestLyrics: StateFlow<Boolean> = preferencesManager.syncPreferences
+        .combine(currentTrack) { prefs, track -> prefs.lyricsCrowdsourceEnabled && track != null && track.title.isNotBlank() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    private val _lyricsRequestCountOverrides = MutableStateFlow<Map<String, LyricsRequestState>>(emptyMap())
+
+    val lyricsRequestState: StateFlow<LyricsRequestState> = combine(
+        currentTrack,
+        preferencesManager.lyricsRequestedKeys,
+        _lyricsRequestCountOverrides
+    ) { track, savedKeys, overrides ->
+        if (track == null || track.title.isBlank()) return@combine LyricsRequestState.Idle
+        val key = TrackKeyNormalizer.titleKey(track.artist, track.title)
+        overrides[key] ?: if (savedKeys.contains(key)) LyricsRequestState.Requested(1) else LyricsRequestState.Idle
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LyricsRequestState.Idle)
+
+    fun requestLyricsForCurrentTrack() {
+        val track = currentTrack.value ?: return
+        if (track.title.isBlank()) return
+        val key = TrackKeyNormalizer.titleKey(track.artist, track.title)
+        viewModelScope.launch {
+            _lyricsRequestCountOverrides.value = _lyricsRequestCountOverrides.value + (key to LyricsRequestState.Loading)
+            val prefs = runCatching { preferencesManager.syncPreferences.first() }.getOrNull()
+            if (prefs == null || !prefs.lyricsCrowdsourceEnabled) {
+                _lyricsRequestCountOverrides.value = _lyricsRequestCountOverrides.value + (key to LyricsRequestState.Error)
+                return@launch
+            }
+            val baseUrl = syncApiClient.resolveBaseUrl(prefs.customServerBaseUrl)
+            when (val res = syncApiClient.requestLyrics(baseUrl, track.title, track.artist, track.album, track.durationMs)) {
+                is SyncApiResult.Success -> {
+                    val state = if (res.data.status == "available") {
+                        LyricsRequestState.AlreadyAvailable
+                    } else {
+                        preferencesManager.addRequestedLyricsKey(key)
+                        LyricsRequestState.Requested(res.data.requestCount.coerceAtLeast(1))
+                    }
+                    _lyricsRequestCountOverrides.value = _lyricsRequestCountOverrides.value + (key to state)
+                }
+                is SyncApiResult.Failure -> {
+                    _lyricsRequestCountOverrides.value = _lyricsRequestCountOverrides.value + (key to LyricsRequestState.Error)
+                }
+            }
+        }
     }
 }

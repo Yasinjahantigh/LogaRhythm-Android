@@ -59,13 +59,27 @@ data class DesktopSettings(
     val syncAccountAuthToken: String? = null,
     val syncAccountRecoveryCode: String? = null,
     val syncAccountEmail: String? = null,
+    val syncAccountUsername: String? = null,
+    val syncAccountDisplayName: String? = null,
+    val syncAccountAvatarColor: String? = null,
+    val syncAccountBio: String? = null,
+    val syncAccountHasPassword: Boolean = false,
     val syncLastAccountSyncAtMs: Long = 0L,
     val lyricsCrowdsourceEnabled: Boolean = true,
     val recoContributionEnabled: Boolean = true,
     val recoConsentVersion: String = "",
     val recoConsentAtMs: Long = 0L,
     val recoContributorToken: String? = null,
-    val recoLastUploadAtMs: Long = 0L
+    val recoLastUploadAtMs: Long = 0L,
+    val wrappedCalendar: String = "jalali",
+    val wrappedLanguage: String = "app",
+    val wrappedSetupDone: Boolean = false,
+    val lyricsRequestedKeys: List<String> = emptyList(),
+    val savedQueueTrackIds: List<String> = emptyList(),
+    val savedQueueIndex: Int = -1,
+    val replayGainMode: String = "OFF",
+    val eqEnabled: Boolean = false,
+    val eqBandsDb: List<Float> = List(10) { 0f }
 ) {
     fun toSyncPreferences(): SyncPreferences = SyncPreferences(
         roomId = syncRoomId,
@@ -81,6 +95,11 @@ data class DesktopSettings(
         accountId = syncAccountId,
         recoveryCodePreview = syncAccountRecoveryCode?.take(7)?.let { "$it••••" },
         accountEmail = syncAccountEmail,
+        accountUsername = syncAccountUsername,
+        accountDisplayName = syncAccountDisplayName,
+        accountAvatarColor = syncAccountAvatarColor,
+        accountBio = syncAccountBio,
+        accountHasPassword = syncAccountHasPassword,
         lastAccountSyncAtMs = syncLastAccountSyncAtMs
     )
 }
@@ -202,13 +221,29 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
                 syncAccountAuthToken = json.optString("syncAccountAuthToken").trim().takeIf { it.isNotBlank() },
                 syncAccountRecoveryCode = json.optString("syncAccountRecoveryCode").trim().takeIf { it.isNotBlank() },
                 syncAccountEmail = json.optString("syncAccountEmail").trim().takeIf { it.isNotBlank() },
+                syncAccountUsername = json.optString("syncAccountUsername").trim().takeIf { it.isNotBlank() },
+                syncAccountDisplayName = json.optString("syncAccountDisplayName").trim().takeIf { it.isNotBlank() },
+                syncAccountAvatarColor = json.optString("syncAccountAvatarColor").trim().takeIf { it.isNotBlank() },
+                syncAccountBio = json.optString("syncAccountBio").trim().takeIf { it.isNotBlank() },
+                syncAccountHasPassword = json.optBoolean("syncAccountHasPassword", false),
                 syncLastAccountSyncAtMs = json.optLong("syncLastAccountSyncAtMs", 0L),
                 lyricsCrowdsourceEnabled = json.optBoolean("lyricsCrowdsourceEnabled", true),
                 recoContributionEnabled = json.optBoolean("recoContributionEnabled", true),
                 recoConsentVersion = json.optString("recoConsentVersion").trim(),
                 recoConsentAtMs = json.optLong("recoConsentAtMs", 0L),
                 recoContributorToken = json.optString("recoContributorToken").trim().takeIf { it.isNotBlank() },
-                recoLastUploadAtMs = json.optLong("recoLastUploadAtMs", 0L)
+                recoLastUploadAtMs = json.optLong("recoLastUploadAtMs", 0L),
+                wrappedCalendar = json.optString("wrappedCalendar", "jalali").ifBlank { "jalali" },
+                wrappedLanguage = json.optString("wrappedLanguage", "app").ifBlank { "app" },
+                wrappedSetupDone = json.optBoolean("wrappedSetupDone", false),
+                lyricsRequestedKeys = readStringList("lyricsRequestedKeys"),
+                savedQueueTrackIds = readStringList("savedQueueTrackIds"),
+                savedQueueIndex = json.optInt("savedQueueIndex", -1),
+                replayGainMode = json.optString("replayGainMode", "OFF").ifBlank { "OFF" },
+                eqEnabled = json.optBoolean("eqEnabled", false),
+                eqBandsDb = json.optJSONArray("eqBandsDb")?.let { arr ->
+                    List(10) { idx -> arr.optDouble(idx, 0.0).toFloat().coerceIn(-12f, 12f) }
+                } ?: List(10) { 0f }
             )
         }.getOrElse {
             DesktopSettings(
@@ -270,6 +305,11 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
                 put("syncAccountAuthToken", state.syncAccountAuthToken.orEmpty())
                 put("syncAccountRecoveryCode", state.syncAccountRecoveryCode.orEmpty())
                 put("syncAccountEmail", state.syncAccountEmail.orEmpty())
+                put("syncAccountUsername", state.syncAccountUsername.orEmpty())
+                put("syncAccountDisplayName", state.syncAccountDisplayName.orEmpty())
+                put("syncAccountAvatarColor", state.syncAccountAvatarColor.orEmpty())
+                put("syncAccountBio", state.syncAccountBio.orEmpty())
+                put("syncAccountHasPassword", state.syncAccountHasPassword)
                 put("syncLastAccountSyncAtMs", state.syncLastAccountSyncAtMs)
                 put("lyricsCrowdsourceEnabled", state.lyricsCrowdsourceEnabled)
                 put("recoContributionEnabled", state.recoContributionEnabled)
@@ -277,6 +317,15 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
                 put("recoConsentAtMs", state.recoConsentAtMs)
                 put("recoContributorToken", state.recoContributorToken.orEmpty())
                 put("recoLastUploadAtMs", state.recoLastUploadAtMs)
+                put("wrappedCalendar", state.wrappedCalendar)
+                put("wrappedLanguage", state.wrappedLanguage)
+                put("wrappedSetupDone", state.wrappedSetupDone)
+                put("lyricsRequestedKeys", JSONArray(state.lyricsRequestedKeys))
+                put("savedQueueTrackIds", JSONArray(state.savedQueueTrackIds))
+                put("savedQueueIndex", state.savedQueueIndex)
+                put("replayGainMode", state.replayGainMode)
+                put("eqEnabled", state.eqEnabled)
+                put("eqBandsDb", JSONArray(state.eqBandsDb.map { it.toDouble() }))
         }
         val tmp = File(paths.dataDir, "settings.json.tmp")
         try {

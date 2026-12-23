@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Movie
@@ -51,12 +53,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.yasinjahantigh.logarhythm.R
 import com.yasinjahantigh.logarhythm.core.utils.LyricSelectionBudget
@@ -161,6 +168,22 @@ fun LyricCardShareDialog(
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = (initialSnapshotIndex - 1).coerceAtLeast(0)
     )
+    // Consume leftover vertical scroll/fling from inner lists so scrolling lyrics never
+    // accidentally drags down and dismisses the ModalBottomSheet.
+    val blockSheetDismissScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset = Offset(0f, available.y)
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity
+            ): Velocity = Velocity(0f, available.y)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -178,11 +201,24 @@ fun LyricCardShareDialog(
                         .padding(bottom = 24.dp)
                         .testTag("lyric_share_picker_step")
                 ) {
-                    Text(
-                        text = stringResource(R.string.lyrics_share_card_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.lyrics_share_card_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.btn_close)
+                            )
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
@@ -208,16 +244,18 @@ fun LyricCardShareDialog(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     if (shareMode == 1) {
-                        LyricVideoExportPanel(
-                            track = snapshotTrack,
-                            syncedLines = lyrics.lines,
-                            fallbackPlainLines = chosenLines.ifEmpty { candidateLines.take(6) },
-                            initialFocusIndex = initialSnapshotIndex,
-                            accentColor = options.accentColor,
-                            fontKey = options.fontKey,
-                            customFontPath = options.customFontPath,
-                            onDismiss = onDismiss
-                        )
+                        Box(modifier = Modifier.nestedScroll(blockSheetDismissScroll)) {
+                            LyricVideoExportPanel(
+                                track = snapshotTrack,
+                                syncedLines = lyrics.lines,
+                                fallbackPlainLines = chosenLines.ifEmpty { candidateLines.take(6) },
+                                initialFocusIndex = initialSnapshotIndex,
+                                accentColor = options.accentColor,
+                                fontKey = options.fontKey,
+                                customFontPath = options.customFontPath,
+                                onDismiss = onDismiss
+                            )
+                        }
                     } else {
                         val budgetFraction = remember(selectedIndices, candidateLines) {
                             LyricSelectionBudget.fillFraction(candidateLines, selectedIndices)
@@ -262,7 +300,8 @@ fun LyricCardShareDialog(
                             state = listState,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 320.dp),
+                                .heightIn(max = 320.dp)
+                                .nestedScroll(blockSheetDismissScroll),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             itemsIndexed(
@@ -329,6 +368,7 @@ fun LyricCardShareDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .nestedScroll(blockSheetDismissScroll)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp)
                         .padding(bottom = 28.dp)

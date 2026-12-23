@@ -63,24 +63,24 @@ Online tools like music search, lyrics lookup, lyrics translation, Release Radar
 
 ### Desktop (Windows & Linux)
 - Native Compose Multiplatform app — not Electron. Plays MP3, FLAC, M4A, AAC, OGG, Opus, and WAV, with crossfade, playback speed, sleep timer, and a waveform seek bar.
-- Sidebar with Home, Library, Smart Mixes, Stats, Downloads, Sync & Jam, and Settings; full player with lyrics/queue panel, an **Ambient Karaoke** full-screen mode, and a tag editor.
-- **Floating mini player** and a separate **floating lyrics window** that stay on top of other apps, system tray controls, keyboard shortcuts, and Windows taskbar media buttons with progress.
-- Built-in downloader (Radio Javan, Deezer, Saavn, iTunes previews, YouTube/SoundCloud/Bandcamp via an auto-managed `yt-dlp`, plus direct URLs) with automatic tags and artwork.
+- Sidebar grouped into Primary, Utilities, and pinned Settings; full player with lyrics/queue panel, **Ambient Lyrics** full-screen mode, tag editor, and a 5-tab Settings screen.
+- **Floating mini player** and a separate **floating lyrics window** that stay on top of other apps, system tray controls, keyboard shortcuts, Windows taskbar media buttons with progress, and an in-app Windows updater.
+- Built-in downloader (Radio Javan, Deezer, iTunes, smart open-web MP3 discovery, YouTube/SoundCloud/Bandcamp via an auto-managed `yt-dlp`, JioSaavn fallback, plus direct URLs) with automatic tags and artwork.
 - Full English and Persian (RTL) interface, 10 theme presets, album-art dynamic colors, OLED black, and 7 font pairings.
 
 ### Home, Playlists & Online Discovery
-- **Home**: Quick Picks 2-column grid, Right Now greeting card, jump-back shelves, daily mixes, mood mixes, smart mixes like **Hidden Gems**, **Rediscover**, and **No-Skip Flow**, an optional Release Radar section with a follow-artist picker, and optional Favorite Songs and Playlists shelves. Every section can be hidden or collapsed.
-- **Playlists & Library**: Search inside any playlist, pin favorite playlists with a heart icon, exclude or whitelist folders, filter short clips/system audio, and enable Private Session to pause history tracking.
-- **Personalized discovery**: Before you even search, the Download screen shows a **For You** feed built from the artists you actually listen to (searched on iTunes and Deezer), plus a Top Charts shelf. Tracks you already own are filtered out.
+- **Home**: Quick Picks 2-column grid, Right Now greeting card, jump-back shelves, daily mixes, mood mixes, Spotify-style **`This Is [Artist]`** and **`[Artist] Radio`** mixes (Android & desktop), smart mixes like **Hidden Gems**, **Rediscover**, and **No-Skip Flow**, an optional Release Radar section with a follow-artist picker, and optional Favorite Songs and Playlists shelves. Every section can be hidden or collapsed.
+- **Playlists & Library**: Custom local playlist covers with crop tool, Bing image search for artist photos, multi-select & bulk delete, searchable playlists, pinned favorites, folder exclude/whitelist, overhauled Artists list view, short-clip/system-audio filter, and Private Session.
+- **Personalized discovery**: Before you even search, the Download screen shows a **For You** feed built from the artists you actually listen to (searched on iTunes and Deezer), plus a Popular shelf with large square cover cards. Tracks you already own are filtered out.
 
 ### Downloads
-- Search and download tracks, albums, or playlists from Radio Javan, Deezer, Saavn, iTunes, YouTube, SoundCloud, and Bandcamp with automatic latency/VPN source routing and clear error messages that tell you what to do (switch VPN server, import cookies, update yt-dlp).
+- Search and download tracks, albums, or playlists from iTunes, Deezer, Radio Javan, **open-web MP3 discovery** (Bing RSS + DuckDuckGo HTML for Persian & English queries with ZWNJ/`ي`/`ك` normalization), YouTube, SoundCloud, Bandcamp, and JioSaavn fallback — with deduplicated results, audiobook filtering, automatic latency/VPN routing, nested online artist browsing, and YouTube Slowed+Reverb matching.
 - **Spotify playlist import**: Paste a public Spotify playlist or album link — no login — pick the tracks you're missing, and download them into a matching local playlist.
 - **In-app web browser**: Find a song on the web without leaving the app; direct audio files on a page are detected and queued as downloads.
 - Download history with status filters (Active / Failed / Saved / Cancelled), retry-all for failed items, `cookies.txt` support for YouTube, and cover detail sheets.
 
 ### Lyrics, Translation & Sharing
-- **Lyrics**: Reads embedded tags and local `.lrc` files (including word-level karaoke timing), or fetches synced/plain lyrics from LRCLIB, Genius, NetEase, Kugou, lyrics.ovh, or a custom HTTPS endpoint. Providers are searched in parallel and the first confident match wins; lyrics with the wrong duration are rejected. Includes a line-by-line LRC timestamp editor and timing offset controls.
+- **Lyrics**: Reads embedded tags and local `.lrc` files (including word-level karaoke timing), searches inside local and online lyrics, or fetches synced/plain lyrics from LRCLIB, Genius, NetEase, Kugou, lyrics.ovh, or a custom HTTPS endpoint. Providers are searched in parallel and the first confident match wins; lyrics with the wrong duration are rejected. Includes a line-by-line LRC timestamp editor and timing offset controls.
 - **On-device lyrics sync**: Turns plain, untimed lyrics into time-synced LRC using the lightweight [tinyasr](https://github.com/dkaraush/tinyasr) model (English + Persian) — entirely on the device, no audio uploaded. The model is downloaded from inside the app, and tracks with no lyrics at all can get a draft generated from the audio. Works on both Android and desktop.
 - **Community lyrics**: Optionally share your manually fixed lyrics anonymously so others can find them when the usual sources come up empty (on by default, can be turned off in Settings).
 - **Free bilingual translation**: Translates lyrics line-by-line and caches them locally without needing an API key, plus a gentle ambient pulse during long instrumental breaks.
@@ -96,7 +96,7 @@ Online tools like music search, lyrics lookup, lyrics translation, Release Radar
 - **Appearance**: Dynamic colors extracted from the playing album cover by default, plus 10 built-in presets, Material You, Pure Black OLED, custom accent/background wallpaper, and corner roundness options.
 - **Typography & Languages**: Full English and Persian (RTL) interface, Vazirmatn default font, paired font presets, and custom `.ttf` / `.otf` font import. Adapted for phones, foldables, and tablets.
 - **Backup & AI**: Single-file backup/restore (playlists, favorites, history, lyrics), M3U playlist import/export, and optional AI playlist generation (Gemini or any OpenAI-compatible API, off by default, key stored in Android KeyStore).
-- **Optional cloud account**: A passwordless account with a recovery code that keeps playlists, favorites, stats, and Mood/Vibe tags in sync across reinstalls and devices. No email required, no password stored.
+- **Optional cloud account**: Sign in with a username, optional email, and password (or recovery code) to keep playlists, favorites, listening stats, and Mood/Vibe tags in sync across reinstalls and devices. Redesigned Settings hub features a compact Profile Hero Card, Quick Controls, and color-coded sub-menus.
 
 > See [docs/FEATURES.md](docs/FEATURES.md) for the complete breakdown.
 

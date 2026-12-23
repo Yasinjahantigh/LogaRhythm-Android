@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -476,7 +477,22 @@ private fun FullPlayerBody(
     val mediaStoreConsent = rememberMediaStoreConsent()
 
     val coroutineScope = rememberCoroutineScope()
-    val artworkDragOffsetX = remember { Animatable(0f) }
+    val collapseOffsetY = remember { Animatable(0f) }
+    val collapseDragState = rememberDraggableState { delta ->
+        val next = (collapseOffsetY.value + delta).coerceAtLeast(0f)
+        coroutineScope.launch { collapseOffsetY.snapTo(next) }
+    }
+    val onCollapseDragStopped: suspend kotlinx.coroutines.CoroutineScope.(Float) -> Unit = { velocity ->
+        coroutineScope.launch {
+            if (collapseOffsetY.value > 180f || velocity > 900f) {
+                collapseOffsetY.animateTo(1200f, tween(170))
+                onCollapse()
+                collapseOffsetY.snapTo(0f)
+            } else {
+                collapseOffsetY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+            }
+        }
+    }
 
     if (showAudioOutputSheet) {
         AudioOutputPickerSheet(
@@ -829,7 +845,7 @@ private fun FullPlayerBody(
     val showFallbackOutputButton = uiVisibility.playerShowOutputButton && !uiVisibility.playerShowQuickActions
 
     // The middle of the screen: big artwork, or lyrics (with a compact song row in portrait).
-    val stage: @Composable (Modifier, Boolean) -> Unit = { stageModifier, compactIdentity ->
+    val stage: @Composable (Modifier, Boolean, Boolean) -> Unit = { stageModifier, compactIdentity, compactHeight ->
         Box(modifier = stageModifier) {
             androidx.compose.animation.AnimatedContent(
                 targetState = showLyrics,
@@ -856,7 +872,8 @@ private fun FullPlayerBody(
                                 } else null,
                                 artistPhotoUri = primaryArtistPhotoUri,
                                 showArtistBadge = uiVisibility.showArtistPortraitBadges,
-                                onOpenAboutArtist = { showAboutArtistSheet = true }
+                                onOpenAboutArtist = { showAboutArtistSheet = true },
+                                compact = compactHeight
                             )
                         }
                         if (isJamCoverLyricsMode) {
@@ -867,7 +884,7 @@ private fun FullPlayerBody(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
-                                    .padding(top = 4.dp, bottom = 8.dp)
+                                    .padding(top = 4.dp, bottom = if (compactHeight) 2.dp else 8.dp)
                             )
                         } else {
                             LyricsView(
@@ -879,7 +896,7 @@ private fun FullPlayerBody(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
-                                    .padding(top = 4.dp, bottom = 8.dp)
+                                    .padding(top = 4.dp, bottom = if (compactHeight) 2.dp else 8.dp)
                             )
                         }
                     }
@@ -923,6 +940,23 @@ private fun FullPlayerBody(
     Surface(
         modifier = modifier
             .fillMaxSize()
+            .graphicsLayer {
+                val dy = collapseOffsetY.value
+                translationY = dy
+                if (dy > 0f) {
+                    val frac = (dy / 900f).coerceIn(0f, 1f)
+                    val s = 1f - frac * 0.04f
+                    scaleX = s
+                    scaleY = s
+                    alpha = 1f - frac * 0.22f
+                }
+            }
+            .draggable(
+                orientation = Orientation.Vertical,
+                enabled = !showLyrics,
+                state = collapseDragState,
+                onDragStopped = onCollapseDragStopped
+            )
             .testTag("full_player_screen"),
         color = surfaceColor,
         contentColor = scheme.onSurface
@@ -937,6 +971,9 @@ private fun FullPlayerBody(
             BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 // Only use side-by-side layout when actually landscape; portrait tablets stay single-column.
                 val isLandscapeLayout = maxWidth > maxHeight && maxWidth >= 540.dp
+                val isCompactWidth = maxWidth < 380.dp
+                val isCompactHeight = maxHeight < 760.dp || (showLyrics && maxHeight < 860.dp)
+                val isCompactLayout = isCompactWidth || isCompactHeight
 
                 Column(
                     modifier = Modifier
@@ -944,10 +981,20 @@ private fun FullPlayerBody(
                         .widthIn(max = 1120.dp)
                         .statusBarsPadding()
                         .navigationBarsPadding()
-                        .padding(horizontal = if (isLandscapeLayout) 32.dp else 22.dp, vertical = 4.dp),
+                        .padding(horizontal = if (isLandscapeLayout) 32.dp else if (isCompactWidth) 16.dp else 22.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    FullPlayerHeader(
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .draggable(
+                                orientation = Orientation.Vertical,
+                                enabled = true,
+                                state = collapseDragState,
+                                onDragStopped = onCollapseDragStopped
+                            )
+                    ) {
+                        FullPlayerHeader(
                         isPlaying = isPlaying,
                         subtitle = albumText?.takeUnless {
                             it.equals(track?.artist.cleanMetaOrNull(), ignoreCase = true)
@@ -1007,6 +1054,7 @@ private fun FullPlayerBody(
                             { showSongMomentsSheet = true }
                         } else null
                     )
+                    }
 
                     JamPlayerLookaheadBanner(
                         syncState = syncState,
@@ -1093,7 +1141,7 @@ private fun FullPlayerBody(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(28.dp)
                         ) {
-                            stage(Modifier.weight(0.95f).fillMaxHeight(), false)
+                            stage(Modifier.weight(0.95f).fillMaxHeight(), false, true)
 
                             Column(
                                 modifier = Modifier
@@ -1168,10 +1216,10 @@ private fun FullPlayerBody(
                                 .widthIn(max = 580.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                        stage(Modifier.fillMaxWidth().weight(1f), true)
+                        stage(Modifier.fillMaxWidth().weight(1f), true, isCompactHeight)
 
                         if (!showLyrics) {
-                            Spacer(modifier = Modifier.height(14.dp))
+                            Spacer(modifier = Modifier.height(if (isCompactHeight) 8.dp else 14.dp))
                             TrackIdentityAndActions(
                                 track = track,
                                 isFavorite = isFavorite,
@@ -1238,7 +1286,8 @@ private fun FullPlayerBody(
                             onMomentPinClick = { ts ->
                                 previewedMoment = currentTrackMoments.minByOrNull { abs(it.timestampMs - ts) }
                             },
-                            modifier = Modifier.padding(top = 8.dp)
+                            compact = isCompactHeight,
+                            modifier = Modifier.padding(top = if (isCompactHeight) 2.dp else 8.dp)
                         )
 
                         FullPlayerControls(
@@ -1250,7 +1299,11 @@ private fun FullPlayerBody(
                             onNext = onPlayerNext,
                             onToggleShuffle = viewModel::toggleShuffle,
                             onCycleRepeat = viewModel::cycleRepeat,
-                            modifier = Modifier.padding(top = 6.dp, bottom = 14.dp)
+                            compact = isCompactLayout,
+                            modifier = Modifier.padding(
+                                top = if (isCompactHeight) 2.dp else 6.dp,
+                                bottom = if (isCompactHeight) 6.dp else 14.dp
+                            )
                         )
 
                         if (uiVisibility.playerShowQuickActions) {
@@ -1265,7 +1318,8 @@ private fun FullPlayerBody(
                                 onOpenAudioOutput = { showAudioOutputSheet = true },
                                 onOpenQueue = viewModel::openQueue,
                                 showOutputAction = uiVisibility.playerShowOutputButton,
-                                modifier = Modifier.padding(bottom = 6.dp)
+                                compact = isCompactHeight,
+                                modifier = Modifier.padding(bottom = if (isCompactHeight) 2.dp else 6.dp)
                             )
                         }
                         }
@@ -1336,6 +1390,28 @@ private fun LiveMomentPopupBanner(
 }
 
 @Composable
+private fun rememberConditionalPulseWave(
+    active: Boolean,
+    durationMs: Int,
+    label: String
+): State<Float> {
+    return if (active) {
+        val transition = rememberInfiniteTransition(label = label)
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "${label}_wave"
+        )
+    } else {
+        remember { mutableFloatStateOf(0f) }
+    }
+}
+
+@Composable
 private fun PlayerBackdrop(
     tintState: State<Color>,
     glow: Color,
@@ -1348,63 +1424,68 @@ private fun PlayerBackdrop(
         animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
         label = "backdrop_silence_mix"
     )
-    val breathTransition = rememberInfiniteTransition(label = "backdrop_silence_breath")
-    val breathWaveState = breathTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "backdrop_silence_wave"
+    val shouldAnimatePulse = silencePulseActive || pulseMixState.value > 0.01f
+    val breathWaveState = rememberConditionalPulseWave(
+        active = shouldAnimatePulse,
+        durationMs = 1900,
+        label = "backdrop_silence_breath"
     )
     Box(
         modifier = modifier
             .fillMaxSize()
-            .drawBehind {
-                val tint = tintState.value
-                val surfaceTint = Color(
-                    androidx.core.graphics.ColorUtils.blendARGB(
-                        surface.toArgb(),
-                        tint.toArgb(),
-                        0.14f
-                    )
+            .drawWithCache {
+                val glowBrush = Brush.radialGradient(
+                    colors = listOf(glow.copy(alpha = 0.08f), Color.Transparent),
+                    center = Offset(size.width * 0.85f, size.height * 0.82f),
+                    radius = size.maxDimension * 0.65f
                 )
-                drawRect(color = surfaceTint)
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(tint.copy(alpha = 0.48f), tint.copy(alpha = 0.18f), Color.Transparent),
-                        center = Offset(size.width * 0.5f, size.height * 0.22f),
-                        radius = size.maxDimension * 0.78f
-                    )
+                val surfaceScrim = Brush.verticalGradient(
+                    0f to surface.copy(alpha = 0.20f),
+                    0.48f to surface.copy(alpha = 0.68f),
+                    0.78f to surface.copy(alpha = 0.94f),
+                    1f to surface
                 )
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(glow.copy(alpha = 0.08f), Color.Transparent),
-                        center = Offset(size.width * 0.85f, size.height * 0.82f),
-                        radius = size.maxDimension * 0.65f
-                    )
-                )
-                val pulseMix = pulseMixState.value
-                if (pulseMix > 0.01f) {
-                    val silenceHalo = Brush.radialGradient(
-                        colors = listOf(tint.copy(alpha = 0.42f), glow.copy(alpha = 0.16f), Color.Transparent),
-                        center = Offset(size.width * 0.5f, size.height * 0.36f),
-                        radius = size.maxDimension * 0.72f
-                    )
-                    drawRect(
-                        brush = silenceHalo,
-                        alpha = (pulseMix * (0.35f + 0.65f * breathWaveState.value)).coerceIn(0f, 1f)
-                    )
+                var cachedTint: Color? = null
+                var cachedSurfaceTint: Color = surface
+                var cachedTintBrush: Brush? = null
+                var cachedSilenceHalo: Brush? = null
+
+                onDrawBehind {
+                    val tint = tintState.value
+                    if (cachedTint != tint) {
+                        cachedTint = tint
+                        cachedSurfaceTint = Color(
+                            androidx.core.graphics.ColorUtils.blendARGB(
+                                surface.toArgb(),
+                                tint.toArgb(),
+                                0.14f
+                            )
+                        )
+                        cachedTintBrush = Brush.radialGradient(
+                            colors = listOf(tint.copy(alpha = 0.48f), tint.copy(alpha = 0.18f), Color.Transparent),
+                            center = Offset(size.width * 0.5f, size.height * 0.22f),
+                            radius = size.maxDimension * 0.78f
+                        )
+                        cachedSilenceHalo = Brush.radialGradient(
+                            colors = listOf(tint.copy(alpha = 0.42f), glow.copy(alpha = 0.16f), Color.Transparent),
+                            center = Offset(size.width * 0.5f, size.height * 0.36f),
+                            radius = size.maxDimension * 0.72f
+                        )
+                    }
+                    drawRect(color = cachedSurfaceTint)
+                    cachedTintBrush?.let { drawRect(brush = it) }
+                    drawRect(brush = glowBrush)
+                    val pulseMix = pulseMixState.value
+                    if (pulseMix > 0.01f) {
+                        cachedSilenceHalo?.let { halo ->
+                            drawRect(
+                                brush = halo,
+                                alpha = (pulseMix * (0.35f + 0.65f * breathWaveState.value)).coerceIn(0f, 1f)
+                            )
+                        }
+                    }
+                    drawRect(brush = surfaceScrim)
                 }
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0f to surface.copy(alpha = 0.20f),
-                        0.48f to surface.copy(alpha = 0.68f),
-                        0.78f to surface.copy(alpha = 0.94f),
-                        1f to surface
-                    )
-                )
             }
     )
 }
@@ -1474,14 +1555,15 @@ private fun PlayerArtwork(
                     val clamped = if (target != null) proposed else 0f
                     scope.launch { dragX.snapTo(clamped) }
                 },
-                onDragStopped = {
+                onDragStopped = { velocity ->
                     scope.launch {
                         val distance = dragX.value
-                        val target = coverPeekTarget(distance, coverWidth, currentIndex, latestQueue.size, true)
+                        val target = coverPeekTarget(distance, coverWidth, currentIndex, latestQueue.size, true, velocity)
                         if (target != null) {
                             dragX.animateTo(if (distance > 0) coverWidth else -coverWidth, tween(170))
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             latestOnCommit(currentIndex, target)
+                            kotlinx.coroutines.delay(240L)
                             dragX.snapTo(0f)
                         } else {
                             dragX.animateTo(0f, spring())
@@ -1496,51 +1578,62 @@ private fun PlayerArtwork(
             animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing),
             label = "artwork_silence_mix"
         )
-        val haloTransition = rememberInfiniteTransition(label = "artwork_silence_halo")
-        val haloWaveState = haloTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1650, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "artwork_silence_wave"
+        val haloWaveState = rememberConditionalPulseWave(
+            active = silencePulseActive || haloMixState.value > 0.01f,
+            durationMs = 1650,
+            label = "artwork_silence_halo"
         )
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val pulseScale = 1f + haloMixState.value * (0.04f + 0.08f * haloWaveState.value)
+                    val mix = haloMixState.value
+                    val pulseScale = if (mix > 0.01f) {
+                        1f + mix * (0.04f + 0.08f * haloWaveState.value)
+                    } else 1f
                     scaleX = pulseScale
                     scaleY = pulseScale
                 }
-                .drawBehind {
-                    val glowColor = glowColorState.value
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                glowColor.copy(alpha = if (isPlaying) 0.34f else 0.16f),
-                                glowColor.copy(alpha = if (isPlaying) 0.12f else 0.04f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width / 2f, size.height / 2f),
-                            radius = size.maxDimension * 0.62f
-                        )
-                    )
-                    val haloMix = haloMixState.value
-                    if (haloMix > 0.01f) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
+                .drawWithCache {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    var cachedGlow: Color? = null
+                    var cachedPlaying: Boolean? = null
+                    var baseBrush: Brush? = null
+                    var haloBrush: Brush? = null
+                    onDrawBehind {
+                        val glowColor = glowColorState.value
+                        if (cachedGlow != glowColor || cachedPlaying != isPlaying) {
+                            cachedGlow = glowColor
+                            cachedPlaying = isPlaying
+                            baseBrush = Brush.radialGradient(
+                                colors = listOf(
+                                    glowColor.copy(alpha = if (isPlaying) 0.34f else 0.16f),
+                                    glowColor.copy(alpha = if (isPlaying) 0.12f else 0.04f),
+                                    Color.Transparent
+                                ),
+                                center = center,
+                                radius = size.maxDimension * 0.62f
+                            )
+                            haloBrush = Brush.radialGradient(
                                 colors = listOf(
                                     glowColor.copy(alpha = 0.45f),
                                     glowColor.copy(alpha = 0.18f),
                                     Color.Transparent
                                 ),
-                                center = Offset(size.width / 2f, size.height / 2f),
+                                center = center,
                                 radius = size.maxDimension * 0.68f
-                            ),
-                            alpha = (haloMix * (0.35f + 0.65f * haloWaveState.value)).coerceIn(0f, 1f)
-                        )
+                            )
+                        }
+                        baseBrush?.let { drawCircle(brush = it) }
+                        val haloMix = haloMixState.value
+                        if (haloMix > 0.01f) {
+                            haloBrush?.let {
+                                drawCircle(
+                                    brush = it,
+                                    alpha = (haloMix * (0.35f + 0.65f * haloWaveState.value)).coerceIn(0f, 1f)
+                                )
+                            }
+                        }
                     }
                 }
         )

@@ -11,6 +11,7 @@ import com.yasinjahantigh.logarhythm.data.download.metadata.MusicBrainzClient
 import com.yasinjahantigh.logarhythm.data.download.metadata.SpotifyImportResult
 import com.yasinjahantigh.logarhythm.data.download.metadata.SpotifyImportedPlaylist
 import com.yasinjahantigh.logarhythm.data.download.metadata.SpotifyPlaylistClient
+import com.yasinjahantigh.logarhythm.data.download.persian.PersianWebMusicClient
 import com.yasinjahantigh.logarhythm.data.download.radiojavan.RadioJavanClient
 import com.yasinjahantigh.logarhythm.data.download.radiojavan.RadioJavanDownloader
 import com.yasinjahantigh.logarhythm.data.download.saavn.SaavnClient
@@ -66,6 +67,7 @@ class DesktopDownloadManager(
     val deezerClient = DeezerClient(httpClient)
     val musicBrainzClient = MusicBrainzClient(httpClient)
     val radioJavanClient = RadioJavanClient(httpClient)
+    val persianWebClient = PersianWebMusicClient(httpClient)
     val saavnClient = SaavnClient(httpClient)
     val sourceRouter = DownloadSourceRouter(httpClient)
 
@@ -73,6 +75,7 @@ class DesktopDownloadManager(
         ytDlp = ytDlpManager,
         saavn = saavnClient,
         radioJavan = radioJavanClient,
+        persianWeb = persianWebClient,
         deezer = deezerClient,
         itunes = itunesClient,
         sourceRouter = sourceRouter
@@ -172,6 +175,23 @@ class DesktopDownloadManager(
     }
 
     fun enqueue(result: DownloadSearchResult): String {
+        val activeOrSaved = setOf(
+            DownloadStatus.QUEUED,
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.SAVING,
+            DownloadStatus.SAVED
+        )
+        val normTitle = result.title.trim().lowercase()
+        val normArtist = result.artist.trim().lowercase()
+        val existing = database.downloads.value.firstOrNull { item ->
+            item.status in activeOrSaved && (
+                (result.url.isNotBlank() && item.sourceUrl == result.url) ||
+                    (normTitle.isNotEmpty() && item.title.trim().lowercase() == normTitle &&
+                        item.artist.trim().lowercase() == normArtist)
+                )
+        }
+        if (existing != null) return existing.id
+
         val id = "dl_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val now = System.currentTimeMillis()
         val item = DownloadItem(
@@ -394,6 +414,12 @@ class DesktopDownloadManager(
                 val f = directWebDownloader.download(item.sourceUrl, item.id, workspace, onProgress)
                 return f to false
             }
+            DownloadSource.PERSIAN_WEB -> {
+                val pw = runCatching {
+                    directWebDownloader.download(item.sourceUrl, item.id, workspace, onProgress)
+                }.getOrNull()
+                if (pw != null) return pw to false
+            }
             DownloadSource.RADIOJAVAN -> {
                 val rj = runCatching {
                     radioJavanDownloader.download(item.videoId, item.sourceUrl, item.id, workspace, onProgress)
@@ -439,6 +465,31 @@ class DesktopDownloadManager(
                 if (best != null) {
                     val f = runCatching {
                         radioJavanDownloader.download(best.id, best.url, item.id, workspace, onProgress)
+                    }.getOrNull()
+                    if (f != null) return f to (item.source != DownloadSource.DEEZER && item.source != DownloadSource.ITUNES)
+                }
+            } else if (src == DownloadSource.PERSIAN_WEB) {
+                val cands = runCatching { persianWebClient.search(query, 8) }.getOrDefault(emptyList())
+                val tNorm = item.title.lowercase().split(Regex("[^a-z0-9\u0600-\u06FF]+")).filter { it.length >= 2 }
+                val best = DownloadSafetyVerifier.findBestMatch(
+                    expectedSource = item.source,
+                    expectedTrackId = item.videoId,
+                    expectedTitle = item.title,
+                    expectedArtist = item.artist,
+                    expectedDurationMs = item.durationMs,
+                    candidates = cands,
+                    candidateSource = DownloadSource.PERSIAN_WEB,
+                    trackIdExtractor = { it.id },
+                    titleExtractor = { it.title },
+                    artistExtractor = { it.artist },
+                    durationExtractor = { it.durationMs }
+                ) ?: cands.firstOrNull { cand ->
+                    val hay = (cand.title + " " + cand.artist + " " + cand.url).lowercase()
+                    tNorm.isNotEmpty() && tNorm.all { hay.contains(it) }
+                }
+                if (best != null) {
+                    val f = runCatching {
+                        directWebDownloader.download(best.url, item.id, workspace, onProgress)
                     }.getOrNull()
                     if (f != null) return f to (item.source != DownloadSource.DEEZER && item.source != DownloadSource.ITUNES)
                 }

@@ -3,6 +3,7 @@ package com.yasinjahantigh.logarhythm.feature.queue
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,19 +80,17 @@ import com.yasinjahantigh.logarhythm.feature.player.PlayerViewModel
 import com.yasinjahantigh.logarhythm.feature.playlist.CreatePlaylistDialog
 import com.yasinjahantigh.logarhythm.feature.playlist.PlaylistViewModel
 import com.yasinjahantigh.logarhythm.ui.components.formatCount
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Live state of one free-drag reorder gesture. The queue is not mutated until drop, so item
- * keys stay stable for the whole drag.
+ * Live structural state of one free-drag reorder gesture. Per-pixel offsets live in separate
+ * [mutableFloatStateOf] holders so dragging never recomposes every visible row.
  */
 private data class QueueDrag(
     val fromIndex: Int,
-    val targetIndex: Int,
-    val totalDy: Float,
-    /** Finger Y in LazyColumn viewport coords; null when coordinates aren't available yet. */
-    val fingerY: Float?
+    val targetIndex: Int
 )
 
 /**
@@ -108,6 +108,7 @@ fun QueueScreen(
     BackHandler(onBack = onNavigateBack)
 
     val queue by viewModel.queue.collectAsStateWithLifecycle()
+    val queueIndex by viewModel.queueIndex.collectAsStateWithLifecycle()
     val savedQueues by viewModel.savedQueues.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
@@ -224,9 +225,13 @@ fun QueueScreen(
         )
     }
 
-    val currentIndex = remember(queue, currentTrack?.id) {
-        val id = currentTrack?.id ?: return@remember -1
-        queue.indexOfFirst { it.id == id }
+    val currentIndex = remember(queue, queueIndex, currentTrack?.id) {
+        if (queueIndex in queue.indices) {
+            queueIndex
+        } else {
+            val id = currentTrack?.id ?: return@remember -1
+            queue.indexOfFirst { it.id == id }
+        }
     }
 
     // Open on the current song (one item of "played" context above it), once per queue screen.
@@ -237,9 +242,13 @@ fun QueueScreen(
     // ---- free-drag reorder ------------------------------------------------------------
     var listCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var drag by remember { mutableStateOf<QueueDrag?>(null) }
+    val dragTotalDy = remember { mutableFloatStateOf(0f) }
+    val dragFingerY = remember { mutableFloatStateOf(-1f) }
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val estRowPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val autoScrollEdgePx = remember(density) { with(density) { 72.dp.toPx() } }
+    val autoScrollMaxStepPx = remember(density) { with(density) { 14.dp.toPx() } }
 
     /** Precise target: which visible row is under the finger (handles variable row heights). */
     fun indexAtViewportY(y: Float): Int {
@@ -247,6 +256,44 @@ fun QueueScreen(
         if (visible.isEmpty()) return -1
         return visible.firstOrNull { y >= it.offset && y <= it.offset + it.size }?.index
             ?: if (y < visible.first().offset) visible.first().index else visible.last().index
+    }
+
+    // Smooth edge auto-scroll when dragging near the top or bottom of the queue viewport.
+    LaunchedEffect(drag?.fromIndex) {
+        if (drag == null) return@LaunchedEffect
+        while (drag != null) {
+            val finger = dragFingerY.floatValue
+            val info = listState.layoutInfo
+            val viewportHeight = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
+            if (finger >= 0f && viewportHeight > autoScrollEdgePx * 2f) {
+                val delta = when {
+                    finger < autoScrollEdgePx -> {
+                        val factor = ((autoScrollEdgePx - finger) / autoScrollEdgePx).coerceIn(0f, 1f)
+                        -autoScrollMaxStepPx * factor
+                    }
+                    finger > viewportHeight - autoScrollEdgePx -> {
+                        val factor = ((finger - (viewportHeight - autoScrollEdgePx)) / autoScrollEdgePx).coerceIn(0f, 1f)
+                        autoScrollMaxStepPx * factor
+                    }
+                    else -> 0f
+                }
+                if (delta != 0f) {
+                    val consumed = listState.scrollBy(delta)
+                    if (consumed != 0f) {
+                        val d = drag ?: break
+                        val minTarget = currentIndex.coerceAtLeast(0)
+                        val target = indexAtViewportY(finger)
+                            .takeIf { it >= 0 }
+                            ?.coerceIn(minTarget, queue.size - 1)
+                        if (target != null && target != d.targetIndex) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            drag = d.copy(targetIndex = target)
+                        }
+                    }
+                }
+            }
+            delay(16L)
+        }
     }
 
     Scaffold(
@@ -469,24 +516,26 @@ fun QueueScreen(
                                     isPlayed = currentIndex >= 0 && index < currentIndex,
                                     index = index,
                                     isDragging = activeDrag?.fromIndex == index,
-                                    dragTranslationY = if (activeDrag?.fromIndex == index) {
-                                        activeDrag.totalDy
-                                    } else 0f,
+                                    dragTranslationYProvider = { dragTotalDy.floatValue },
                                     toViewportY = { windowY ->
                                         windowY - (listCoords?.positionInWindow()?.y ?: 0f)
                                     },
                                     onDragStart = { from, fingerY ->
+                                        dragTotalDy.floatValue = 0f
+                                        dragFingerY.floatValue = fingerY ?: -1f
                                         drag = QueueDrag(
                                             fromIndex = from,
-                                            targetIndex = from,
-                                            totalDy = 0f,
-                                            fingerY = fingerY
+                                            targetIndex = from
                                         )
                                     },
                                     onDragDelta = { dy ->
                                         val d = drag ?: return@QueueItem
-                                        val total = d.totalDy + dy
-                                        val finger = d.fingerY?.plus(dy)
+                                        val total = dragTotalDy.floatValue + dy
+                                        dragTotalDy.floatValue = total
+                                        val prevFinger = dragFingerY.floatValue
+                                        val finger = if (prevFinger >= 0f) {
+                                            (prevFinger + dy).also { dragFingerY.floatValue = it }
+                                        } else null
                                         // History is immutable, so drops can never land inside it.
                                         val minTarget = currentIndex.coerceAtLeast(0)
                                         val target = if (finger != null) {
@@ -500,16 +549,14 @@ fun QueueScreen(
                                         } ?: d.targetIndex
                                         if (target != d.targetIndex) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            drag = d.copy(targetIndex = target)
                                         }
-                                        drag = d.copy(
-                                            totalDy = total,
-                                            fingerY = finger,
-                                            targetIndex = target
-                                        )
                                     },
                                     onDragEnd = { commit ->
                                         val d = drag
                                         drag = null
+                                        dragTotalDy.floatValue = 0f
+                                        dragFingerY.floatValue = -1f
                                         if (commit && d != null && d.targetIndex != d.fromIndex) {
                                             viewModel.moveQueueItem(d.fromIndex, d.targetIndex)
                                         }

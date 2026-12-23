@@ -26,10 +26,42 @@ val jfxClassifier = when {
 }
 val javafxVersion = libs.versions.javafx.get()
 val tinyAsrNativeResources = layout.buildDirectory.dir("tinyasr/native")
+val osArch = System.getProperty("os.arch").lowercase()
+val tinyAsrPlatform = when {
+    osName.contains("win") -> "windows"
+    osName.contains("mac") -> "macos"
+    else -> "linux"
+}
+val tinyAsrNativeSubpath = when {
+    osName.contains("win") -> "win32-x86-64/tinyasr.dll"
+    osName.contains("mac") && (osArch.contains("aarch64") || osArch.contains("arm64")) -> "darwin-aarch64/libtinyasr.dylib"
+    osName.contains("mac") -> "darwin-x86-64/libtinyasr.dylib"
+    else -> "linux-x86-64/libtinyasr.so"
+}
 
 sourceSets {
     named("main") {
         resources.srcDir(tinyAsrNativeResources)
+    }
+}
+
+tasks.named("processResources") {
+    val nativeDir = tinyAsrNativeResources
+    val subpath = tinyAsrNativeSubpath
+    val platformName = tinyAsrPlatform
+    val requireNative = (project.findProperty("requireTinyAsrNative") as? String)?.toBooleanStrictOrNull() == true
+    doLast {
+        val nativeLib = nativeDir.get().file(subpath).asFile
+        if (!nativeLib.isFile) {
+            val message = "TinyASR native library not found at ${nativeLib.absolutePath}. " +
+                "On-device lyrics sync will be disabled in this desktop build until you run " +
+                "`node .github/scripts/build_tinyasr.mjs $platformName` (requires Rust)."
+            if (requireNative) {
+                throw GradleException(message)
+            } else {
+                logger.warn("WARNING: $message")
+            }
+        }
     }
 }
 

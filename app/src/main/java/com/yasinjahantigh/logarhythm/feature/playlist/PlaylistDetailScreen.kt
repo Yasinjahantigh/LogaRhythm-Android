@@ -1,6 +1,12 @@
 package com.yasinjahantigh.logarhythm.feature.playlist
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import com.yasinjahantigh.logarhythm.feature.editor.CoverBitmap
+import com.yasinjahantigh.logarhythm.feature.editor.CoverCropDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -95,6 +102,7 @@ fun PlaylistDetailScreen(
     val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
     val allPlaylists by viewModel.allPlaylists.collectAsStateWithLifecycle()
     val isFavorite by viewModel.isFavorite.collectAsStateWithLifecycle()
+    val customCoverUri by viewModel.customCoverUri.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -106,6 +114,18 @@ fun PlaylistDetailScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
     var showAddTracksSheet by remember { mutableStateOf(false) }
+    var pickedCoverBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    val coverPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val decoded = CoverBitmap.decode(context, uri)
+            if (decoded != null && !decoded.isRecycled) {
+                pickedCoverBitmap = decoded
+            }
+        }
+    }
     var selectedTrackForMenu by remember { mutableStateOf<Track?>(null) }
     var tracksForAddToPlaylist by remember { mutableStateOf<List<Track>?>(null) }
     var selectionMode by remember { mutableStateOf(false) }
@@ -113,10 +133,12 @@ fun PlaylistDetailScreen(
     var showFilterBar by remember { mutableStateOf(false) }
     var filterQuery by remember { mutableStateOf("") }
     val filteredTracks = remember(tracks, filterQuery) {
-        val q = filterQuery.trim().lowercase()
+        val q = com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(filterQuery).lowercase()
         if (q.isEmpty()) tracks
         else tracks.filter {
-            it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) || it.album.lowercase().contains(q)
+            com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(it.title).lowercase().contains(q) ||
+                com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(it.artist).lowercase().contains(q) ||
+                com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(it.album).lowercase().contains(q)
         }
     }
     val selectedTracks = remember(tracks, selectedTrackIds) { tracks.filter { it.id in selectedTrackIds } }
@@ -147,6 +169,18 @@ fun PlaylistDetailScreen(
 
     val isBuiltIn = playlist?.isBuiltIn ?: false
     val displayName = if (isBuiltIn) stringResource(R.string.playlist_favorites) else (playlist?.name.orEmpty())
+
+    val cropCoverTarget = pickedCoverBitmap?.takeUnless { it.isRecycled }
+    if (cropCoverTarget != null) {
+        CoverCropDialog(
+            bitmap = cropCoverTarget,
+            onConfirm = { bytes ->
+                pickedCoverBitmap = null
+                viewModel.setCustomCoverBytes(bytes)
+            },
+            onDismiss = { pickedCoverBitmap = null }
+        )
+    }
 
     if (showRenameDialog) {
         RenamePlaylistDialog(
@@ -338,7 +372,7 @@ fun PlaylistDetailScreen(
                             title = displayName,
                             meta = stringResource(R.string.playlist_track_count, tracks.size) +
                                 " • " + totalDurationText,
-                            artworkUri = tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                            artworkUri = customCoverUri ?: tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
                             icon = if (isBuiltIn) Icons.Default.Favorite else Icons.AutoMirrored.Filled.QueueMusic,
                             onBack = onNavigateBack,
                             onPlay = viewModel::playAll,
@@ -357,6 +391,17 @@ fun PlaylistDetailScreen(
                                             imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
                                             contentDescription = stringResource(R.string.playlist_add_songs)
                                         )
+                                    }
+                                    if (tracks.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = { selectionMode = true },
+                                            modifier = Modifier.testTag("playlist_select_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Checklist,
+                                                contentDescription = stringResource(R.string.selection_enter)
+                                            )
+                                        }
                                     }
                                     IconButton(
                                         onClick = {
@@ -395,6 +440,24 @@ fun PlaylistDetailScreen(
                                                 Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.cd_playlist_menu))
                                             }
                                             DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.playlist_change_cover)) },
+                                                    onClick = {
+                                                        showMenu = false
+                                                        coverPicker.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                        )
+                                                    }
+                                                )
+                                                if (customCoverUri != null) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.playlist_remove_cover)) },
+                                                        onClick = {
+                                                            showMenu = false
+                                                            viewModel.clearCustomCover()
+                                                        }
+                                                    )
+                                                }
                                                 DropdownMenuItem(
                                                     text = { Text(stringResource(R.string.btn_rename)) },
                                                     onClick = { showMenu = false; showRenameDialog = true }
@@ -573,12 +636,12 @@ private fun AddTracksToPlaylistSheet(
 
     val candidateTracks = remember(allTracks, existingTrackIds, searchQuery) {
         val base = allTracks.filter { it.id !in existingTrackIds }
-        val q = searchQuery.trim().lowercase()
+        val q = com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(searchQuery).lowercase()
         if (q.isEmpty()) base
         else base.filter {
-            it.title.lowercase().contains(q) ||
-                it.artist.lowercase().contains(q) ||
-                it.album.lowercase().contains(q)
+            com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(it.title).lowercase().contains(q) ||
+                com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(it.artist).lowercase().contains(q) ||
+                com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(it.album).lowercase().contains(q)
         }
     }
 

@@ -97,6 +97,7 @@ fun RowScope.FullPlayerLeftPanel(
     onToggleShuffle: () -> Unit,
     onToggleFavorite: () -> Unit,
     onSetVolume: (Float) -> Unit,
+    onToggleMute: (() -> Unit)? = null,
     onSetPlaybackSpeed: (Float) -> Unit
 ) {
     Column(
@@ -205,6 +206,8 @@ fun RowScope.FullPlayerLeftPanel(
 
         WaveformPositionHost(
             trackKey = activeTitle ?: "none",
+            filePath = if (!isRemoteConnect) effectiveFavoriteTrack?.filePath else null,
+            waveformCacheDir = java.io.File(container.paths.dataDir, "waveforms"),
             positionProvider = positionProvider,
             durationMs = activeDurationMs,
             enabled = activeTitle != null,
@@ -344,7 +347,10 @@ fun RowScope.FullPlayerLeftPanel(
                 ) {
                     DesktopTooltip(text = "${strings.volume}: ${(volume * 100f).roundToInt()}%") {
                         IconButton(
-                            onClick = { onSetVolume(if (volume > 0.01f) 0f else 0.85f) },
+                            onClick = {
+                                if (onToggleMute != null) onToggleMute()
+                                else onSetVolume(if (volume > 0.01f) 0f else 0.85f)
+                            },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
@@ -370,6 +376,8 @@ fun RowScope.FullPlayerLeftPanel(
 @Composable
 private fun WaveformPositionHost(
     trackKey: String,
+    filePath: String?,
+    waveformCacheDir: java.io.File,
     positionProvider: () -> Long,
     durationMs: Long,
     enabled: Boolean,
@@ -382,6 +390,8 @@ private fun WaveformPositionHost(
         onSeek = onSeek,
         enabled = enabled,
         barHeight = 46.dp,
+        filePath = filePath,
+        waveformCacheDir = waveformCacheDir,
         modifier = Modifier.fillMaxWidth().widthIn(max = 440.dp)
     )
 }

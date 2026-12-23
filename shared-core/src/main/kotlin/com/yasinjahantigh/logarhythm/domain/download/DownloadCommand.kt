@@ -44,8 +44,9 @@ object DownloadCommand {
         add("--buffer-size" to "64k")
         add("--http-chunk-size" to "10M")
         add("--concurrent-fragments" to "4")
+        add("--geo-bypass" to null)
         if (!useDefaultClients) {
-            add("--extractor-args" to "youtube:player_client=android_vr,android,ios")
+            add("--extractor-args" to "youtube:player_client=android_vr,ios,web")
         }
         add("--paths" to workspace.absolutePath)
         add("--output" to "$videoId.%(ext)s")

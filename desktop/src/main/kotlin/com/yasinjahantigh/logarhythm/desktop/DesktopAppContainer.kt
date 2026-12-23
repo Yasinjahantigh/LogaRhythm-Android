@@ -116,7 +116,9 @@ class DesktopAppContainer : Closeable {
 
     val scanner = DesktopAudioScanner(paths)
     val audioBackend = HybridDesktopAudioEngine()
-    val playbackController = DesktopPlaybackController(audioBackend, database, settingsStore)
+    val playbackController = DesktopPlaybackController(audioBackend, database, settingsStore).also { controller ->
+        controller.restoreSavedQueue(database.tracks.value)
+    }
 
     val syncApiClient: SyncApiClient by lazy {
         SyncApiClient(
@@ -161,6 +163,7 @@ class DesktopAppContainer : Closeable {
                 override fun isAvailable(): Boolean = DesktopTinyAsrBinding.isAvailable()
                 override fun provide(): NativeTinyAsr? =
                     if (DesktopTinyAsrBinding.isAvailable()) DesktopTinyAsrBinding() else null
+                override fun loadError(): String? = DesktopTinyAsrBinding.getLoadError()
             }
         )
     }
@@ -376,17 +379,25 @@ scope.launch {
                 _isScanning.value = true
                 try {
                     val cfg = settingsStore.current
+                    val ignoreCase = com.yasinjahantigh.logarhythm.desktop.data.DesktopPaths.isWindows()
+                    val existingTracksByPath = database.tracks.value.associateBy { track ->
+                        val raw = track.filePath.ifBlank { return@associateBy "" }
+                        val canonical = runCatching { File(raw).canonicalPath }.getOrElse { raw }
+                        if (ignoreCase) canonical.lowercase() else canonical
+                    }.filterKeys { it.isNotEmpty() }
                     val result = scanner.scanFolders(
                         folders = cfg.musicFolders,
                         downloadDirectory = cfg.downloadDirectory,
                         excludedFolders = cfg.excludedFolders.toSet(),
                         folderWhitelistMode = cfg.folderWhitelistMode,
                         whitelistedFolders = cfg.whitelistedFolders.toSet(),
-                        minTrackDurationSec = cfg.minTrackDurationSec
+                        minTrackDurationSec = cfg.minTrackDurationSec,
+                        existingTracksByPath = existingTracksByPath
                     )
                     withContext(Dispatchers.IO) {
                         database.replaceScannedTracks(result.records, result.unavailableRoots)
                     }
+                    playbackController.restoreSavedQueue(database.tracks.value)
                     completionMessage?.let { msgBuilder ->
                         showSnack(msgBuilder(result.records.size))
                     }

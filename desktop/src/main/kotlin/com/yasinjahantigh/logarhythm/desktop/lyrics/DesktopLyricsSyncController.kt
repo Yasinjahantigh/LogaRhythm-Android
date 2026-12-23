@@ -2,6 +2,7 @@ package com.yasinjahantigh.logarhythm.desktop.lyrics
 
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopDatabase
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsDraftResult
+import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncErrors
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncManager
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsSyncResult
 import com.yasinjahantigh.logarhythm.domain.model.Track
@@ -106,7 +107,7 @@ class DesktopLyricsSyncController(
         ) {
             is LyricsSyncResult.Success -> {
                 if (result.lrcContent.isBlank()) {
-                    _state.value = _state.value.copy(message = "No lyric lines could be aligned with the audio.")
+                    _state.value = _state.value.copy(message = "no_alignment")
                     return false
                 }
                 withContext(Dispatchers.IO) {
@@ -120,10 +121,13 @@ class DesktopLyricsSyncController(
                 }
                 onLyricsSaved(track)
                 onLyricsShareable(track, result.lrcContent, true)
+                if (result.approximate) {
+                    _state.value = _state.value.copy(message = "approximate_saved")
+                }
                 true
             }
             is LyricsSyncResult.Failure -> {
-                _state.value = _state.value.copy(message = result.error)
+                _state.value = _state.value.copy(message = syncFailureMessage(result.error))
                 false
             }
         }
@@ -189,7 +193,7 @@ class DesktopLyricsSyncController(
                     true
                 }
                 is LyricsDraftResult.Failure -> {
-                    _state.value = _state.value.copy(message = result.error)
+                    _state.value = _state.value.copy(message = syncFailureMessage(result.error))
                     false
                 }
             }
@@ -198,6 +202,14 @@ class DesktopLyricsSyncController(
 
     fun consumeMessage() {
         _state.value = _state.value.copy(message = null)
+    }
+
+    private fun syncFailureMessage(error: String): String = when (error) {
+        LyricsSyncErrors.NO_TEXT -> "no_text"
+        LyricsSyncErrors.DECODE_FAILED -> "decode_failed"
+        LyricsSyncErrors.NO_ALIGNMENT -> "no_alignment"
+        LyricsSyncErrors.LOW_CONFIDENCE -> "low_confidence"
+        else -> error
     }
 
     private suspend fun runSync(block: suspend () -> Boolean): Boolean {

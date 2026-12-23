@@ -327,6 +327,8 @@ dependencies {
   testImplementation(libs.robolectric)
   testImplementation(libs.mockwebserver)
   testImplementation(libs.org.json)
+  testImplementation("androidx.compose.ui:ui-test-junit4")
 
   debugImplementation(libs.androidx.compose.ui.tooling)
+  debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

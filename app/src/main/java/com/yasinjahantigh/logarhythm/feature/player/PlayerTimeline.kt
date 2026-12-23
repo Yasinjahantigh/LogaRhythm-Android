@@ -96,7 +96,8 @@ fun PlaybackTimeline(
     showSeekButtons: Boolean = true,
     useWaveform: Boolean = true,
     momentTimestampsMs: List<Long> = emptyList(),
-    onMomentPinClick: ((Long) -> Unit)? = null
+    onMomentPinClick: ((Long) -> Unit)? = null,
+    compact: Boolean = false
 ) {
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         val duration = durationMs.coerceAtLeast(1L)
@@ -136,7 +137,8 @@ fun PlaybackTimeline(
                     onMomentPinClick = onMomentPinClick,
                     description = description,
                     onDragFractionChange = { dragFraction = it },
-                    onSeek = currentOnSeek
+                    onSeek = currentOnSeek,
+                    compact = compact
                 )
             } else {
                 SliderScrubber(
@@ -269,7 +271,8 @@ private fun WaveformScrubber(
     onMomentPinClick: ((Long) -> Unit)?,
     description: String,
     onDragFractionChange: (Float?) -> Unit,
-    onSeek: (Long) -> Unit
+    onSeek: (Long) -> Unit,
+    compact: Boolean = false
 ) {
     val haptic = LocalHapticFeedback.current
     val currentOnSeek by rememberUpdatedState(onSeek)
@@ -280,7 +283,7 @@ private fun WaveformScrubber(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(if (compact) 34.dp else 44.dp)
             .testTag("player_seek_bar")
             .semantics {
                 contentDescription = description

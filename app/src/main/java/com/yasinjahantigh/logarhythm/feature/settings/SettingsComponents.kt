@@ -28,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,11 +36,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
+/** Optional category accent color propagated down to Settings sub-menu headers and icon tiles. */
+val LocalSettingsAccentColor = compositionLocalOf<Color?> { null }
 
 /** A titled card that holds a handful of related settings rows. */
 @Composable
@@ -53,7 +58,7 @@ fun SettingsGroup(
             text = title,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary,
+            color = LocalSettingsAccentColor.current ?: MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(start = 12.dp, top = 20.dp, bottom = 8.dp)
         )
         Surface(
@@ -67,22 +72,27 @@ fun SettingsGroup(
     }
 }
 
-/** Subtle tinted icon tile so 20+ settings rows stay calm and scannable. */
+/** Subtle tinted icon tile so 20+ settings rows stay calm, color-coded, and scannable. */
 @Composable
-fun SettingsIconTile(icon: ImageVector, enabled: Boolean = true) {
+fun SettingsIconTile(
+    icon: ImageVector,
+    enabled: Boolean = true,
+    accentColor: Color? = null
+) {
     val alpha = if (enabled) 1f else 0.38f
+    val tint = accentColor ?: LocalSettingsAccentColor.current ?: MaterialTheme.colorScheme.primary
     Box(
         modifier = Modifier
-            .size(38.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f * alpha)),
+            .size(40.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(tint.copy(alpha = 0.14f * alpha)),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary.copy(alpha = alpha),
-            modifier = Modifier.size(20.dp)
+            tint = tint.copy(alpha = alpha),
+            modifier = Modifier.size(21.dp)
         )
     }
 }

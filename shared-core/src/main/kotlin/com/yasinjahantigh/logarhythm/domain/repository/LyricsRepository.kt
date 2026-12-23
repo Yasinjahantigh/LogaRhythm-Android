@@ -6,6 +6,19 @@ import com.yasinjahantigh.logarhythm.domain.model.LyricsCandidate
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import kotlinx.coroutines.flow.Flow
 
+data class LyricSearchMatch(
+    val track: Track,
+    val matchedLine: String,
+    val timestampMs: Long? = null
+)
+
+data class OnlineLyricSearchHit(
+    val title: String,
+    val artist: String,
+    val matchedLine: String,
+    val sourceName: String
+)
+
 interface LyricsRepository {
     fun getLyrics(track: Track): Flow<Lyrics?>
     suspend fun loadLyrics(track: Track): Lyrics?
@@ -50,4 +63,12 @@ interface LyricsRepository {
     suspend fun setOffset(trackId: String, offsetMs: Long)
     /** Ids of songs whose lyrics the user hid; they can be restored with [resetLyricsToDefault]. */
     fun getHiddenTrackIds(): Flow<List<String>>
+
+    /** Searches locally cached lyrics and companion `.lrc` files for a snippet. */
+    suspend fun searchTracksByLyrics(query: String, allTracks: List<Track>, limit: Int = 25): List<LyricSearchMatch> =
+        emptyList()
+
+    /** Searches online lyrics providers (LRCLIB) by lyric snippet to discover songs. */
+    suspend fun searchOnlineByLyrics(query: String, limit: Int = 10): List<OnlineLyricSearchHit> =
+        emptyList()
 }

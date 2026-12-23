@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -111,16 +112,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
@@ -545,6 +551,9 @@ fun DesktopTrackRow(
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     var menuExpanded by remember { mutableStateOf(false) }
+    var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
+    var rowSize by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
 
     val rowBg by animateColorAsState(
         when {
@@ -557,14 +566,26 @@ fun DesktopTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .onSizeChanged { rowSize = it }
             .clip(MaterialTheme.shapes.small)
             .background(rowBg)
             .hoverable(interactionSource)
+            .pointerHoverIcon(PointerIcon.Hand)
             .pointerInput(track.id) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
                         if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                            val pos = event.changes.firstOrNull()?.position
+                            event.changes.forEach { it.consume() }
+                            menuOffset = if (pos != null && rowSize.width > 0) {
+                                with(density) {
+                                    val anchorLeftPx = rowSize.width - 48.dp.toPx()
+                                    DpOffset((pos.x - anchorLeftPx).toDp(), (pos.y - rowSize.height).toDp())
+                                }
+                            } else {
+                                DpOffset.Zero
+                            }
                             menuExpanded = true
                         }
                     }
@@ -679,7 +700,10 @@ fun DesktopTrackRow(
 
         Box {
             IconButton(
-                onClick = { menuExpanded = true },
+                onClick = {
+                    menuOffset = DpOffset.Zero
+                    menuExpanded = true
+                },
                 modifier = Modifier.size(36.dp)
             ) {
                 Icon(
@@ -698,6 +722,7 @@ fun DesktopTrackRow(
                 }
                 DropdownMenu(
                     expanded = true,
+                    offset = menuOffset,
                     onDismissRequest = { menuExpanded = false }
                 ) {
                     DropdownMenuItem(
@@ -822,6 +847,7 @@ fun DesktopMiniPlayer(
     onSeek: (Long) -> Unit,
     onSeekRelative: (Long) -> Unit,
     onVolumeChange: (Float) -> Unit,
+    onToggleMute: (() -> Unit)? = null,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onOpenFullPlayer: () -> Unit,
@@ -1165,7 +1191,9 @@ fun DesktopMiniPlayer(
                             }
                         }
                         DesktopTooltip(text = if (activeIsPlaying) "${strings.pause} (Space)" else "${strings.play} (Space)") {
-                            FilledIconButton(
+                            val btnColor = if (isControllingRemote) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                            val iconTint = if (isControllingRemote) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary
+                            Surface(
                                 onClick = {
                                     if (isControllingRemote) {
                                         onSendRemoteCommand(
@@ -1178,16 +1206,23 @@ fun DesktopMiniPlayer(
                                     }
                                 },
                                 enabled = hasActiveMedia,
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = if (isControllingRemote) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                                    contentColor = if (isControllingRemote) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary
-                                ),
+                                shape = CircleShape,
+                                color = if (hasActiveMedia) btnColor else btnColor.copy(alpha = 0.38f),
+                                contentColor = if (hasActiveMedia) iconTint else iconTint.copy(alpha = 0.6f),
                                 modifier = Modifier.size(44.dp).testTag("mini_play_pause_btn")
                             ) {
-                                Icon(
-                                    imageVector = if (activeIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    contentDescription = if (activeIsPlaying) strings.pause else strings.play
-                                )
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (activeIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = if (activeIsPlaying) strings.pause else strings.play,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .offset(x = if (activeIsPlaying) 0.dp else 1.dp)
+                                    )
+                                }
                             }
                         }
                         if (showSeekButtons) {
@@ -1403,7 +1438,10 @@ fun DesktopMiniPlayer(
                     ) {
                         DesktopTooltip(text = "${strings.volume}: ${(volume * 100f).roundToInt()}% (Ctrl+M)") {
                             IconButton(
-                                onClick = { onVolumeChange(if (volume > 0.01f) 0f else 0.85f) },
+                                onClick = {
+                                    if (onToggleMute != null) onToggleMute()
+                                    else onVolumeChange(if (volume > 0.01f) 0f else 0.85f)
+                                },
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(

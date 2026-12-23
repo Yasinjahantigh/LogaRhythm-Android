@@ -38,7 +38,10 @@ import com.yasinjahantigh.logarhythm.domain.repository.PlaylistRepository
 import com.yasinjahantigh.logarhythm.domain.repository.StatsRepository
 import com.yasinjahantigh.logarhythm.domain.repository.TrackRepository
 import com.yasinjahantigh.logarhythm.domain.sync.JamFallbackDisplay
+import com.yasinjahantigh.logarhythm.domain.sync.SyncAccountDevice
 import com.yasinjahantigh.logarhythm.domain.sync.SyncAccountSession
+import com.yasinjahantigh.logarhythm.domain.sync.SyncAccountSummary
+import com.yasinjahantigh.logarhythm.domain.sync.SyncQuickLoginCode
 import com.yasinjahantigh.logarhythm.domain.sync.SyncCatalogSource
 import com.yasinjahantigh.logarhythm.domain.sync.SyncConnectionState
 import com.yasinjahantigh.logarhythm.domain.sync.SyncErrorKind
@@ -101,6 +104,11 @@ data class SyncRuntimeState(
     val isAccountBusy: Boolean = false,
     val isAccountSyncing: Boolean = false,
     val revealedRecoveryCode: String? = null,
+    val accountDevices: List<SyncAccountDevice> = emptyList(),
+    val accountSummary: SyncAccountSummary? = null,
+    val quickLoginCode: SyncQuickLoginCode? = null,
+    val accountNotice: String? = null,
+    val accountError: String? = null,
     val pendingIncomingPayload: SyncPairingPayload? = null,
     val activeJam: SyncJamSession? = null,
     val jamRole: SyncJamRole = SyncJamRole.NONE,
@@ -219,6 +227,23 @@ class SyncManager @Inject constructor(
 
     @Volatile
     private var remoteApplyLatchUntilMs: Long = 0L
+
+    private val matcherCacheLock = Any()
+    private var cachedMatcherKey: Pair<List<Track>, List<SyncTrackMatcher.FolderFileEntry>>? = null
+    private var cachedMatcherIndex: SyncTrackMatcher.Index? = null
+
+    private fun getOrBuildMatcher(
+        localTracks: List<Track>,
+        folderFiles: List<SyncTrackMatcher.FolderFileEntry> = emptyList()
+    ): SyncTrackMatcher.Index = synchronized(matcherCacheLock) {
+        val key = localTracks to folderFiles
+        val existing = cachedMatcherIndex
+        if (existing != null && cachedMatcherKey == key) return existing
+        return SyncTrackMatcher.buildIndex(localTracks, folderFiles).also {
+            cachedMatcherKey = key
+            cachedMatcherIndex = it
+        }
+    }
 
     @Volatile
     private var localPushLatchUntilMs: Long = 0L
@@ -389,7 +414,9 @@ class SyncManager @Inject constructor(
     }
 
     fun effectiveDeviceName(prefs: SyncPreferences): String =
-        prefs.deviceName.trim().ifBlank { defaultDeviceName }
+        prefs.deviceName.trim()
+            .ifBlank { prefs.accountDisplayName.orEmpty().trim() }
+            .ifBlank { defaultDeviceName }
 
     fun activeBaseUrl(prefs: SyncPreferences): String =
         apiClient.resolveBaseUrl(prefs.customServerBaseUrl)
@@ -572,11 +599,14 @@ class SyncManager @Inject constructor(
                     buildCurrentListeningState()
                 } else null
                 val clearListening = !prefs.syncListeningState || privateMode || listeningPayload == null
+                val snapshotTracks = trackRepository.getAllTracks().first()
+                val snapshotFavIds = if (includeLibrary) trackRepository.getFavoriteTrackIds().first() else emptySet()
+                val snapshotMappings = if (includeLibrary) syncProtocolStateDao.getMappings(roomId) else emptyList()
                 val recentHistoryPayload = if (prefs.syncListeningState && !privateMode) {
-                    buildRecentHistory()
+                    buildRecentHistory(snapshotTracks)
                 } else null
                 val playEventsPayload = if (includeLibrary) {
-                    buildLocalPlayEvents()
+                    buildLocalPlayEvents(snapshotTracks)
                 } else null
 
                 var tracksPayload: List<SyncedTrackRef>? = null
@@ -593,12 +623,12 @@ class SyncManager @Inject constructor(
                     val deletedFavoriteEntityIds = syncProtocolStateDao.getTombstones(roomId, "favorite")
                         .map { it.entityId }
                         .toSet()
+                    val trackMappings = snapshotMappings
+                        .filter { it.entityType == "track" }
+                        .associateBy { it.localEntityId }
                     if (prefs.syncLibraryTracks) {
-                        val allTracks = trackRepository.getAllTracks().first()
-                        val favIds = trackRepository.getFavoriteTrackIds().first()
-                        val trackMappings = syncProtocolStateDao.getMappings(roomId)
-                            .filter { it.entityType == "track" }
-                            .associateBy { it.localEntityId }
+                        val allTracks = snapshotTracks
+                        val favIds = snapshotFavIds
                         tracksPayload = allTracks
                             .filterNot { it.id in deletedTrackIds }
                             .take(MAX_PUSH_TRACKS)
@@ -624,11 +654,9 @@ class SyncManager @Inject constructor(
                     }
 
                     if (prefs.syncPlaylists) {
-                        val allTracks = trackRepository.getAllTracks().first()
-                        val favIds = trackRepository.getFavoriteTrackIds().first()
-                        val mappings = syncProtocolStateDao.getMappings(roomId)
-                        val trackMappings = mappings.filter { it.entityType == "track" }
-                            .associateBy { it.localEntityId }
+                        val allTracks = snapshotTracks
+                        val favIds = snapshotFavIds
+                        val mappings = snapshotMappings
                         val playlistMappings = mappings.filter { it.entityType == "playlist" }
                             .associateBy { it.localEntityId }
                         favoritesPayload = allTracks
@@ -1281,7 +1309,7 @@ class SyncManager @Inject constructor(
             val localTracks = trackRepository.getAllTracks().first()
             if (localTracks.isNotEmpty()) {
                 val existingFavIds = trackRepository.getFavoriteTrackIds().first()
-                val matcher = SyncTrackMatcher.buildIndex(localTracks)
+                val matcher = getOrBuildMatcher(localTracks)
                 val toLike = LinkedHashSet<String>()
                 for (peer in peers) {
                     val refs = peer.favorites + peer.tracks.filter { it.isFavorite }
@@ -1302,8 +1330,8 @@ class SyncManager @Inject constructor(
         }
     }
 
-    private suspend fun buildLocalPlayEvents(): List<SyncPlayEventDto> {
-        val tracks = trackRepository.getAllTracks().first()
+    private suspend fun buildLocalPlayEvents(preloadedTracks: List<Track>? = null): List<SyncPlayEventDto> {
+        val tracks = preloadedTracks ?: trackRepository.getAllTracks().first()
         val byId = tracks.associateBy { it.id }
         return statsRepository.getAllPlayEvents().first()
             .asSequence()
@@ -1386,8 +1414,8 @@ class SyncManager @Inject constructor(
         return started
     }
 
-    private suspend fun buildRecentHistory(): List<SyncListeningHistoryEntry> {
-        val tracks = trackRepository.getAllTracks().first()
+    private suspend fun buildRecentHistory(preloadedTracks: List<Track>? = null): List<SyncListeningHistoryEntry> {
+        val tracks = preloadedTracks ?: trackRepository.getAllTracks().first()
         val byId = tracks.associateBy { it.id }
         val events = statsRepository.getAllPlayEvents().first().sortedByDescending { it.timestamp }
         val seen = HashSet<String>()
@@ -2287,7 +2315,7 @@ class SyncManager @Inject constructor(
 
     private suspend fun applyJamToLocalPlayer(jam: SyncJamSession, clockOffsetMs: Long) {
         val localTracks = trackRepository.getAllTracks().first()
-        val matcher = SyncTrackMatcher.buildIndex(localTracks, _state.value.scannedFolderFiles)
+        val matcher = getOrBuildMatcher(localTracks, _state.value.scannedFolderFiles)
         val missingQueue = jam.queue
             .drop((jam.queueIndex + 1).coerceAtLeast(0))
             .filter { qt -> matcher.match(qt.artist, qt.title, qt.durationMs).localTrackId == null }
@@ -2385,10 +2413,385 @@ class SyncManager @Inject constructor(
         )
     }
 
-    // â”€â”€ Offline-First Cloud Account (Recovery Code + optional email, delta sync) â”€â”€â”€â”€â”€â”€
+    // ── Spotify-Style & Offline-First Cloud Accounts (PBKDF2 + Recovery Code + Delta Sync) ──
+
+    fun clearAccountMessages() {
+        _state.update { it.copy(accountNotice = null, accountError = null) }
+    }
+
+    private suspend fun persistAccountSession(session: SyncAccountSession, revealCode: Boolean) {
+        if (session.authToken.isNotBlank()) keyStore.saveAccountAuthToken(session.authToken)
+        if (session.recoveryCode.isNotBlank()) keyStore.saveRecoveryCode(session.recoveryCode)
+        val preview = session.recoveryCode.takeIf { it.length >= 7 }?.let { it.take(7) + "••••" }
+            ?: keyStore.loadRecoveryCode()?.takeIf { it.length >= 7 }?.let { it.take(7) + "••••" }
+        preferencesManager.setSyncAccountInfo(
+            accountId = session.accountId,
+            recoveryCodePreview = preview,
+            email = session.optionalEmail.ifBlank { null },
+            lastSyncAtMs = 0L,
+            username = session.username,
+            displayName = session.displayName,
+            avatarColor = session.avatarColor,
+            bio = session.bio,
+            hasPassword = session.hasPassword
+        )
+        _state.update {
+            it.copy(
+                isAccountBusy = false,
+                accountError = null,
+                revealedRecoveryCode = if (revealCode && session.recoveryCode.isNotBlank()) session.recoveryCode else null
+            )
+        }
+    }
+
+    suspend fun registerAccount(
+        username: String,
+        password: String,
+        displayName: String,
+        avatarColor: String = "#D6B36E",
+        optionalEmail: String = ""
+    ): SyncAccountSession? {
+        _state.update { it.copy(isAccountBusy = true, accountError = null, accountNotice = null, lastError = null, lastErrorDetail = null) }
+        return try {
+            val prefs = preferencesManager.syncPreferences.first()
+            when (val res = apiClient.registerAccount(
+                baseUrl = activeBaseUrl(prefs),
+                username = username,
+                password = password,
+                displayName = displayName,
+                avatarColor = avatarColor,
+                optionalEmail = optionalEmail,
+                deviceId = deviceId,
+                deviceName = effectiveDeviceName(prefs)
+            )) {
+                is SyncApiResult.Success -> {
+                    persistAccountSession(res.data, revealCode = true)
+                    scope.launch {
+                        syncAccountNow(silent = true)
+                        refreshAccountProfile()
+                    }
+                    res.data
+                }
+                is SyncApiResult.Failure -> {
+                    _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name, lastError = res.kind, lastErrorDetail = res.detail) }
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            _state.update { it.copy(isAccountBusy = false, accountError = e.message) }
+            null
+        }
+    }
+
+    suspend fun loginAccount(identifier: String, password: String): Boolean {
+        _state.update { it.copy(isAccountBusy = true, accountError = null, accountNotice = null, lastError = null, lastErrorDetail = null) }
+        return try {
+            val prefs = preferencesManager.syncPreferences.first()
+            when (val res = apiClient.loginAccount(
+                baseUrl = activeBaseUrl(prefs),
+                identifier = identifier,
+                password = password,
+                deviceId = deviceId,
+                deviceName = effectiveDeviceName(prefs)
+            )) {
+                is SyncApiResult.Success -> {
+                    persistAccountSession(res.data, revealCode = false)
+                    scope.launch {
+                        syncAccountNow(silent = false)
+                        refreshAccountProfile()
+                    }
+                    true
+                }
+                is SyncApiResult.Failure -> {
+                    _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name, lastError = res.kind, lastErrorDetail = res.detail) }
+                    false
+                }
+            }
+        } catch (e: Exception) {
+            _state.update { it.copy(isAccountBusy = false, accountError = e.message) }
+            false
+        }
+    }
+
+    suspend fun refreshAccountProfile(): Boolean {
+        val prefs = preferencesManager.syncPreferences.first()
+        val token = keyStore.loadAccountAuthToken()
+        if (!prefs.hasAccount || token.isNullOrBlank()) return false
+        return when (val res = apiClient.fetchAccountMe(activeBaseUrl(prefs), token)) {
+            is SyncApiResult.Success -> {
+                val d = res.data
+                preferencesManager.setSyncAccountInfo(
+                    accountId = d.session.accountId,
+                    recoveryCodePreview = prefs.recoveryCodePreview,
+                    email = d.session.optionalEmail.ifBlank { null },
+                    lastSyncAtMs = prefs.lastAccountSyncAtMs,
+                    username = d.session.username,
+                    displayName = d.session.displayName,
+                    avatarColor = d.session.avatarColor,
+                    bio = d.session.bio,
+                    hasPassword = d.session.hasPassword
+                )
+                _state.update { it.copy(accountDevices = d.devices, accountSummary = d.summary) }
+                true
+            }
+            is SyncApiResult.Failure -> false
+        }
+    }
+
+    suspend fun updateAccountProfile(
+        displayName: String,
+        username: String,
+        avatarColor: String,
+        bio: String,
+        email: String
+    ): Boolean {
+        val prefs = preferencesManager.syncPreferences.first()
+        val token = keyStore.loadAccountAuthToken() ?: return false
+        _state.update { it.copy(isAccountBusy = true, accountError = null, accountNotice = null) }
+        return when (val res = apiClient.updateAccountProfile(
+            baseUrl = activeBaseUrl(prefs),
+            authToken = token,
+            displayName = displayName,
+            username = username,
+            avatarColor = avatarColor,
+            bio = bio,
+            email = email
+        )) {
+            is SyncApiResult.Success -> {
+                val s = res.data
+                preferencesManager.setSyncAccountInfo(
+                    accountId = s.accountId,
+                    recoveryCodePreview = prefs.recoveryCodePreview,
+                    email = s.optionalEmail.ifBlank { null },
+                    lastSyncAtMs = prefs.lastAccountSyncAtMs,
+                    username = s.username,
+                    displayName = s.displayName,
+                    avatarColor = s.avatarColor,
+                    bio = s.bio,
+                    hasPassword = s.hasPassword
+                )
+                _state.update { it.copy(isAccountBusy = false, accountNotice = "saved") }
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name) }
+                false
+            }
+        }
+    }
+
+    suspend fun changeAccountPassword(
+        newPassword: String,
+        currentPassword: String? = null,
+        recoveryCode: String? = null,
+        revokeOtherDevices: Boolean = false
+    ): Boolean {
+        val prefs = preferencesManager.syncPreferences.first()
+        val token = keyStore.loadAccountAuthToken() ?: return false
+        _state.update { it.copy(isAccountBusy = true, accountError = null, accountNotice = null) }
+        return when (val res = apiClient.changeAccountPassword(
+            baseUrl = activeBaseUrl(prefs),
+            authToken = token,
+            newPassword = newPassword,
+            currentPassword = currentPassword,
+            recoveryCode = recoveryCode,
+            revokeOtherDevices = revokeOtherDevices
+        )) {
+            is SyncApiResult.Success -> {
+                preferencesManager.setSyncAccountInfo(
+                    accountId = prefs.accountId,
+                    recoveryCodePreview = prefs.recoveryCodePreview,
+                    email = prefs.accountEmail,
+                    lastSyncAtMs = prefs.lastAccountSyncAtMs,
+                    hasPassword = true
+                )
+                _state.update { it.copy(isAccountBusy = false, accountNotice = "password_updated") }
+                refreshAccountProfile()
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name) }
+                false
+            }
+        }
+    }
+
+    suspend fun rotateRecoveryCode(): String? {
+        val prefs = preferencesManager.syncPreferences.first()
+        val token = keyStore.loadAccountAuthToken() ?: return null
+        _state.update { it.copy(isAccountBusy = true, accountError = null) }
+        return when (val res = apiClient.rotateRecoveryCode(activeBaseUrl(prefs), token)) {
+            is SyncApiResult.Success -> {
+                val code = res.data
+                keyStore.saveRecoveryCode(code)
+                preferencesManager.setSyncAccountInfo(
+                    accountId = prefs.accountId,
+                    recoveryCodePreview = code.take(7) + "••••",
+                    email = prefs.accountEmail,
+                    lastSyncAtMs = prefs.lastAccountSyncAtMs
+                )
+                _state.update { it.copy(isAccountBusy = false, revealedRecoveryCode = code) }
+                code
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name) }
+                null
+            }
+        }
+    }
+
+    suspend fun revokeAccountDevice(tokenPrefix: String): Boolean {
+        val prefs = preferencesManager.syncPreferences.first()
+        val token = keyStore.loadAccountAuthToken() ?: return false
+        return when (apiClient.revokeAccountDevice(activeBaseUrl(prefs), token, tokenPrefix)) {
+            is SyncApiResult.Success -> {
+                refreshAccountProfile()
+                true
+            }
+            is SyncApiResult.Failure -> false
+        }
+    }
+
+    suspend fun startQuickLogin(): SyncQuickLoginCode? {
+        val prefs = preferencesManager.syncPreferences.first()
+        val token = keyStore.loadAccountAuthToken() ?: return null
+        _state.update { it.copy(isAccountBusy = true, accountError = null) }
+        return when (val res = apiClient.startQuickLogin(activeBaseUrl(prefs), token)) {
+            is SyncApiResult.Success -> {
+                _state.update { it.copy(isAccountBusy = false, quickLoginCode = res.data) }
+                res.data
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name) }
+                null
+            }
+        }
+    }
+
+    fun dismissQuickLoginCode() {
+        _state.update { it.copy(quickLoginCode = null) }
+    }
+
+    suspend fun claimQuickLogin(code: String): Boolean {
+        _state.update { it.copy(isAccountBusy = true, accountError = null, accountNotice = null) }
+        return try {
+            val prefs = preferencesManager.syncPreferences.first()
+            when (val res = apiClient.claimQuickLogin(
+                baseUrl = activeBaseUrl(prefs),
+                code = code,
+                deviceId = deviceId,
+                deviceName = effectiveDeviceName(prefs)
+            )) {
+                is SyncApiResult.Success -> {
+                    persistAccountSession(res.data, revealCode = false)
+                    scope.launch {
+                        syncAccountNow(silent = false)
+                        refreshAccountProfile()
+                    }
+                    true
+                }
+                is SyncApiResult.Failure -> {
+                    _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name) }
+                    false
+                }
+            }
+        } catch (e: Exception) {
+            _state.update { it.copy(isAccountBusy = false, accountError = e.message) }
+            false
+        }
+    }
+
+    suspend fun requestPasswordReset(identifier: String, contact: String, note: String): Boolean {
+        _state.update { it.copy(isAccountBusy = true, accountError = null, accountNotice = null) }
+        return try {
+            val prefs = preferencesManager.syncPreferences.first()
+            when (val res = apiClient.requestPasswordReset(
+                baseUrl = activeBaseUrl(prefs),
+                identifier = identifier,
+                contact = contact,
+                note = note,
+                installId = installReporter.getOrCreateInstallId()
+            )) {
+                is SyncApiResult.Success -> {
+                    _state.update { it.copy(isAccountBusy = false, accountNotice = "reset_requested") }
+                    true
+                }
+                is SyncApiResult.Failure -> {
+                    _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name) }
+                    false
+                }
+            }
+        } catch (e: Exception) {
+            _state.update { it.copy(isAccountBusy = false, accountError = e.message) }
+            false
+        }
+    }
+
+    suspend fun completePasswordReset(identifier: String, resetCode: String, newPassword: String): Boolean {
+        _state.update { it.copy(isAccountBusy = true, accountError = null, accountNotice = null) }
+        return try {
+            val prefs = preferencesManager.syncPreferences.first()
+            when (val res = apiClient.completePasswordReset(
+                baseUrl = activeBaseUrl(prefs),
+                identifier = identifier,
+                resetCode = resetCode,
+                newPassword = newPassword,
+                deviceId = deviceId,
+                deviceName = effectiveDeviceName(prefs)
+            )) {
+                is SyncApiResult.Success -> {
+                    persistAccountSession(res.data, revealCode = false)
+                    scope.launch {
+                        syncAccountNow(silent = false)
+                        refreshAccountProfile()
+                    }
+                    true
+                }
+                is SyncApiResult.Failure -> {
+                    _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name) }
+                    false
+                }
+            }
+        } catch (e: Exception) {
+            _state.update { it.copy(isAccountBusy = false, accountError = e.message) }
+            false
+        }
+    }
+
+    suspend fun deleteAccount(password: String? = null, recoveryCode: String? = null): Boolean {
+        val prefs = preferencesManager.syncPreferences.first()
+        val token = keyStore.loadAccountAuthToken() ?: return false
+        _state.update { it.copy(isAccountBusy = true, accountError = null) }
+        return when (val res = apiClient.deleteAccount(
+            baseUrl = activeBaseUrl(prefs),
+            authToken = token,
+            password = password,
+            recoveryCode = recoveryCode
+        )) {
+            is SyncApiResult.Success -> {
+                keyStore.clearAccountSecrets()
+                preferencesManager.setSyncAccountInfo(accountId = null, recoveryCodePreview = null, email = null)
+                _state.update {
+                    it.copy(
+                        revealedRecoveryCode = null,
+                        accountDevices = emptyList(),
+                        accountSummary = null,
+                        quickLoginCode = null,
+                        isAccountBusy = false,
+                        isAccountSyncing = false
+                    )
+                }
+                true
+            }
+            is SyncApiResult.Failure -> {
+                _state.update { it.copy(isAccountBusy = false, accountError = res.detail ?: res.kind.name) }
+                false
+            }
+        }
+    }
 
     suspend fun createAccount(optionalEmail: String = ""): SyncAccountSession? {
-        _state.update { it.copy(isAccountBusy = true, lastError = null, lastErrorDetail = null) }
+        _state.update { it.copy(isAccountBusy = true, accountError = null, lastError = null, lastErrorDetail = null) }
         return try {
             val prefs = preferencesManager.syncPreferences.first()
             when (val res = apiClient.createAccount(
@@ -2399,21 +2802,12 @@ class SyncManager @Inject constructor(
             )) {
                 is SyncApiResult.Success -> {
                     val session = res.data
-                    keyStore.saveAccountAuthToken(session.authToken)
-                    keyStore.saveRecoveryCode(session.recoveryCode)
-                    val preview = session.recoveryCode.take(7) + "â€¢â€¢â€¢â€¢"
-                    preferencesManager.setSyncAccountInfo(
-                        accountId = session.accountId,
-                        recoveryCodePreview = preview,
-                        email = session.optionalEmail.ifBlank { null },
-                        lastSyncAtMs = 0L
-                    )
-                    _state.update { it.copy(isAccountBusy = false, revealedRecoveryCode = session.recoveryCode) }
+                    persistAccountSession(session, revealCode = true)
                     scope.launch { syncAccountNow(silent = true) }
                     session
                 }
                 is SyncApiResult.Failure -> {
-                    _state.update { it.copy(isAccountBusy = false, lastError = res.kind, lastErrorDetail = res.detail) }
+                    _state.update { it.copy(isAccountBusy = false, accountError = res.detail, lastError = res.kind, lastErrorDetail = res.detail) }
                     null
                 }
             }
@@ -2424,7 +2818,7 @@ class SyncManager @Inject constructor(
     }
 
     suspend fun recoverAccount(recoveryCode: String): Boolean {
-        _state.update { it.copy(isAccountBusy = true, lastError = null, lastErrorDetail = null) }
+        _state.update { it.copy(isAccountBusy = true, accountError = null, lastError = null, lastErrorDetail = null) }
         return try {
             val prefs = preferencesManager.syncPreferences.first()
             when (val res = apiClient.recoverAccount(
@@ -2435,21 +2829,13 @@ class SyncManager @Inject constructor(
             )) {
                 is SyncApiResult.Success -> {
                     val session = res.data
-                    keyStore.saveAccountAuthToken(session.authToken)
-                    keyStore.saveRecoveryCode(session.recoveryCode)
-                    val preview = session.recoveryCode.take(7) + "â€¢â€¢â€¢â€¢"
-                    preferencesManager.setSyncAccountInfo(
-                        accountId = session.accountId,
-                        recoveryCodePreview = preview,
-                        email = session.optionalEmail.ifBlank { null },
-                        lastSyncAtMs = 0L
-                    )
-                    _state.update { it.copy(isAccountBusy = false, revealedRecoveryCode = null) }
+                    persistAccountSession(session, revealCode = false)
                     syncAccountNow(silent = false)
+                    refreshAccountProfile()
                     true
                 }
                 is SyncApiResult.Failure -> {
-                    _state.update { it.copy(isAccountBusy = false, lastError = res.kind, lastErrorDetail = res.detail) }
+                    _state.update { it.copy(isAccountBusy = false, accountError = res.detail, lastError = res.kind, lastErrorDetail = res.detail) }
                     false
                 }
             }
@@ -2459,10 +2845,24 @@ class SyncManager @Inject constructor(
         }
     }
 
-    suspend fun signOutAccount() {
+    suspend fun signOutAccount(allDevices: Boolean = false) {
+        val prefs = preferencesManager.syncPreferences.first()
+        val token = keyStore.loadAccountAuthToken()
+        if (!token.isNullOrBlank()) {
+            runCatching { apiClient.logoutAccount(activeBaseUrl(prefs), token, allDevices = allDevices) }
+        }
         keyStore.clearAccountSecrets()
         preferencesManager.setSyncAccountInfo(accountId = null, recoveryCodePreview = null, email = null)
-        _state.update { it.copy(revealedRecoveryCode = null, isAccountBusy = false, isAccountSyncing = false) }
+        _state.update {
+            it.copy(
+                revealedRecoveryCode = null,
+                accountDevices = emptyList(),
+                accountSummary = null,
+                quickLoginCode = null,
+                isAccountBusy = false,
+                isAccountSyncing = false
+            )
+        }
     }
 
     fun dismissRevealedRecoveryCode() {
@@ -2479,9 +2879,17 @@ class SyncManager @Inject constructor(
         return try {
             val allTracks = trackRepository.getAllTracks().first()
             val favIds = trackRepository.getFavoriteTrackIds().first()
-            val favorites = allTracks.filter { it.id in favIds }.take(MAX_PUSH_FAVORITES).map { t ->
-                SyncedTrackRef(title = t.title, artist = t.artist, album = t.album, durationMs = t.durationMs, isFavorite = true)
+            val pendingDeletedPlaylists = preferencesManager.pendingSyncDeletedPlaylists.first()
+            val pendingUnfavKeys = preferencesManager.pendingSyncUnfavoritedKeys.first()
+            val favUnlikes = pendingUnfavKeys.mapNotNull { raw ->
+                val parts = raw.split("::", limit = 2)
+                if (parts.size == 2 && parts[1].isNotBlank()) {
+                    SyncedTrackRef(title = parts[1], artist = parts[0], isFavorite = false)
+                } else null
             }
+            val favorites = (allTracks.filter { it.id in favIds }.take(MAX_PUSH_FAVORITES).map { t ->
+                SyncedTrackRef(title = t.title, artist = t.artist, album = t.album, durationMs = t.durationMs, isFavorite = true)
+            } + favUnlikes).take(1000)
             val playlists = playlistRepository.getAllPlaylists().first().take(MAX_PUSH_PLAYLISTS).map { pl ->
                 val plTracks = playlistRepository.getPlaylistTracks(pl.id).first()
                     .take(MAX_PUSH_PLAYLIST_TRACKS)
@@ -2503,80 +2911,147 @@ class SyncManager @Inject constructor(
                     )
                 }
 
-            when (val res = apiClient.syncAccountDelta(
-                baseUrl = activeBaseUrl(prefs),
-                authToken = token,
-                deviceId = deviceId,
-                sinceMs = prefs.lastAccountSyncAtMs,
-                playlists = playlists,
-                favorites = favorites,
-                playEvents = events,
-                trackTags = tags
-            )) {
-                is SyncApiResult.Success -> {
-                    val delta = res.data
-                    if (delta.playEvents.isNotEmpty()) {
-                        remoteStatsStore.mergeRemoteEvents(deviceId, delta.playEvents)
-                    }
-                    if (allTracks.isNotEmpty()) {
-                        val matcher = SyncTrackMatcher.buildIndex(allTracks)
-                        if (delta.favorites.isNotEmpty()) {
-                            val existingFavIds = trackRepository.getFavoriteTrackIds().first()
-                            val toLike = delta.favorites.mapNotNull { ref ->
-                                if (remoteStatsStore.isFavoriteDismissed(ref.artist, ref.title)) return@mapNotNull null
-                                matcher.match(ref.artist, ref.title, ref.durationMs).localTrackId?.takeIf { it !in existingFavIds }
-                            }
-                            if (toLike.isNotEmpty()) playlistRepository.addFavorites(toLike)
+            var cursorMs = prefs.lastAccountSyncAtMs
+            var lastServerTime = prefs.lastAccountSyncAtMs
+            var lastSummary: SyncAccountSummary? = null
+            var receivedUnappliedLibraryData = false
+            var pages = 0
+            var succeeded = true
+            while (pages < 5) {
+                val res = apiClient.syncAccountDelta(
+                    baseUrl = activeBaseUrl(prefs),
+                    authToken = token,
+                    deviceId = deviceId,
+                    sinceMs = cursorMs,
+                    playlists = if (pages == 0) playlists else null,
+                    favorites = if (pages == 0) favorites else null,
+                    playEvents = if (pages == 0) events else null,
+                    trackTags = if (pages == 0) tags else null,
+                    deletedPlaylists = if (pages == 0) pendingDeletedPlaylists.toList() else null
+                )
+                when (res) {
+                    is SyncApiResult.Success -> {
+                        val delta = res.data
+                        lastServerTime = delta.serverTimeMs
+                        if (delta.summary != null) lastSummary = delta.summary
+                        if (pages == 0) {
+                            preferencesManager.clearPendingDeletedPlaylists(pendingDeletedPlaylists)
+                            preferencesManager.clearPendingUnfavoritedKeys(pendingUnfavKeys)
                         }
-                        if (delta.playlists.isNotEmpty()) {
-                            val existingPlaylists = playlistRepository.getAllPlaylists().first()
-                            val playlistByName = existingPlaylists.associateBy { it.name.trim().lowercase() }.toMutableMap()
-                            for (remotePl in delta.playlists) {
-                                val cleanName = remotePl.name.trim()
-                                if (cleanName.isBlank()) continue
-                                val matchedIds = remotePl.tracks.mapNotNull { ref ->
-                                    matcher.match(ref.artist, ref.title, ref.durationMs).localTrackId
-                                }.distinct()
-                                if (matchedIds.isEmpty()) continue
-                                val existingPl = playlistByName[cleanName.lowercase()]
-                                val targetId = existingPl?.id ?: playlistRepository.createPlaylist(cleanName)
-                                val existingTrackIds = if (existingPl != null) {
-                                    playlistRepository.getPlaylistTracks(targetId).first().map { it.id }.toSet()
-                                } else emptySet()
-                                val newTrackIds = matchedIds.filterNot { it in existingTrackIds }
-                                if (newTrackIds.isNotEmpty()) {
-                                    playlistRepository.addTracksToPlaylist(targetId, newTrackIds)
+                        if (delta.playEvents.isNotEmpty()) {
+                            remoteStatsStore.mergeRemoteEvents(deviceId, delta.playEvents)
+                        }
+                        if (allTracks.isEmpty() && (
+                                delta.favorites.isNotEmpty() ||
+                                    delta.playlists.isNotEmpty() ||
+                                    delta.trackTags.isNotEmpty() ||
+                                    delta.deletedFavorites.isNotEmpty() ||
+                                    delta.deletedPlaylists.isNotEmpty()
+                                )
+                        ) {
+                            // Keep sync cursor intact until local music library finishes scanning so
+                            // favorites, playlists, and tags can be restored on the next sync.
+                            receivedUnappliedLibraryData = true
+                        }
+                        if (allTracks.isNotEmpty()) {
+                            val matcher = SyncTrackMatcher.buildIndex(allTracks)
+                            if (delta.deletedFavorites.isNotEmpty()) {
+                                val delKeys = delta.deletedFavorites.map { it.lowercase() }.toSet()
+                                val existingFavIds = trackRepository.getFavoriteTrackIds().first()
+                                val echoedKeys = mutableSetOf<String>()
+                                allTracks.filter { it.id in existingFavIds }.forEach { tr ->
+                                    if (SyncTrackMatcher.trackKey(tr.artist, tr.title).lowercase() in delKeys) {
+                                        playlistRepository.toggleFavorite(tr.id)
+                                        echoedKeys.add("${tr.artist.trim()}::${tr.title.trim()}")
+                                    }
+                                }
+                                if (echoedKeys.isNotEmpty()) {
+                                    preferencesManager.clearPendingUnfavoritedKeys(echoedKeys)
+                                }
+                            }
+                            if (delta.deletedPlaylists.isNotEmpty()) {
+                                val delNames = delta.deletedPlaylists.map { it.trim().lowercase() }.toSet()
+                                val echoedNames = mutableSetOf<String>()
+                                playlistRepository.getAllPlaylists().first().forEach { pl ->
+                                    if (pl.name.trim().lowercase() in delNames) {
+                                        playlistRepository.deletePlaylist(pl.id)
+                                        echoedNames.add(pl.name.trim())
+                                    }
+                                }
+                                if (echoedNames.isNotEmpty()) {
+                                    preferencesManager.clearPendingDeletedPlaylists(echoedNames)
+                                }
+                            }
+                            if (delta.favorites.isNotEmpty()) {
+                                val existingFavIds = trackRepository.getFavoriteTrackIds().first()
+                                val toLike = delta.favorites.mapNotNull { ref ->
+                                    if (ref.isFavorite == false) return@mapNotNull null
+                                    if (remoteStatsStore.isFavoriteDismissed(ref.artist, ref.title)) return@mapNotNull null
+                                    matcher.match(ref.artist, ref.title, ref.durationMs).localTrackId?.takeIf { it !in existingFavIds }
+                                }
+                                if (toLike.isNotEmpty()) playlistRepository.addFavorites(toLike)
+                            }
+                            if (delta.playlists.isNotEmpty()) {
+                                val existingPlaylists = playlistRepository.getAllPlaylists().first()
+                                val playlistByName = existingPlaylists.associateBy { it.name.trim().lowercase() }.toMutableMap()
+                                for (remotePl in delta.playlists) {
+                                    val cleanName = remotePl.name.trim()
+                                    if (cleanName.isBlank()) continue
+                                    val matchedIds = remotePl.tracks.mapNotNull { ref ->
+                                        matcher.match(ref.artist, ref.title, ref.durationMs).localTrackId
+                                    }.distinct()
+                                    if (matchedIds.isEmpty()) continue
+                                    val existingPl = playlistByName[cleanName.lowercase()]
+                                    val targetId = existingPl?.id ?: playlistRepository.createPlaylist(cleanName)
+                                    val existingTrackIds = if (existingPl != null) {
+                                        playlistRepository.getPlaylistTracks(targetId).first().map { it.id }.toSet()
+                                    } else emptySet()
+                                    val newTrackIds = matchedIds.filterNot { it in existingTrackIds }
+                                    if (newTrackIds.isNotEmpty()) {
+                                        playlistRepository.addTracksToPlaylist(targetId, newTrackIds)
+                                    }
+                                }
+                            }
+                            if (delta.trackTags.isNotEmpty()) {
+                                val byId = allTracks.associateBy { it.id }
+                                for (tag in delta.trackTags) {
+                                    val localId = matcher.match(tag.artist, tag.title, tag.durationMs).localTrackId ?: continue
+                                    val local = byId[localId] ?: continue
+                                    val merged = SyncRoomDiff.resolveTrackTagMerge(
+                                        localMood = local.mood,
+                                        localVibe = local.vibe,
+                                        localDateModified = local.dateModified,
+                                        incoming = tag
+                                    ) ?: continue
+                                    val nextModified = maxOf(local.dateModified, tag.updatedAtMs)
+                                    trackRepository.updateTrackMoodVibe(local.id, merged.first, merged.second, nextModified)
                                 }
                             }
                         }
-                        if (delta.trackTags.isNotEmpty()) {
-                            val byId = allTracks.associateBy { it.id }
-                            for (tag in delta.trackTags) {
-                                val localId = matcher.match(tag.artist, tag.title, tag.durationMs).localTrackId ?: continue
-                                val local = byId[localId] ?: continue
-                                val merged = SyncRoomDiff.resolveTrackTagMerge(
-                                    localMood = local.mood,
-                                    localVibe = local.vibe,
-                                    localDateModified = local.dateModified,
-                                    incoming = tag
-                                ) ?: continue
-                                val nextModified = maxOf(local.dateModified, tag.updatedAtMs)
-                                trackRepository.updateTrackMoodVibe(local.id, merged.first, merged.second, nextModified)
-                            }
+                        if (delta.hasMoreEvents && delta.playEvents.isNotEmpty()) {
+                            cursorMs = delta.playEvents.maxOf { it.timestamp }
+                            pages++
+                        } else {
+                            break
                         }
                     }
-                    preferencesManager.setSyncLastAccountSyncAt(delta.serverTimeMs)
-                    _state.update { it.copy(isAccountSyncing = false) }
-                    true
-                }
-                is SyncApiResult.Failure -> {
-                    _state.update {
-                        if (silent) it.copy(isAccountSyncing = false)
-                        else it.copy(isAccountSyncing = false, lastError = res.kind, lastErrorDetail = res.detail)
+                    is SyncApiResult.Failure -> {
+                        _state.update {
+                            if (silent) it.copy(isAccountSyncing = false)
+                            else it.copy(isAccountSyncing = false, lastError = res.kind, lastErrorDetail = res.detail)
+                        }
+                        succeeded = false
+                        break
                     }
-                    false
                 }
             }
+            if (succeeded) {
+                if (!receivedUnappliedLibraryData) {
+                    preferencesManager.setSyncLastAccountSyncAt(lastServerTime)
+                }
+                _state.update { it.copy(isAccountSyncing = false, accountSummary = lastSummary ?: it.accountSummary) }
+            }
+            succeeded
         } catch (e: Exception) {
             _state.update {
                 if (silent) it.copy(isAccountSyncing = false)

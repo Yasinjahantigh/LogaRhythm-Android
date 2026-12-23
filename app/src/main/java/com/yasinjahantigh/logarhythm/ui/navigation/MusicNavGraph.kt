@@ -30,6 +30,8 @@ import com.yasinjahantigh.logarhythm.feature.tools.LibraryToolsScreen
 import com.yasinjahantigh.logarhythm.feature.stats.StatsScreen
 import com.yasinjahantigh.logarhythm.feature.sync.SyncScreen
 import com.yasinjahantigh.logarhythm.feature.theme.ThemeScreen
+import com.yasinjahantigh.logarhythm.feature.inbox.InboxScreen
+import com.yasinjahantigh.logarhythm.feature.wrapped.WrappedScreen
 
 @Composable
 fun MusicNavGraph(
@@ -86,6 +88,9 @@ fun MusicNavGraph(
                 },
                 onNavigateToPlaylist = { playlistId ->
                     navController.navigate(NavDestination.createPlaylistDetailRoute(playlistId))
+                },
+                onNavigateToWrapped = {
+                    navController.navigate(NavDestination.createWrappedRoute())
                 }
             )
         }
@@ -163,8 +168,21 @@ fun MusicNavGraph(
                     navController.navigate(NavDestination.ROUTE_SYNC) {
                         launchSingleTop = true
                     }
+                },
+                onNavigateToInbox = {
+                    navController.navigate(NavDestination.ROUTE_INBOX) {
+                        launchSingleTop = true
+                    }
+                },
+                onNavigateToWrapped = {
+                    navController.navigate(NavDestination.createWrappedRoute()) {
+                        launchSingleTop = true
+                    }
                 }
             )
+        }
+        composable(NavDestination.ROUTE_INBOX) {
+            InboxScreen(onNavigateBack = { navController.popBackStack() })
         }
         composable(NavDestination.ROUTE_SYNC) {
             SyncScreen(onBack = { navController.popBackStack() })
@@ -213,6 +231,9 @@ fun MusicNavGraph(
                 },
                 onNavigateToArtist = { artistName ->
                     navController.navigate(NavDestination.createArtistDetailRoute(artistName))
+                },
+                onNavigateToWrapped = {
+                    navController.navigate(NavDestination.createWrappedRoute())
                 }
             )
         }
@@ -279,6 +300,18 @@ fun MusicNavGraph(
             arguments = listOf(navArgument("trackId") { type = NavType.StringType })
         ) {
             TagEditorScreen(onNavigateBack = { navController.popBackStack() })
+        }
+        composable(
+            route = NavDestination.ROUTE_WRAPPED,
+            arguments = listOf(
+                navArgument("year") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
+            )
+        ) {
+            WrappedScreen(onClose = { navController.popBackStack() })
         }
     }
 }

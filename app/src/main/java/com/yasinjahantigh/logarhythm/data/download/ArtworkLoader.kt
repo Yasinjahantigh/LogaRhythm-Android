@@ -85,17 +85,20 @@ class ArtworkLoader @Inject constructor(
             }
         ) ?: return null
 
-        val largest = max(decoded.width, decoded.height)
+        val cropped = cropWideThumbnailToSquare(decoded)
+        if (cropped !== decoded) decoded.recycle()
+
+        val largest = max(cropped.width, cropped.height)
         val scaled = if (largest > MAX_EDGE) {
             val ratio = MAX_EDGE.toFloat() / largest
             Bitmap.createScaledBitmap(
-                decoded,
-                (decoded.width * ratio).toInt().coerceAtLeast(1),
-                (decoded.height * ratio).toInt().coerceAtLeast(1),
+                cropped,
+                (cropped.width * ratio).toInt().coerceAtLeast(1),
+                (cropped.height * ratio).toInt().coerceAtLeast(1),
                 true
             )
-        } else decoded
-        if (scaled !== decoded) decoded.recycle()
+        } else cropped
+        if (scaled !== cropped) cropped.recycle()
 
         val flat = if (scaled.hasAlpha()) {
             Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888).also { canvasBitmap ->
@@ -111,6 +114,44 @@ class ArtworkLoader @Inject constructor(
         flat.compress(Bitmap.CompressFormat.JPEG, 90, output)
         flat.recycle()
         return output.toByteArray()
+    }
+
+    /**
+     * Detects 16:9 YouTube thumbnails (with optional black letterbox bars at top/bottom)
+     * and crops them cleanly into a 1:1 square album cover.
+     */
+    private fun cropWideThumbnailToSquare(bitmap: Bitmap): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0 || w <= h * 1.25f) return bitmap
+
+        var top = 0
+        var bottom = h - 1
+        val maxTrim = h / 4
+        while (top < maxTrim && isRowMostlyBlack(bitmap, top, w)) top++
+        while (bottom > h - 1 - maxTrim && isRowMostlyBlack(bitmap, bottom, w)) bottom--
+
+        val contentHeight = (bottom - top + 1).coerceAtLeast(1)
+        val side = minOf(w, contentHeight)
+        if (side <= 0) return bitmap
+        val left = ((w - side) / 2).coerceIn(0, w - side)
+        val cropTop = (top + (contentHeight - side) / 2).coerceIn(0, h - side)
+        return Bitmap.createBitmap(bitmap, left, cropTop, side, side)
+    }
+
+    private fun isRowMostlyBlack(bitmap: Bitmap, y: Int, width: Int): Boolean {
+        val step = (width / 24).coerceAtLeast(1)
+        var darkCount = 0
+        var total = 0
+        var x = 0
+        while (x < width) {
+            val px = bitmap.getPixel(x, y)
+            val lum = (Color.red(px) * 3 + Color.green(px) * 6 + Color.blue(px)) / 10
+            if (lum < 22) darkCount++
+            total++
+            x += step
+        }
+        return total > 0 && darkCount * 10 >= total * 9
     }
 
     private companion object {

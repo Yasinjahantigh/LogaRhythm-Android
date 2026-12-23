@@ -106,4 +106,61 @@ class LyricsSyncServiceTest {
         assertTrue(draft.isEmpty)
         assertEquals(0L, draft.durationMs)
     }
+
+    @Test
+    fun `syncExisting pass 2 gap recovery recovers missed chorus slice and improves alignment`() = runBlocking {
+        var callCount = 0
+        val engine = object : SpeechTimingEngine {
+            override val engineName = "two-pass-fake"
+            override suspend fun transcribe(
+                pcm: FloatArray,
+                languageHint: String?,
+                onProgress: (Float) -> Unit
+            ): SpeechTranscript {
+                callCount++
+                onProgress(1f)
+                return if (callCount == 1) {
+                    // Pass 1 heard verse 1 (1..2.6s) and verse 2 (14..15.6s), missing the chorus at 6..10s.
+                    SpeechTranscript(
+                        listOf(
+                            SpeechToken("verse", 1_000L, 1_400L),
+                            SpeechToken("one", 1_400L, 1_800L),
+                            SpeechToken("verse", 14_000L, 14_400L),
+                            SpeechToken("two", 14_400L, 14_800L)
+                        ),
+                        language = "en",
+                        engine = engineName
+                    )
+                } else {
+                    // Pass 2 receives slice starting around 1_300ms (1_800 - 500) and hears the chorus
+                    // at relative offsets corresponding to 6_000ms and 8_000ms.
+                    SpeechTranscript(
+                        listOf(
+                            SpeechToken("chorus", 4_700L, 5_100L),
+                            SpeechToken("alpha", 5_100L, 5_500L),
+                            SpeechToken("chorus", 6_700L, 7_100L),
+                            SpeechToken("beta", 7_100L, 7_500L)
+                        ),
+                        language = "en",
+                        engine = engineName
+                    )
+                }
+            }
+        }
+
+        val service = LyricsSyncService(engine)
+        val pcm = FloatArray(16_000 * 16) { 0.05f } // 16 seconds (>= 48_000 samples)
+        val result = service.syncExisting(
+            textLines = listOf("verse one", "chorus alpha", "chorus beta", "verse two"),
+            pcm = pcm,
+            songDurationMs = 16_000L,
+            languageHint = "en",
+            enableGapRecovery = true
+        )
+
+        assertTrue("Expected Pass 2 to invoke engine on missed chorus slice", callCount >= 2)
+        assertEquals(4, result.matchedLineCount)
+        assertTrue("chorus alpha start=${result.lines[1].startMs}", result.lines[1].startMs in 5_800L..6_200L)
+        assertTrue("chorus beta start=${result.lines[2].startMs}", result.lines[2].startMs in 7_800L..8_200L)
+    }
 }

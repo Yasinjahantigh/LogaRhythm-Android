@@ -177,7 +177,10 @@ class StatsRepositoryImpl @Inject constructor(
                 localByKey[key] = TrackStat(
                     track = track,
                     playCount = query.playCount,
-                    totalListenTimeMs = query.totalListenedMs
+                    totalListenTimeMs = query.totalListenedMs,
+                    completedCount = query.completedCount,
+                    skippedCount = query.skippedCount,
+                    lastPlayedAt = query.lastPlayedAt
                 )
             }
             val catalogByKey = allTracks.associateBy { TrackKeyNormalizer.titleKey(it.artist, it.title) }
@@ -186,10 +189,15 @@ class StatsRepositoryImpl @Inject constructor(
                 if (key.isBlank()) continue
                 val existing = localByKey[key]
                 val addPlay = if (re.skipped) 0 else 1
+                val addCompleted = if (!re.skipped && (re.durationMs <= 0L || re.listenedMs >= (re.durationMs * 0.8).toLong())) 1 else 0
+                val addSkipped = if (re.skipped) 1 else 0
                 if (existing != null) {
                     localByKey[key] = existing.copy(
                         playCount = existing.playCount + addPlay,
-                        totalListenTimeMs = existing.totalListenTimeMs + re.listenedMs
+                        totalListenTimeMs = existing.totalListenTimeMs + if (re.skipped) 0L else re.listenedMs,
+                        completedCount = existing.completedCount + addCompleted,
+                        skippedCount = existing.skippedCount + addSkipped,
+                        lastPlayedAt = maxOf(existing.lastPlayedAt, re.timestamp)
                     )
                 } else {
                     val matched = catalogByKey[key]?.toDomain() ?: Track(
@@ -205,7 +213,10 @@ class StatsRepositoryImpl @Inject constructor(
                     localByKey[key] = TrackStat(
                         track = matched,
                         playCount = addPlay,
-                        totalListenTimeMs = re.listenedMs
+                        totalListenTimeMs = if (re.skipped) 0L else re.listenedMs,
+                        completedCount = addCompleted,
+                        skippedCount = addSkipped,
+                        lastPlayedAt = re.timestamp
                     )
                 }
             }
@@ -216,6 +227,33 @@ class StatsRepositoryImpl @Inject constructor(
             localByKey.values.sortedWith(comparator).take(limit)
         }
     }
+
+    override fun getTrackStat(trackId: String): Flow<TrackStat?> =
+        musicDao.getTrackStat(trackId).map { query ->
+            query?.let {
+                TrackStat(
+                    track = Track(
+                        id = it.id,
+                        title = it.title,
+                        artist = it.artist,
+                        album = it.album,
+                        durationMs = it.durationMs,
+                        artworkUri = it.artworkUri,
+                        sourceType = if (it.sourceType == SourceType.LOCAL.prefix) SourceType.LOCAL else SourceType.WEB,
+                        uri = it.uri,
+                        dateModified = it.dateModified,
+                        dateAdded = it.dateAdded,
+                        folder = it.folder,
+                        genre = it.genre
+                    ),
+                    playCount = it.playCount,
+                    totalListenTimeMs = it.totalListenedMs,
+                    completedCount = it.completedCount,
+                    skippedCount = it.skippedCount,
+                    lastPlayedAt = it.lastPlayedAt
+                )
+            }
+        }
 
     override fun getTopArtists(
         sinceTimestamp: Long,

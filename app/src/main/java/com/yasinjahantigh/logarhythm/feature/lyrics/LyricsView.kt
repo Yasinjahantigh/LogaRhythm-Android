@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Brush
@@ -35,6 +36,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.layout.Arrangement
@@ -62,7 +64,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ManageSearch
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
@@ -105,6 +109,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -283,6 +288,8 @@ fun LyricsView(
     }
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val isAnyOnlineEnabled by viewModel.isAnyOnlineEnabled.collectAsStateWithLifecycle()
+    val canRequestLyrics by viewModel.canRequestLyrics.collectAsStateWithLifecycle()
+    val lyricsRequestState by viewModel.lyricsRequestState.collectAsStateWithLifecycle()
     val lyricsLineSpacingDp by viewModel.lyricsLineSpacingDp.collectAsStateWithLifecycle()
     val isManualEditOpen by viewModel.isManualEditOpen.collectAsStateWithLifecycle()
     val showCandidatePicker by viewModel.showCandidatePicker.collectAsStateWithLifecycle()
@@ -294,6 +301,8 @@ fun LyricsView(
     val isTranslating by viewModel.isTranslating.collectAsStateWithLifecycle()
     val translationFailed by viewModel.translationFailed.collectAsStateWithLifecycle()
     val isLyricsSyncRunning by viewModel.isLyricsSyncRunning.collectAsStateWithLifecycle()
+    val syncingTrackId by viewModel.syncingTrackId.collectAsStateWithLifecycle()
+    val isSyncingCurrentTrack = isLyricsSyncRunning && syncingTrackId != null && syncingTrackId == currentTrack?.id
     val isGeneratingLyrics by viewModel.isGeneratingLyrics.collectAsStateWithLifecycle()
     val isLyricsSyncAvailable by viewModel.isLyricsSyncAvailable.collectAsStateWithLifecycle()
     val isLyricsSyncModelAvailable by viewModel.isLyricsSyncModelAvailable.collectAsStateWithLifecycle()
@@ -406,6 +415,11 @@ fun LyricsView(
             raw == "lyrics_sync_cached" -> context.getString(R.string.lyrics_sync_cached)
             raw == "lyrics_sync_generated_saved" -> context.getString(R.string.lyrics_sync_generated_saved)
             raw == "lyrics_sync_generated_cached" -> context.getString(R.string.lyrics_sync_generated_cached)
+            raw == "lyrics_sync_approximate_saved" -> context.getString(R.string.lyrics_sync_approximate_saved)
+            raw == "lyrics_sync_approximate_cached" -> context.getString(R.string.lyrics_sync_approximate_cached)
+            raw == "lyrics_sync_low_confidence" -> context.getString(R.string.lyrics_sync_low_confidence)
+            raw == "lyrics_sync_no_alignment" -> context.getString(R.string.lyrics_sync_no_alignment)
+            raw == "lyrics_sync_decode_failed" -> context.getString(R.string.lyrics_sync_decode_failed)
             raw.startsWith("lyrics_sync_failed") -> context.getString(
                 R.string.lyrics_sync_failed,
                 raw.substringAfter(':').ifBlank { "unknown" }
@@ -582,7 +596,13 @@ fun LyricsView(
                     viewModel.saveTimestampedLines(lines, track)
                 }
             },
-            onDismiss = { showLrcEditorSheet = false }
+            onDismiss = { showLrcEditorSheet = false },
+            isPlaying = viewModel.isPlaying,
+            durationMs = viewModel.trackDurationMs,
+            playbackSpeed = viewModel.playbackSpeed,
+            onTogglePlayPause = { viewModel.togglePlayPause() },
+            onSeekTo = { viewModel.seekTo(it) },
+            onSetPlaybackSpeed = { viewModel.setPlaybackSpeed(it) }
         )
     }
 
@@ -647,7 +667,10 @@ fun LyricsView(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (lyrics!!.isSynced) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
 
@@ -687,12 +710,12 @@ fun LyricsView(
                         Box {
                             IconButton(
                                 onClick = { showTranslateMenu = true },
-                                modifier = Modifier.size(44.dp).testTag("lyrics_translate_button")
+                                modifier = Modifier.size(36.dp).testTag("lyrics_translate_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Translate,
                                     contentDescription = stringResource(R.string.lyrics_translate_action),
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(19.dp),
                                     tint = if (translateLang.isNotBlank()) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -738,72 +761,39 @@ fun LyricsView(
                             }
                         }
 
-                        if (onToggleFloatingMode != null) {
-                            IconButton(
-                                onClick = onToggleFloatingMode,
-                                modifier = Modifier.size(44.dp).testTag("lyrics_floating_mode_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PictureInPictureAlt,
-                                    contentDescription = stringResource(R.string.floating_lyrics_action),
-                                    modifier = Modifier.size(20.dp),
-                                    tint = if (isFloatingModeActive) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                        }
-
                         IconButton(
                             onClick = { showLyricCardDialog = true },
-                            modifier = Modifier.size(44.dp).testTag("lyrics_top_share_button")
+                            modifier = Modifier.size(36.dp).testTag("lyrics_top_share_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Share,
                                 contentDescription = stringResource(R.string.lyrics_share_card_title),
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(19.dp),
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
 
                         IconButton(
                             onClick = { viewModel.searchCandidatesOnline() },
-                            modifier = Modifier.size(44.dp).testTag("lyrics_candidates_search_button")
+                            modifier = Modifier.size(36.dp).testTag("lyrics_candidates_search_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ManageSearch,
                                 contentDescription = stringResource(R.string.lyrics_search_candidates_btn),
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(19.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        IconButton(
-                            onClick = {
-                                trackForLyricsDeletion = currentTrack
-                                showDeleteConfirmDialog = trackForLyricsDeletion != null
-                            },
-                            modifier = Modifier.size(44.dp).testTag("lyrics_delete_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = stringResource(R.string.action_delete_lyrics),
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.error
                             )
                         }
 
                         Box {
                             IconButton(
                                 onClick = { showLyricsMenu = true },
-                                modifier = Modifier.size(44.dp).testTag("lyrics_more_button")
+                                modifier = Modifier.size(36.dp).testTag("lyrics_more_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.MoreVert,
                                     contentDescription = stringResource(R.string.player_more_options),
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(19.dp),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -906,13 +896,25 @@ fun LyricsView(
                                     modifier = Modifier.testTag("lyrics_generate_button")
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.lyrics_share_card_title)) },
-                                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                    text = {
+                                        Text(
+                                            text = stringResource(R.string.action_delete_lyrics),
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
                                     onClick = {
                                         showLyricsMenu = false
-                                        showLyricCardDialog = true
+                                        trackForLyricsDeletion = currentTrack
+                                        showDeleteConfirmDialog = trackForLyricsDeletion != null
                                     },
-                                    modifier = Modifier.testTag("lyrics_share_card_button")
+                                    modifier = Modifier.testTag("lyrics_delete_button")
                                 )
                             }
                         }
@@ -994,25 +996,43 @@ fun LyricsView(
                 }
             }
 
-            if (isLyricsSyncRunning && lyrics?.let { !it.isEmpty } == true) {
+            if (isSyncingCurrentTrack && lyrics?.let { !it.isEmpty } == true) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
                         .testTag("lyrics_sync_progress"),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = stringResource(
-                            when {
-                                isLyricsSyncModelDownloading -> R.string.lyrics_sync_downloading
-                                isGeneratingLyrics -> R.string.lyrics_transcribe_running
-                                else -> R.string.lyrics_sync_running
-                            }
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(
+                                when {
+                                    isLyricsSyncModelDownloading -> R.string.lyrics_sync_downloading
+                                    isGeneratingLyrics -> R.string.lyrics_transcribe_running
+                                    else -> R.string.lyrics_sync_running
+                                }
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = viewModel::cancelLyricsSync,
+                            modifier = Modifier.size(28.dp).testTag("lyrics_sync_cancel_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.cancel),
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     androidx.compose.material3.LinearProgressIndicator(
                         progress = { lyricsSyncProgress.coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth()
@@ -1076,7 +1096,10 @@ fun LyricsView(
                         onFetchOnlineClick = { viewModel.retryOnlineLyrics() },
                         onSearchGoogleClick = onSearchGoogleLyrics,
                         onPasteClipboardClick = onPasteFromClipboard,
-                        onManualEnterClick = { viewModel.setManualEditOpen(true) }
+                        onManualEnterClick = { viewModel.setManualEditOpen(true) },
+                        canRequestLyrics = canRequestLyrics,
+                        requestState = lyricsRequestState,
+                        onRequestLyricsClick = { viewModel.requestLyricsForCurrentTrack() }
                     )
                 }
 
@@ -1173,34 +1196,45 @@ fun LyricsView(
  */
 private fun Modifier.fadingEdges(top: Dp, bottom: Dp): Modifier = this
     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
+    .drawWithCache {
         val topPx = top.toPx()
         val bottomPx = bottom.toPx()
-        if (topPx > 0f) {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    1f to Color.Black,
-                    startY = 0f,
-                    endY = topPx
-                ),
-                size = Size(size.width, topPx),
-                blendMode = BlendMode.DstIn
+        val topBrush = if (topPx > 0f) {
+            Brush.verticalGradient(
+                0f to Color.Transparent,
+                1f to Color.Black,
+                startY = 0f,
+                endY = topPx
             )
-        }
-        if (bottomPx > 0f) {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0f to Color.Black,
-                    1f to Color.Transparent,
-                    startY = size.height - bottomPx,
-                    endY = size.height
-                ),
-                topLeft = Offset(0f, size.height - bottomPx),
-                size = Size(size.width, bottomPx),
-                blendMode = BlendMode.DstIn
+        } else null
+        val bottomBrush = if (bottomPx > 0f) {
+            Brush.verticalGradient(
+                0f to Color.Black,
+                1f to Color.Transparent,
+                startY = size.height - bottomPx,
+                endY = size.height
             )
+        } else null
+        val topSize = Size(size.width, topPx)
+        val bottomTopLeft = Offset(0f, size.height - bottomPx)
+        val bottomSize = Size(size.width, bottomPx)
+        onDrawWithContent {
+            drawContent()
+            if (topBrush != null) {
+                drawRect(
+                    brush = topBrush,
+                    size = topSize,
+                    blendMode = BlendMode.DstIn
+                )
+            }
+            if (bottomBrush != null) {
+                drawRect(
+                    brush = bottomBrush,
+                    topLeft = bottomTopLeft,
+                    size = bottomSize,
+                    blendMode = BlendMode.DstIn
+                )
+            }
         }
     }
 
@@ -1251,10 +1285,24 @@ private fun SyncedLyricsContent(
         }
     }
 
+    var lastManualScrollAtMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                lastManualScrollAtMs = System.currentTimeMillis()
+            }
+        }
+    }
+
     LaunchedEffect(activeIndex) {
         if (!isTapToSyncMode && activeIndex >= 0 && activeIndex < lyrics.lines.size) {
-            // +1 accounts for the intro slot item at index 0
-            listState.animateScrollToItem(activeIndex.coerceAtLeast(0))
+            val sinceManualDrag = System.currentTimeMillis() - lastManualScrollAtMs
+            if (sinceManualDrag < 4_000L || listState.isScrollInProgress) return@LaunchedEffect
+            // +1 accounts for the intro instrumental slot item at index 0
+            val targetItemIndex = activeIndex + 1
+            val viewportHeight = listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset
+            val centerOffset = if (viewportHeight > 0) -(viewportHeight * 0.34f).roundToInt() else 0
+            listState.animateScrollToItem(index = targetItemIndex, scrollOffset = centerOffset)
         }
     }
 
@@ -1459,7 +1507,7 @@ private fun InstrumentalInterludeSlot(
 @Composable
 private fun InstrumentalInterludeIndicator(progress: Float) {
     val infinite = androidx.compose.animation.core.rememberInfiniteTransition(label = "instrumental_interlude")
-    val noteFloat by infinite.animateFloat(
+    val noteFloatState = infinite.animateFloat(
         initialValue = -3f,
         targetValue = 3f,
         animationSpec = androidx.compose.animation.core.infiniteRepeatable(
@@ -1468,7 +1516,7 @@ private fun InstrumentalInterludeIndicator(progress: Float) {
         ),
         label = "note_float"
     )
-    val noteScale by infinite.animateFloat(
+    val noteScaleState = infinite.animateFloat(
         initialValue = 0.94f,
         targetValue = 1.09f,
         animationSpec = androidx.compose.animation.core.infiniteRepeatable(
@@ -1477,7 +1525,7 @@ private fun InstrumentalInterludeIndicator(progress: Float) {
         ),
         label = "note_scale"
     )
-    val dotPhase by infinite.animateFloat(
+    val dotPhaseState = infinite.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * kotlin.math.PI).toFloat(),
         animationSpec = androidx.compose.animation.core.infiniteRepeatable(
@@ -1511,9 +1559,10 @@ private fun InstrumentalInterludeIndicator(progress: Float) {
                     modifier = Modifier
                         .size(22.dp)
                         .graphicsLayer {
-                            translationY = noteFloat
-                            scaleX = noteScale
-                            scaleY = noteScale
+                            translationY = noteFloatState.value
+                            val s = noteScaleState.value
+                            scaleX = s
+                            scaleY = s
                         }
                 )
                 Row(
@@ -1521,15 +1570,14 @@ private fun InstrumentalInterludeIndicator(progress: Float) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     repeat(3) { i ->
-                        val wave = (kotlin.math.sin((dotPhase - i * 0.9f).toDouble()).toFloat() + 1f) * 0.5f
-                        val dotProgressBoost = ((progress * 3f - i).coerceIn(0f, 1f)) * 0.35f
-                        val dotAlpha = (0.35f + wave * 0.45f + dotProgressBoost).coerceIn(0.25f, 1f)
-                        val dotScale = 0.78f + wave * 0.36f
                         Box(
                             modifier = Modifier
                                 .size(9.dp)
                                 .graphicsLayer {
-                                    alpha = dotAlpha
+                                    val wave = (kotlin.math.sin((dotPhaseState.value - i * 0.9f).toDouble()).toFloat() + 1f) * 0.5f
+                                    val dotProgressBoost = ((progress * 3f - i).coerceIn(0f, 1f)) * 0.35f
+                                    alpha = (0.35f + wave * 0.45f + dotProgressBoost).coerceIn(0.25f, 1f)
+                                    val dotScale = 0.78f + wave * 0.36f
                                     scaleX = dotScale
                                     scaleY = dotScale
                                     translationY = -wave * 4f
@@ -1748,6 +1796,9 @@ private fun LyricsEmptyContent(
     onManualEnterClick: () -> Unit,
     title: Int = R.string.lyrics_empty_title,
     description: Int = R.string.lyrics_empty_prompt_desc,
+    canRequestLyrics: Boolean = false,
+    requestState: LyricsViewModel.LyricsRequestState = LyricsViewModel.LyricsRequestState.Idle,
+    onRequestLyricsClick: (() -> Unit)? = null,
     footer: (@Composable () -> Unit)? = null
 ) {
     Column(
@@ -1814,7 +1865,7 @@ private fun LyricsEmptyContent(
                         .testTag("lyrics_fetch_online_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.CloudDownload,
+                        imageVector = androidx.compose.material.icons.Icons.Default.CloudDownload,
                         contentDescription = null,
                         modifier = Modifier.size(20.dp)
                     )
@@ -1823,6 +1874,88 @@ private fun LyricsEmptyContent(
                         text = stringResource(R.string.lyrics_search_candidates_btn),
                         style = MaterialTheme.typography.labelLarge
                     )
+                }
+            }
+
+            if (canRequestLyrics && onRequestLyricsClick != null) {
+                androidx.compose.animation.AnimatedContent(
+                    targetState = requestState,
+                    label = "lyrics_request_state",
+                    modifier = Modifier.fillMaxWidth()
+                ) { rs ->
+                    when (rs) {
+                        is LyricsViewModel.LyricsRequestState.Requested -> {
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (rs.count > 1) {
+                                            stringResource(R.string.lyrics_request_sent_count, rs.count)
+                                        } else {
+                                            stringResource(R.string.lyrics_request_sent)
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                        LyricsViewModel.LyricsRequestState.AlreadyAvailable -> {
+                            Text(
+                                text = stringResource(R.string.lyrics_request_available),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp)
+                            )
+                        }
+                        else -> {
+                            FilledTonalButton(
+                                onClick = onRequestLyricsClick,
+                                enabled = rs != LyricsViewModel.LyricsRequestState.Loading,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("lyrics_request_button")
+                            ) {
+                                if (rs == LyricsViewModel.LyricsRequestState.Loading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.QueueMusic,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (rs == LyricsViewModel.LyricsRequestState.Error) {
+                                        stringResource(R.string.lyrics_request_failed)
+                                    } else {
+                                        stringResource(R.string.lyrics_request_button)
+                                    },
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

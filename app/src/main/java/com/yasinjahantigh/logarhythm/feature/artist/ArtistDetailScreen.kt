@@ -1,6 +1,7 @@
 package com.yasinjahantigh.logarhythm.feature.artist
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,9 +24,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
@@ -33,6 +38,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VpnLock
@@ -86,7 +92,11 @@ import com.yasinjahantigh.logarhythm.domain.model.Album
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult
 import com.yasinjahantigh.logarhythm.domain.model.DownloadStatus
 import com.yasinjahantigh.logarhythm.domain.model.Track
+import com.yasinjahantigh.logarhythm.feature.library.BatchDeleteConfirmDialog
 import com.yasinjahantigh.logarhythm.feature.library.LibraryEmptyHint
+import com.yasinjahantigh.logarhythm.feature.library.SelectionAction
+import com.yasinjahantigh.logarhythm.feature.library.SelectionActionBar
+import com.yasinjahantigh.logarhythm.feature.library.SelectionTopBar
 import com.yasinjahantigh.logarhythm.feature.library.TrackListItem
 import com.yasinjahantigh.logarhythm.feature.playlist.AddToPlaylistDialog
 import com.yasinjahantigh.logarhythm.feature.playlist.PlaylistViewModel
@@ -133,8 +143,19 @@ fun ArtistDetailScreen(
     var onlineFilterQuery by rememberSaveable { mutableStateOf("") }
     var selectedTrackForMenu by remember { mutableStateOf<Track?>(null) }
     var inspectedOnlineTrack by remember { mutableStateOf<DownloadSearchResult?>(null) }
-    var showAddToPlaylistDialog by remember { mutableStateOf(false) }
+    var trackForAddToPlaylist by remember { mutableStateOf<Track?>(null) }
     var showEditPhotoSheet by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBatchDeleteDialog by remember { mutableStateOf(false) }
+    val selectedTracks = remember(tracks, selectedTrackIds) { tracks.filter { it.id in selectedTrackIds } }
+    fun exitSelection() { selectionMode = false; selectedTrackIds = emptySet() }
+    fun toggleSelection(track: Track) {
+        val next = if (track.id in selectedTrackIds) selectedTrackIds - track.id else selectedTrackIds + track.id
+        selectedTrackIds = next
+        if (next.isEmpty()) selectionMode = false
+    }
+    BackHandler(enabled = selectionMode) { exitSelection() }
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -178,11 +199,11 @@ fun ArtistDetailScreen(
     }
 
     val filteredOnlineTracks = remember(onlineTracks, onlineFilterQuery) {
-        val q = onlineFilterQuery.trim()
+        val q = com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(onlineFilterQuery).lowercase()
         if (q.isEmpty()) onlineTracks
         else onlineTracks.filter {
-            it.title.contains(q, ignoreCase = true) ||
-                it.album.contains(q, ignoreCase = true)
+            com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(it.title).lowercase().contains(q) ||
+                com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(it.album).lowercase().contains(q)
         }
     }
 
@@ -214,7 +235,7 @@ fun ArtistDetailScreen(
                 viewModel.addToQueue(menuTrack)
                 scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.added_to_queue)) }
             },
-            onAddToPlaylist = { showAddToPlaylistDialog = true },
+            onAddToPlaylist = { trackForAddToPlaylist = menuTrack },
             onGoToAlbum = if (onNavigateToAlbum != null && validAlbum != null && validAlbumArtist != null) {
                 { onNavigateToAlbum(validAlbum, validAlbumArtist) }
             } else null,
@@ -250,14 +271,13 @@ fun ArtistDetailScreen(
         )
     }
 
-    if (showAddToPlaylistDialog && selectedTrackForMenu != null) {
-        val targetTrack = selectedTrackForMenu!!
+    trackForAddToPlaylist?.let { targetTrack ->
         AddToPlaylistDialog(
             playlists = playlists,
-            onDismiss = { showAddToPlaylistDialog = false },
+            onDismiss = { trackForAddToPlaylist = null },
             onSelectPlaylist = { playlist ->
                 playlistViewModel.addTrackToPlaylist(playlist.id, targetTrack.id)
-                showAddToPlaylistDialog = false
+                trackForAddToPlaylist = null
                 scope.launch {
                     snackbarHostState.showSnackbar(context.getString(R.string.added_to_playlist, playlist.name))
                 }
@@ -269,6 +289,26 @@ fun ArtistDetailScreen(
     }
 
     val displayArtistName = viewModel.artistName.cleanMetaOrNull() ?: stringResource(R.string.unknown_artist)
+
+    if (showBatchDeleteDialog && selectedTracks.isNotEmpty()) {
+        BatchDeleteConfirmDialog(
+            count = selectedTracks.size,
+            onDismiss = { showBatchDeleteDialog = false },
+            onConfirm = {
+                showBatchDeleteDialog = false
+                mediaStoreConsent.deleteTracks(selectedTracks, onApproved = { approved ->
+                    viewModel.deleteTracks(approved) { count ->
+                        scope.launch {
+                            snackbarHostState.showSnackbar(context.getString(R.string.selection_deleted, count))
+                        }
+                    }
+                    exitSelection()
+                }, onCancelled = {
+                    scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.track_delete_failed)) }
+                })
+            }
+        )
+    }
 
     if (showEditPhotoSheet) {
         EditArtistPhotoSheet(
@@ -476,6 +516,63 @@ fun ArtistDetailScreen(
                 }
 
                 if (selectedTab == 0) {
+                    item(key = "artist_local_actions") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    viewModel.playArtistRadio { count ->
+                                        if (count > 0) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    context.getString(R.string.artist_radio_started, displayArtistName)
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("artist_radio_button")
+                            ) {
+                                Icon(Icons.Filled.Radio, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.artist_radio_action),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { selectionMode = true },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("artist_select_button")
+                            ) {
+                                Icon(Icons.Filled.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(stringResource(R.string.selection_enter))
+                            }
+                        }
+                    }
+                    if (selectionMode) {
+                        item(key = "artist_selection_bar") {
+                            SelectionTopBar(
+                                selectedCount = selectedTracks.size,
+                                allSelected = tracks.isNotEmpty() && selectedTracks.size == tracks.size,
+                                onClose = ::exitSelection,
+                                onToggleSelectAll = {
+                                    selectedTrackIds = if (selectedTracks.size == tracks.size) emptySet()
+                                    else tracks.map { it.id }.toSet()
+                                }
+                            )
+                        }
+                    }
                     if (tracks.isEmpty()) {
                         item(key = "empty_local") {
                             Box(modifier = Modifier.fillMaxWidth().height(260.dp)) {
@@ -492,7 +589,16 @@ fun ArtistDetailScreen(
                                 ArtistSectionHeader(stringResource(R.string.artist_section_top_tracks))
                             }
                             items(items = topTracks, key = { "top_${it.id}" }) { track ->
-                                ArtistTrackRow(track, currentTrack, isPlaying, viewModel) {
+                                ArtistTrackRow(
+                                    track = track,
+                                    currentTrack = currentTrack,
+                                    isPlaying = isPlaying,
+                                    viewModel = viewModel,
+                                    selectionMode = selectionMode,
+                                    isSelected = track.id in selectedTrackIds,
+                                    onToggleSelect = { toggleSelection(track) },
+                                    onLongClick = { if (selectionMode) toggleSelection(track) else { selectionMode = true; selectedTrackIds = setOf(track.id) } }
+                                ) {
                                     selectedTrackForMenu = track
                                 }
                             }
@@ -519,7 +625,16 @@ fun ArtistDetailScreen(
                                 ArtistSectionHeader(stringResource(R.string.artist_section_appears_on))
                             }
                             items(items = appearsOn, key = { "appears_${it.id}" }) { track ->
-                                ArtistTrackRow(track, currentTrack, isPlaying, viewModel) {
+                                ArtistTrackRow(
+                                    track = track,
+                                    currentTrack = currentTrack,
+                                    isPlaying = isPlaying,
+                                    viewModel = viewModel,
+                                    selectionMode = selectionMode,
+                                    isSelected = track.id in selectedTrackIds,
+                                    onToggleSelect = { toggleSelection(track) },
+                                    onLongClick = { if (selectionMode) toggleSelection(track) else { selectionMode = true; selectedTrackIds = setOf(track.id) } }
+                                ) {
                                     selectedTrackForMenu = track
                                 }
                             }
@@ -529,7 +644,16 @@ fun ArtistDetailScreen(
                             ArtistSectionHeader(stringResource(R.string.artist_section_all_tracks))
                         }
                         items(items = tracks, key = { "all_${it.id}" }) { track ->
-                            ArtistTrackRow(track, currentTrack, isPlaying, viewModel) {
+                            ArtistTrackRow(
+                                track = track,
+                                currentTrack = currentTrack,
+                                isPlaying = isPlaying,
+                                viewModel = viewModel,
+                                selectionMode = selectionMode,
+                                isSelected = track.id in selectedTrackIds,
+                                onToggleSelect = { toggleSelection(track) },
+                                onLongClick = { if (selectionMode) toggleSelection(track) else { selectionMode = true; selectedTrackIds = setOf(track.id) } }
+                            ) {
                                 selectedTrackForMenu = track
                             }
                         }
@@ -825,6 +949,17 @@ fun ArtistDetailScreen(
                     }
                 }
             }
+            if (selectionMode && selectedTracks.isNotEmpty()) {
+                SelectionActionBar(
+                    actions = listOf(
+                        SelectionAction(Icons.Filled.PlayArrow, stringResource(R.string.selection_play), { viewModel.playTracks(selectedTracks); exitSelection() }),
+                        SelectionAction(Icons.AutoMirrored.Filled.QueueMusic, stringResource(R.string.action_play_next), { viewModel.playNext(selectedTracks); exitSelection() }),
+                        SelectionAction(Icons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.action_add_to_queue), { viewModel.addToQueue(selectedTracks); exitSelection() }),
+                        SelectionAction(Icons.Filled.Delete, stringResource(R.string.selection_delete), { showBatchDeleteDialog = true }, iconTint = MaterialTheme.colorScheme.error)
+                    ),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomPadding + 10.dp)
+                )
+            }
         }
     }
 }
@@ -945,6 +1080,7 @@ private fun OnlineArtistTrackRow(
                 )
                 val sourceLabel = when (result.source) {
                     com.yasinjahantigh.logarhythm.domain.model.DownloadSource.RADIOJAVAN -> "RadioJavan"
+                    com.yasinjahantigh.logarhythm.domain.model.DownloadSource.PERSIAN_WEB -> "Iranian Sites"
                     com.yasinjahantigh.logarhythm.domain.model.DownloadSource.DEEZER -> "Deezer"
                     com.yasinjahantigh.logarhythm.domain.model.DownloadSource.ITUNES -> "iTunes"
                     com.yasinjahantigh.logarhythm.domain.model.DownloadSource.YOUTUBE -> "YouTube"
@@ -1053,14 +1189,21 @@ private fun ArtistTrackRow(
     currentTrack: Track?,
     isPlaying: Boolean,
     viewModel: ArtistDetailViewModel,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    onLongClick: () -> Unit = {},
     onMenu: () -> Unit
 ) {
     val isCurrent = currentTrack?.id == track.id
     TrackListItem(
         track = track,
-        onClick = { viewModel.playTrack(track) },
+        onClick = { if (selectionMode) onToggleSelect() else viewModel.playTrack(track) },
+        onLongClick = onLongClick,
         isCurrentTrack = isCurrent,
         isPlaying = isCurrent && isPlaying,
+        selectionMode = selectionMode,
+        isSelected = isSelected,
         onMenuClick = onMenu,
         onPlayNext = { viewModel.playNext(track) }
     )

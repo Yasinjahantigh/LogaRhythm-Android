@@ -26,7 +26,7 @@ object SearchJsonParser {
             .map { json.optString(it) }
             .firstOrNull { it.isNotBlank() }
             .orEmpty()
-        val url = listOf("webpage_url", "url")
+        val url = listOf("webpage_url", "permalink_url", "url")
             .map { json.optString(it) }
             .firstOrNull { it.startsWith("http") }
             ?: defaultUrl(source, id)

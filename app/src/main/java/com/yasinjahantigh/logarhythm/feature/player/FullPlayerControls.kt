@@ -72,8 +72,8 @@ fun FullPlayerControls(
     compact: Boolean = false
 ) {
     val scheme = MaterialTheme.colorScheme
-    val playSize = if (compact) 62.dp else 72.dp
-    val skipSize = if (compact) 46.dp else 52.dp
+    val playSize = if (compact) 56.dp else 72.dp
+    val skipSize = if (compact) 42.dp else 52.dp
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(
@@ -128,8 +128,12 @@ fun FullPlayerControls(
                 }
             }
 
+    val haptic = LocalHapticFeedback.current
             FilledIconButton(
-                onClick = onTogglePlayPause,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTogglePlayPause()
+                },
                 interactionSource = playInteractionSource,
                 shape = playShape,
                 modifier = Modifier
@@ -160,7 +164,7 @@ fun FullPlayerControls(
                     Icon(
                         imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = stringResource(if (playing) R.string.cd_pause else R.string.cd_play),
-                        modifier = Modifier.size(if (compact) 32.dp else 36.dp)
+                        modifier = Modifier.size(if (compact) 28.dp else 36.dp)
                     )
                 }
             }

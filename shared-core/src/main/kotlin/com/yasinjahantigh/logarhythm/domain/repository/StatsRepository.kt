@@ -30,6 +30,8 @@ interface StatsRepository {
         sortBy: StatsSortBy = StatsSortBy.PLAY_COUNT
     ): Flow<List<TrackStat>>
 
+    fun getTrackStat(trackId: String): Flow<TrackStat?> = kotlinx.coroutines.flow.flowOf(null)
+
     fun getTopArtists(
         sinceTimestamp: Long = 0L,
         limit: Int = 50,

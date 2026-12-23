@@ -11,6 +11,31 @@ import kotlin.math.abs
  * Prevents mismatched songs (e.g. "Khodaye Binahayat" when "Khodafez" was requested)
  * from being silently chosen, downloaded, or tagged onto disk.
  */
+enum class DownloadMatchIssue {
+    TITLE,
+    ARTIST,
+    DURATION,
+    LOW_CONFIDENCE
+}
+
+/**
+ * Detailed outcome of comparing one candidate against the requested track.
+ * The UI uses this to tell the user which candidates look right and which
+ * ones still need a manual check.
+ */
+data class DownloadMatchEvaluation(
+    val isSafe: Boolean,
+    val exactIdMatch: Boolean = false,
+    val titleSimilarity: Double = 0.0,
+    val titleMatched: Boolean = false,
+    val artistChecked: Boolean = false,
+    val artistSimilarity: Double = 1.0,
+    val artistMatched: Boolean = true,
+    val durationChecked: Boolean = false,
+    val durationMatched: Boolean = true,
+    val combinedScore: Double = 0.0
+)
+
 object DownloadSafetyVerifier {
 
     const val MIN_TITLE_SIMILARITY = 0.65
@@ -42,29 +67,59 @@ object DownloadSafetyVerifier {
         candidateTitle: String,
         candidateArtist: String,
         candidateDurationMs: Long
-    ): Boolean {
+    ): Boolean = evaluateMatch(
+        expectedSource = expectedSource,
+        expectedTrackId = expectedTrackId,
+        expectedTitle = expectedTitle,
+        expectedArtist = expectedArtist,
+        expectedDurationMs = expectedDurationMs,
+        candidateSource = candidateSource,
+        candidateTrackId = candidateTrackId,
+        candidateTitle = candidateTitle,
+        candidateArtist = candidateArtist,
+        candidateDurationMs = candidateDurationMs
+    ).isSafe
+
+    /**
+     * Compares a candidate against the requested track and keeps every partial result so the
+     * UI can explain *why* a candidate is uncertain instead of silently rejecting it.
+     */
+    fun evaluateMatch(
+        expectedSource: DownloadSource,
+        expectedTrackId: String?,
+        expectedTitle: String,
+        expectedArtist: String,
+        expectedDurationMs: Long,
+        candidateSource: DownloadSource,
+        candidateTrackId: String?,
+        candidateTitle: String,
+        candidateArtist: String,
+        candidateDurationMs: Long
+    ): DownloadMatchEvaluation {
         // 1. Exact ID match on the same source
         if (expectedSource == candidateSource &&
             !expectedTrackId.isNullOrBlank() &&
             !candidateTrackId.isNullOrBlank() &&
             cleanId(expectedTrackId) == cleanId(candidateTrackId)
         ) {
-            return true
+            return DownloadMatchEvaluation(
+                isSafe = true,
+                exactIdMatch = true,
+                titleSimilarity = 1.0,
+                titleMatched = true,
+                combinedScore = 1.0
+            )
         }
 
         // 2. Normalized Title Check
         val normExpectedTitle = normalize(expectedTitle)
         val normCandidateTitle = normalize(candidateTitle)
         if (normExpectedTitle.isBlank() || normCandidateTitle.isBlank()) {
-            return false
+            return DownloadMatchEvaluation(isSafe = false)
         }
 
         val titleSim = titleSimilarity(normExpectedTitle, normCandidateTitle)
-        // If title similarity is below minimum threshold, reject immediately.
-        // e.g. "khodafez" vs "khodaye binahayat" has similarity 0.0 -> rejected!
-        if (titleSim < MIN_TITLE_SIMILARITY) {
-            return false
-        }
+        val titleMatched = titleSim >= MIN_TITLE_SIMILARITY
 
         // 3. Normalized Artist Check (if expected artist is known)
         val normExpectedArtist = normalize(expectedArtist)
@@ -77,7 +132,8 @@ object DownloadSafetyVerifier {
             !DownloadMetadataMerge.isPlaceholder(candidateArtist)
 
         var artistSim = 1.0
-        if (hasKnownExpectedArtist && hasKnownCandidateArtist) {
+        val artistChecked = hasKnownExpectedArtist && hasKnownCandidateArtist
+        if (artistChecked) {
             artistSim = artistSimilarity(normExpectedArtist, normCandidateArtist)
             // YouTube/SoundCloud uploaders are often record labels or music channels (e.g. "Avang Music")
             // while the track artist appears in the video/track title ("Shadmehr - Taghdir").
@@ -87,23 +143,27 @@ object DownloadSafetyVerifier {
                     artistSim = artistInTitleSim
                 }
             }
-            // If the artists are completely different, reject!
-            if (artistSim < MIN_ARTIST_SIMILARITY) {
-                return false
-            }
         }
+        val artistMatched = artistSim >= MIN_ARTIST_SIMILARITY
 
         // 4. Duration Check (if both durations are known and positive)
-        if (expectedDurationMs > 0L && candidateDurationMs > 0L) {
-            val diffMs = abs(expectedDurationMs - candidateDurationMs)
-            if (diffMs > MAX_DURATION_DIFFERENCE_MS) {
-                return false
-            }
-        }
+        val durationChecked = expectedDurationMs > 0L && candidateDurationMs > 0L
+        val durationMatched = !durationChecked ||
+            abs(expectedDurationMs - candidateDurationMs) <= MAX_DURATION_DIFFERENCE_MS
 
         // 5. Combined Confidence
         val combinedScore = (titleSim * 0.65) + (artistSim * 0.35)
-        return combinedScore >= 0.60
+        return DownloadMatchEvaluation(
+            isSafe = titleMatched && artistMatched && durationMatched && combinedScore >= 0.60,
+            titleSimilarity = titleSim,
+            titleMatched = titleMatched,
+            artistChecked = artistChecked,
+            artistSimilarity = artistSim,
+            artistMatched = artistMatched,
+            durationChecked = durationChecked,
+            durationMatched = durationMatched,
+            combinedScore = combinedScore
+        )
     }
 
     /**
@@ -154,35 +214,67 @@ object DownloadSafetyVerifier {
         artistExtractor: (T) -> String,
         durationExtractor: (T) -> Long,
         hasReadyAudioExtractor: (T) -> Boolean = { false }
-    ): T? {
-        val verified = candidates.filter { candidate ->
-            isSafeMatch(
-                expectedSource = expectedSource,
-                expectedTrackId = expectedTrackId,
-                expectedTitle = expectedTitle,
-                expectedArtist = expectedArtist,
-                expectedDurationMs = expectedDurationMs,
-                candidateSource = candidateSource,
-                candidateTrackId = trackIdExtractor(candidate),
-                candidateTitle = titleExtractor(candidate),
-                candidateArtist = artistExtractor(candidate),
-                candidateDurationMs = durationExtractor(candidate)
-            )
-        }
+    ): T? = findRankedMatches(
+        expectedSource = expectedSource,
+        expectedTrackId = expectedTrackId,
+        expectedTitle = expectedTitle,
+        expectedArtist = expectedArtist,
+        expectedDurationMs = expectedDurationMs,
+        candidates = candidates,
+        candidateSource = candidateSource,
+        trackIdExtractor = trackIdExtractor,
+        titleExtractor = titleExtractor,
+        artistExtractor = artistExtractor,
+        durationExtractor = durationExtractor,
+        hasReadyAudioExtractor = hasReadyAudioExtractor
+    ).firstOrNull()
 
-        if (verified.isEmpty()) return null
-
-        return verified.maxByOrNull { candidate ->
-            matchScore(
-                expectedTitle = expectedTitle,
-                expectedArtist = expectedArtist,
-                expectedDurationMs = expectedDurationMs,
-                candidateTitle = titleExtractor(candidate),
-                candidateArtist = artistExtractor(candidate),
-                candidateDurationMs = durationExtractor(candidate),
-                hasReadyAudio = hasReadyAudioExtractor(candidate)
-            )
-        }
+    /**
+     * All candidates that pass strict verification, ordered best-first. The downloader walks
+     * this list so one broken/encrypted stream never aborts the whole fallback chain.
+     */
+    fun <T> findRankedMatches(
+        expectedSource: DownloadSource,
+        expectedTrackId: String?,
+        expectedTitle: String,
+        expectedArtist: String,
+        expectedDurationMs: Long,
+        candidates: List<T>,
+        candidateSource: DownloadSource,
+        trackIdExtractor: (T) -> String?,
+        titleExtractor: (T) -> String,
+        artistExtractor: (T) -> String,
+        durationExtractor: (T) -> Long,
+        hasReadyAudioExtractor: (T) -> Boolean = { false }
+    ): List<T> {
+        return candidates
+            .filter { candidate ->
+                isSafeMatch(
+                    expectedSource = expectedSource,
+                    expectedTrackId = expectedTrackId,
+                    expectedTitle = expectedTitle,
+                    expectedArtist = expectedArtist,
+                    expectedDurationMs = expectedDurationMs,
+                    candidateSource = candidateSource,
+                    candidateTrackId = trackIdExtractor(candidate),
+                    candidateTitle = titleExtractor(candidate),
+                    candidateArtist = artistExtractor(candidate),
+                    candidateDurationMs = durationExtractor(candidate)
+                )
+            }
+            .map { candidate ->
+                candidate to matchScore(
+                    expectedTitle = expectedTitle,
+                    expectedArtist = expectedArtist,
+                    expectedDurationMs = expectedDurationMs,
+                    candidateTitle = titleExtractor(candidate),
+                    candidateArtist = artistExtractor(candidate),
+                    candidateDurationMs = durationExtractor(candidate),
+                    hasReadyAudio = hasReadyAudioExtractor(candidate)
+                )
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
     }
 
     /**
@@ -228,39 +320,86 @@ object DownloadSafetyVerifier {
 
     fun titleSimilarity(a: String, b: String): Double {
         if (a == b) return 1.0
-        val tokensA = a.split(' ').filter { it.isNotBlank() }
-        val tokensB = b.split(' ').filter { it.isNotBlank() }
+        val rawTokensA = a.split(' ').filter { it.isNotBlank() }
+        val rawTokensB = b.split(' ').filter { it.isNotBlank() }
+        if (rawTokensA.isEmpty() || rawTokensB.isEmpty()) return 0.0
+
+        // Track numbers/bitrates glued to a word ("Rakab10", "Song2024") should still match
+        // the clean title token ("Rakab", "Song") used by catalog metadata.
+        val tokensA = rawTokensA.map(::stripTrailingDigits).filter { it.isNotBlank() }.toSet()
+        val tokensB = rawTokensB.map(::stripTrailingDigits).filter { it.isNotBlank() }.toSet()
         if (tokensA.isEmpty() || tokensB.isEmpty()) return 0.0
 
-        val setA = tokensA.toSet()
-        val setB = tokensB.toSet()
-        val intersection = setA.intersect(setB).size.toDouble()
-        val union = setA.union(setB).size.toDouble()
+        val intersection = tokensA.intersect(tokensB).size.toDouble()
+        val union = tokensA.union(tokensB).size.toDouble()
         val jaccard = intersection / union
 
-        val minSize = minOf(setA.size, setB.size).toDouble()
+        val minSize = minOf(tokensA.size, tokensB.size).toDouble()
         val containment = intersection / minSize
 
         // Levenshtein-based similarity for single-token typo/transliteration tolerance
         if (tokensA.size == 1 && tokensB.size == 1) {
-            val levSim = levenshteinSimilarity(tokensA[0], tokensB[0])
+            val levSim = levenshteinSimilarity(tokensA.first(), tokensB.first())
             return maxOf(jaccard, levSim)
         }
 
-        return maxOf(jaccard, containment * 0.85)
+        val fuzzyContainment = fuzzyTokenContainment(tokensA, tokensB)
+        return maxOf(jaccard, containment * 0.85, fuzzyContainment * 0.85)
     }
 
     fun artistSimilarity(a: String, b: String): Double {
         if (a == b) return 1.0
-        val tokensA = a.split(' ').filter { it.isNotBlank() && it !in COLLABORATION_TOKENS }.toSet()
-        val tokensB = b.split(' ').filter { it.isNotBlank() && it !in COLLABORATION_TOKENS }.toSet()
+        val tokensA = a.split(' ')
+            .filter { it.isNotBlank() && it !in COLLABORATION_TOKENS }
+            .map(::stripTrailingDigits)
+            .filter { it.isNotBlank() }
+            .toSet()
+        val tokensB = b.split(' ')
+            .filter { it.isNotBlank() && it !in COLLABORATION_TOKENS }
+            .map(::stripTrailingDigits)
+            .filter { it.isNotBlank() }
+            .toSet()
         if (tokensA.isEmpty() || tokensB.isEmpty()) return 0.0
 
         val intersection = tokensA.intersect(tokensB).size.toDouble()
         val union = tokensA.union(tokensB).size.toDouble()
         val jaccard = intersection / union
         val containment = intersection / minOf(tokensA.size, tokensB.size).toDouble()
-        return maxOf(jaccard, containment * 0.9)
+        val fuzzyContainment = fuzzyTokenContainment(tokensA, tokensB)
+        return maxOf(jaccard, containment * 0.9, fuzzyContainment * 0.9)
+    }
+
+    /**
+     * Compares the shortest token set against the longest one with fuzzy (Levenshtein) token
+     * matching. Only strong token matches count, so "Khodafez" still never matches "Khodaye".
+     */
+    private fun fuzzyTokenContainment(tokensA: Set<String>, tokensB: Set<String>): Double {
+        val shorter = if (tokensA.size <= tokensB.size) tokensA else tokensB
+        val longer = if (tokensA.size <= tokensB.size) tokensB else tokensA
+        if (shorter.isEmpty() || longer.isEmpty()) return 0.0
+        var total = 0.0
+        for (token in shorter) {
+            if (token in longer) {
+                total += 1.0
+                continue
+            }
+            if (token.length < MIN_FUZZY_TOKEN_LENGTH) continue
+            var best = 0.0
+            for (other in longer) {
+                if (other.length < MIN_FUZZY_TOKEN_LENGTH) continue
+                val similarity = levenshteinSimilarity(token, other)
+                if (similarity > best) best = similarity
+            }
+            if (best >= MIN_FUZZY_TOKEN_SIMILARITY) total += best
+        }
+        return total / shorter.size
+    }
+
+    private fun stripTrailingDigits(token: String): String {
+        var end = token.length
+        while (end > 0 && token[end - 1].isDigit()) end--
+        val removed = token.length - end
+        return if (removed in 1..3 && end >= 3) token.substring(0, end) else token
     }
 
     private fun cleanChannelName(normArtist: String, isStreamingUploader: Boolean): String {
@@ -272,6 +411,8 @@ object DownloadSafetyVerifier {
 
     private val COLLABORATION_TOKENS = setOf("feat", "ft", "featuring", "with", "and", "x", "vs", "و")
     private val CHANNEL_NOISE_TOKENS = setOf("topic", "vevo", "official", "channel", "music", "records")
+    private const val MIN_FUZZY_TOKEN_LENGTH = 4
+    private const val MIN_FUZZY_TOKEN_SIMILARITY = 0.80
 
     private fun levenshteinSimilarity(s1: String, s2: String): Double {
         val maxLen = maxOf(s1.length, s2.length)

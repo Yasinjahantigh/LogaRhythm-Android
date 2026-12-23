@@ -56,12 +56,11 @@ data class SyncedLyricsResult(
     fun toLrc(): String {
         val filled = interpolateMissingTimes(lines)
         if (filled.none { it.startMs != null }) return ""
-        // Emit every line in the original lyric order. Interpolation already places estimated
-        // lines between their neighbours, and clamping any out-of-order measured anchors keeps
-        // timestamps monotonic so LrcParser.formatLines cannot reorder or drop user text.
+        // Emit every lyric line in the original order. Clamping any out-of-order measured anchors
+        // keeps timestamps monotonic so LrcParser.formatLines cannot reorder or drop user text.
         var previousMs = 0L
         val emitted = filled.map { line ->
-            val timestamp = maxOf(line.startMs ?: 0L, previousMs).coerceAtLeast(0L)
+            val timestamp = maxOf(line.startMs ?: previousMs, previousMs).coerceAtLeast(0L)
             previousMs = timestamp
             LyricLine(timestamp, line.originalText)
         }
@@ -93,7 +92,9 @@ data class SyncedLyricsResult(
                 result[position] = line.copy(startMs = start, endMs = end)
             }
         }
-        if (result.none { it.startMs == null }) return result
+        if (result.none { it.startMs == null }) {
+            return result
+        }
 
         val strideMs = estimateStrideMs(lines, result)
 

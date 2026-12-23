@@ -14,9 +14,9 @@ data class ActiveInstrumentalGap(
 )
 
 /**
- * Pure detector for instrumental breaks in synced lyrics.
- * Only reports a gap for the exact live playback moment — never for past or future gaps —
- * so scrolling backward or forward leaves zero visual trace.
+ * Pure detector for instrumental intro and outro breaks in synced lyrics.
+ * Only reports a gap before the first vocal line (slotIndex = -1) or after the last vocal line
+ * (slotIndex = -2), never mid-song between vocal lines so early-ending lines don't interrupt reading.
  */
 object LyricsInstrumentalDetector {
 
@@ -67,19 +67,7 @@ object LyricsInstrumentalDetector {
         val current = lines[activeIndex]
         val next = lines.getOrNull(activeIndex + 1)
 
-        // 2. Explicit blank or instrumental-marker LRC line (only when > 4s long)
-        if (isInstrumentalMarker(current.text)) {
-            val start = current.timestampMs
-            val end = (next?.timestampMs?.minus(EXIT_LEAD_MS))
-                ?: if (trackDurationMs > 0L) (trackDurationMs - EXIT_LEAD_MS) else (start + 10_000L)
-            if ((end - start) > MIN_SILENCE_MS && effectivePosMs in start..end) {
-                val p = ((effectivePosMs - start).toFloat() / (end - start).toFloat()).coerceIn(0f, 1f)
-                return ActiveInstrumentalGap(slotIndex = activeIndex, progress = p)
-            }
-            return null
-        }
-
-        // 3. Instrumental outro after the final vocal line when trackDurationMs is known
+        // 2. Instrumental outro after the final vocal line when trackDurationMs is known
         if (next == null) {
             if (trackDurationMs <= 0L) return null
             val estSingEnd = if (current.words.isNotEmpty()) {
@@ -95,25 +83,6 @@ object LyricsInstrumentalDetector {
                 return ActiveInstrumentalGap(slotIndex = -2, progress = p)
             }
             return null
-        }
-
-        // 4. Natural instrumental gap between two vocal lines (must leave > 4s of real silence)
-        val gapMs = next.timestampMs - current.timestampMs
-        if (gapMs <= MIN_SILENCE_MS) return null
-
-        val estimatedSingEnd = if (current.words.isNotEmpty()) {
-            (current.words.last().startMs + 1_300L).coerceAtLeast(current.timestampMs + 1_800L)
-        } else {
-            val estDuration = (1_700L + current.text.length * 60L).coerceIn(2_300L, 4_000L)
-            current.timestampMs + estDuration
-        }
-
-        val breakEnd = next.timestampMs - EXIT_LEAD_MS
-        if ((breakEnd - estimatedSingEnd) <= MIN_SILENCE_MS) return null
-
-        if (effectivePosMs in estimatedSingEnd..breakEnd) {
-            val p = ((effectivePosMs - estimatedSingEnd).toFloat() / (breakEnd - estimatedSingEnd).toFloat()).coerceIn(0f, 1f)
-            return ActiveInstrumentalGap(slotIndex = activeIndex, progress = p)
         }
 
         return null

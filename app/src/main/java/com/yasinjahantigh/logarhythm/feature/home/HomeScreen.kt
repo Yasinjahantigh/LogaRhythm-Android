@@ -99,11 +99,15 @@ fun HomeScreen(
     onNavigateToTagEditor: (String) -> Unit = {},
     onNavigateToSync: () -> Unit = {},
     onNavigateToPlaylist: (Long) -> Unit = {},
+    onNavigateToWrapped: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val dailyMixes by viewModel.dailyMixes.collectAsStateWithLifecycle()
+    val artistMixes by viewModel.artistMixes.collectAsStateWithLifecycle()
+    val artistPhotos by viewModel.artistPhotos.collectAsStateWithLifecycle()
     val recentlyPlayed by viewModel.recentlyPlayed.collectAsStateWithLifecycle()
     val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
+    val isLibraryLoaded by viewModel.isLibraryLoaded.collectAsStateWithLifecycle()
     val recentlyAdded by viewModel.recentlyAdded.collectAsStateWithLifecycle()
     val mostPlayed by viewModel.mostPlayed.collectAsStateWithLifecycle()
     val totalTimeMs by viewModel.totalListenTimeMs.collectAsStateWithLifecycle()
@@ -173,7 +177,13 @@ fun HomeScreen(
             .fillMaxSize()
             .testTag("home_screen")
     ) { innerPadding ->
-        if (isLibraryEmpty) {
+        if (!isLibraryLoaded && isLibraryEmpty) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            )
+        } else if (isLibraryEmpty) {
             var audioGranted by remember { mutableStateOf(PermissionUtils.hasAudioPermission(context)) }
             var askedOnce by remember { mutableStateOf(false) }
             val permissionLauncher = rememberLauncherForActivityResult(
@@ -283,6 +293,85 @@ fun HomeScreen(
                             isJamActive = activeLiveJam != null,
                             modifier = Modifier.staggeredEntrance(0)
                         )
+                    }
+
+                    // Prominent top Nowruz Wrapped Persepolis Hero (seasonal window; always accessible from Settings & Stats)
+                    val forceWrappedBannerForTesting = false
+                    item(key = "wrapped_hero_banner") {
+                        val wrappedCalStr by viewModel.wrappedCalendar.collectAsStateWithLifecycle()
+                        val dismissedYear by viewModel.wrappedBannerDismissedYear.collectAsStateWithLifecycle()
+                        val wrappedCal = com.yasinjahantigh.logarhythm.domain.wrapped.WrappedCalendar.fromKey(wrappedCalStr)
+                        val curWrappedYear = com.yasinjahantigh.logarhythm.domain.wrapped.JalaliDate.currentYear(wrappedCal)
+                        val showSeasonal = (forceWrappedBannerForTesting ||
+                            com.yasinjahantigh.logarhythm.domain.wrapped.JalaliDate.isSeasonalBannerWindow(wrappedCal)) &&
+                            dismissedYear != curWrappedYear
+                        if (showSeasonal) {
+                            androidx.compose.material3.Surface(
+                                onClick = onNavigateToWrapped,
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
+                                color = androidx.compose.ui.graphics.Color(0xFF141311),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.2.dp,
+                                    androidx.compose.ui.graphics.Color(0xFFD6B36E).copy(alpha = 0.55f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    .testTag("home_wrapped_seasonal_banner")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "✦  ${stringResource(R.string.wrapped_brand_persepolis)}  ·  $curWrappedYear",
+                                            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = androidx.compose.ui.graphics.Color(0xFFD6B36E)
+                                        )
+                                        TextButton(
+                                            onClick = { viewModel.dismissWrappedBanner(curWrappedYear) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                        ) {
+                                            Text(
+                                                text = "×",
+                                                style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
+                                                color = androidx.compose.ui.graphics.Color(0xFFEFEADF).copy(alpha = 0.72f)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = stringResource(R.string.wrapped_entry_title),
+                                        style = androidx.compose.material3.MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = androidx.compose.ui.graphics.Color(0xFFEFEADF)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.wrapped_entry_subtitle),
+                                        style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                                        color = androidx.compose.ui.graphics.Color(0xFFEFEADF).copy(alpha = 0.78f)
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    androidx.compose.material3.Surface(
+                                        shape = androidx.compose.foundation.shape.RoundedCornerShape(99.dp),
+                                        color = androidx.compose.ui.graphics.Color(0xFFD6B36E)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.wrapped_entry_cta),
+                                            style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = androidx.compose.ui.graphics.Color(0xFF141311),
+                                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     item(key = "feature_guide_banner") {
@@ -474,6 +563,35 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    if (uiVisibility.homeShowDailyMixes && artistMixes.isNotEmpty()) {
+                        item(key = "artist_mixes") {
+                            HomeArtistMixesSection(
+                                mixes = artistMixes,
+                                artistPhotos = artistPhotos,
+                                onMixClick = { mix ->
+                                    val title = if (mix.kind == com.yasinjahantigh.logarhythm.domain.mix.ArtistMixKind.RADIO) {
+                                        context.getString(R.string.artist_mix_radio_title, mix.artistName)
+                                    } else {
+                                        context.getString(R.string.artist_mix_this_is_title, mix.artistName)
+                                    }
+                                    val desc = if (mix.kind == com.yasinjahantigh.logarhythm.domain.mix.ArtistMixKind.RADIO && mix.subtitleArtists.isNotEmpty()) {
+                                        context.getString(R.string.artist_mix_radio_subtitle, mix.subtitleArtists.joinToString(", "))
+                                    } else {
+                                        context.getString(R.string.artist_mix_this_is_subtitle, mix.artistName)
+                                    }
+                                    selectedMixTitleOverride = title
+                                    selectedMixDescOverride = desc
+                                    selectedMixForDetail = DailyMix(
+                                        id = mix.id,
+                                        tracks = mix.tracks,
+                                        seedDate = System.currentTimeMillis()
+                                    )
+                                },
+                                onPlayMix = { mix -> viewModel.playTracks(mix.tracks, 0) }
+                            )
                         }
                     }
 

@@ -5,7 +5,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,11 +28,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -60,12 +63,16 @@ fun FastScroller(
     }
 
     val coroutineScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var isDragging by remember { mutableStateOf(false) }
     var currentLetter by remember { mutableStateOf("") }
     var thumbPositionRatio by remember { mutableFloatStateOf(0f) }
     var maxHeightPx by remember { mutableFloatStateOf(1f) }
     val thumbHeightDp = 44.dp
-    val thumbHeightPx = with(LocalDensity.current) { thumbHeightDp.toPx() }
+    val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
+    val bubbleOffsetPx = with(density) { 64.dp.toPx() }.roundToInt()
 
     Box(
         modifier = modifier
@@ -79,50 +86,43 @@ fun FastScroller(
             val ratio = if (isDragging) {
                 thumbPositionRatio
             } else {
-                (listState.firstVisibleItemIndex.toFloat() / itemCount.toFloat()).coerceIn(0f, 1f)
+                val visibleCount = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+                val maxFirst = (itemCount - visibleCount).coerceAtLeast(1)
+                (listState.firstVisibleItemIndex.toFloat() / maxFirst.toFloat()).coerceIn(0f, 1f)
             }
             return ratio * availableTrackHeight
         }
 
+        fun updateDragTarget(posY: Float) {
+            val ratio = (posY / maxHeightPx).coerceIn(0f, 1f)
+            thumbPositionRatio = ratio
+            val targetIndex = (ratio * (itemCount - 1)).roundToInt().coerceIn(0, itemCount - 1)
+            val nextLetter = getItemLetter(targetIndex)
+            if (nextLetter != currentLetter && nextLetter.isNotBlank()) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            currentLetter = nextLetter
+            coroutineScope.launch { listState.scrollToItem(targetIndex) }
+        }
+
+        // Drag-only on a slim edge strip so taps on row overflow menus are never hijacked.
         Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
-                .width(28.dp)
+                .width(20.dp)
                 .padding(vertical = 16.dp)
-                .pointerInput(itemCount, maxHeightPx) {
-                    detectTapGestures(
-                        onPress = { offset ->
-                            val ratio = (offset.y / maxHeightPx).coerceIn(0f, 1f)
-                            thumbPositionRatio = ratio
-                            val targetIndex = (ratio * (itemCount - 1)).roundToInt().coerceIn(0, itemCount - 1)
-                            currentLetter = getItemLetter(targetIndex)
-                            isDragging = true
-                            coroutineScope.launch { listState.scrollToItem(targetIndex) }
-                            tryAwaitRelease()
-                            isDragging = false
-                        }
-                    )
-                }
                 .pointerInput(itemCount, maxHeightPx) {
                     detectDragGestures(
                         onDragStart = { offset ->
                             isDragging = true
-                            val ratio = (offset.y / maxHeightPx).coerceIn(0f, 1f)
-                            thumbPositionRatio = ratio
-                            val targetIndex = (ratio * (itemCount - 1)).roundToInt().coerceIn(0, itemCount - 1)
-                            currentLetter = getItemLetter(targetIndex)
-                            coroutineScope.launch { listState.scrollToItem(targetIndex) }
+                            updateDragTarget(offset.y)
                         },
                         onDragEnd = { isDragging = false },
                         onDragCancel = { isDragging = false },
                         onDrag = { change, _ ->
                             change.consume()
-                            val ratio = (change.position.y / maxHeightPx).coerceIn(0f, 1f)
-                            thumbPositionRatio = ratio
-                            val targetIndex = (ratio * (itemCount - 1)).roundToInt().coerceIn(0, itemCount - 1)
-                            currentLetter = getItemLetter(targetIndex)
-                            coroutineScope.launch { listState.scrollToItem(targetIndex) }
+                            updateDragTarget(change.position.y)
                         }
                     )
                 }
@@ -148,7 +148,7 @@ fun FastScroller(
                 .align(Alignment.TopEnd)
                 .offset {
                     IntOffset(
-                        x = -72,
+                        x = if (isRtl) bubbleOffsetPx else -bubbleOffsetPx,
                         y = (computeThumbOffsetPx() - 16).roundToInt()
                             .coerceIn(20, (maxHeightPx - 80).roundToInt().coerceAtLeast(20))
                     )

@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -95,7 +96,9 @@ fun MusicDock(
     ) {
         Column {
             if (miniPlayer != null) {
-                miniPlayer()
+                Box(modifier = Modifier.fillMaxWidth().clipToBounds()) {
+                    miniPlayer()
+                }
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     thickness = 0.6.dp,

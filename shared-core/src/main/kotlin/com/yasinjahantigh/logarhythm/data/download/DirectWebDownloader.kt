@@ -98,10 +98,19 @@ class DirectWebDownloader @Inject constructor(
         downloadId: String,
         onProgress: (Float, Long, String) -> Unit
     ): String? {
+        val originReferer = runCatching {
+            val parsed = URI(url)
+            if (!parsed.scheme.isNullOrBlank() && !parsed.host.isNullOrBlank()) {
+                "${parsed.scheme}://${parsed.host}/"
+            } else null
+        }.getOrNull()
         val request = Request.Builder()
             .url(url)
             .header("Accept", "audio/*,*/*")
             .header("User-Agent", BROWSER_USER_AGENT)
+            .apply {
+                if (originReferer != null) header("Referer", originReferer)
+            }
             .build()
         val call = audioClient.newCall(request)
         runningCalls[downloadId] = call

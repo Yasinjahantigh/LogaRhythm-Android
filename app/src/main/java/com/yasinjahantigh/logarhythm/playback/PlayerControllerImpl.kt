@@ -282,19 +282,38 @@ class PlayerControllerImpl @Inject constructor(
         restoreJob = scope.launch {
             val restored = queuePersistenceManager.restoreQueue() ?: return@launch
             if (controller.mediaItemCount != 0 || _queue.value.isNotEmpty()) return@launch
-            _queue.value = restored.tracks
+            val validIds = withContext(Dispatchers.IO) {
+                runCatching { trackRepositoryLazy.get().getAllTracks().first().map { it.id }.toHashSet() }
+                    .getOrNull()
+            }
+            val candidateTracks = restored.tracks.filter { track ->
+                track.uri.isNotBlank() && (validIds == null || track.id in validIds)
+            }
+            if (candidateTracks.isEmpty()) return@launch
+            val originalActiveId = restored.tracks.getOrNull(restored.currentIndex)?.id
+            val restoredIndex = candidateTracks.indexOfFirst { it.id == originalActiveId }
+                .takeIf { it >= 0 }
+                ?: restored.currentIndex.coerceIn(0, candidateTracks.lastIndex)
+            val restoredPos = if (candidateTracks.getOrNull(restoredIndex)?.id == originalActiveId) {
+                restored.positionMs.coerceAtLeast(0L)
+            } else 0L
+            val restoredOriginal = restored.originalTracks.filter { track ->
+                track.uri.isNotBlank() && (validIds == null || track.id in validIds)
+            }.ifEmpty { candidateTracks }
+            _queue.value = candidateTracks
+            _queueIndex.value = restoredIndex
             _shuffle.value = restored.shuffle
-            originalQueue = restored.originalTracks
-            restored.tracks.forEach { trackMap[it.id] = it }
-            val track = restored.tracks.getOrNull(restored.currentIndex)
+            originalQueue = restoredOriginal
+            candidateTracks.forEach { trackMap[it.id] = it }
+            val track = candidateTracks.getOrNull(restoredIndex)
             _currentTrack.value = track
-            _position.value = restored.positionMs
+            _position.value = restoredPos
             if (track != null && track.durationMs > 0L) _duration.value = track.durationMs
             val mediaItems = withContext(Dispatchers.Default) {
-                restored.tracks.map { MediaItemMapper.toMediaItem(it) }
+                candidateTracks.map { MediaItemMapper.toMediaItem(it) }
             }
             if (controller.mediaItemCount != 0) return@launch
-            controller.setMediaItems(mediaItems, restored.currentIndex, restored.positionMs)
+            controller.setMediaItems(mediaItems, restoredIndex, restoredPos)
             controller.prepare()
         }
     }
@@ -580,7 +599,25 @@ class PlayerControllerImpl @Inject constructor(
     }
 
     override fun pause() = execute { it.pause(); saveQueueState(immediate = true) }
-    override fun resume() = execute { it.play() }
+    override fun resume() = execute { controller ->
+        if (controller.mediaItemCount == 0 && _queue.value.isNotEmpty()) {
+            val targetTracks = _queue.value
+            val startIndex = _queueIndex.value.coerceIn(0, targetTracks.lastIndex)
+            val resumePos = _position.value.coerceAtLeast(0L)
+            controller.setMediaItems(targetTracks.map(MediaItemMapper::toMediaItem), startIndex, resumePos)
+            controller.prepare()
+            controller.play()
+        } else {
+            when (controller.playbackState) {
+                Player.STATE_IDLE -> controller.prepare()
+                Player.STATE_ENDED -> {
+                    controller.seekTo(0L)
+                    controller.prepare()
+                }
+            }
+            controller.play()
+        }
+    }
     override fun next() = execute { controller ->
         if (controller.hasNextMediaItem()) {
             controller.seekToNextMediaItem()

@@ -255,7 +255,7 @@ class SharedCoreSyncTest {
     }
 
     @Test
-    fun `OnlineLyricsSearchEngine prefers confident community synced lyrics over providers`() = runBlocking {
+    fun `OnlineLyricsSearchEngine prefers confident provider synced lyrics over community synced`() = runBlocking {
         val server = MockWebServer()
         server.start()
         try {
@@ -305,16 +305,18 @@ class SharedCoreSyncTest {
                 query = LyricsQuery("Song", "Artist", durationMs = 180_000L),
                 crowdsourceBaseUrl = server.url("/").toString().trimEnd('/')
             )
-            assertEquals("community", best?.providerId)
-            assertEquals(listOf("Community line one", "Community line two"), best?.lyrics?.lines?.map { it.text })
-            assertEquals("community", best?.candidates?.firstOrNull()?.providerId)
+            assertEquals("lrclib", best?.providerId)
+            assertEquals(listOf("Provider line one", "Provider line two"), best?.lyrics?.lines?.map { it.text })
+            assertEquals("lrclib", best?.candidates?.firstOrNull()?.providerId)
+            assertTrue(best?.candidates?.any { it.providerId == "community" } == true)
 
             val candidates = engine.searchCandidates(
                 providers = listOf(providerSource),
                 query = LyricsQuery("Song", "Artist", durationMs = 180_000L),
                 crowdsourceBaseUrl = server.url("/").toString().trimEnd('/')
             )
-            assertEquals("community", candidates.firstOrNull()?.providerId)
+            assertEquals("lrclib", candidates.firstOrNull()?.providerId)
+            assertEquals(listOf("lrclib", "community"), candidates.take(2).map { it.providerId })
         } finally {
             server.shutdown()
         }

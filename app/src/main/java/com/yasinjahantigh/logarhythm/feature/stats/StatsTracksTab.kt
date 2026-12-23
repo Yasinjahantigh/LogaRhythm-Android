@@ -175,6 +175,7 @@ private fun TrackStatRow(
             )
             val playsStr = stringResource(R.string.stats_play_count, stat.playCount)
             val timeStr = TimeUtils.formatListeningTimeSummary(stat.totalListenTimeMs)
+            val completionStr = stringResource(R.string.stats_completion_short, stat.completionRatePercent)
             val primaryMetric = if (sortBy == StatsSortBy.LISTEN_TIME) timeStr else playsStr
             val secondaryMetric = if (sortBy == StatsSortBy.LISTEN_TIME) playsStr else timeStr
             Row(
@@ -199,6 +200,14 @@ private fun TrackStatRow(
                 Text(
                     text = " • $secondaryMetric",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+            if (stat.completedCount > 0 || stat.skippedCount > 0) {
+                Text(
+                    text = "$completionStr • ${stat.completedCount}/${stat.completedCount + stat.skippedCount}",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )

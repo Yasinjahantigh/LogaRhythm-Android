@@ -37,6 +37,7 @@ interface DesktopAudioBackend {
     fun seekTo(positionMs: Long)
     fun setVolume(volume: Float)
     fun setSpeed(speed: Float)
+    fun setEqualizer(enabled: Boolean, bandsDb: List<Float>) {}
     fun stop()
     fun release()
 }
@@ -67,10 +68,37 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
     private var currentSpeed: Float = 1.0f
 
     @Volatile
+    private var eqEnabled: Boolean = false
+
+    @Volatile
+    private var eqBandsDb: FloatArray = FloatArray(10)
+
+    @Volatile
     private var activeUsesJavaFx: Boolean = false
 
     override val supportsSpeedControl: Boolean
         get() = activeUsesJavaFx
+
+    override fun setEqualizer(enabled: Boolean, bandsDb: List<Float>) {
+        eqEnabled = enabled
+        val next = FloatArray(10) { i -> bandsDb.getOrNull(i)?.coerceIn(-12f, 12f) ?: 0f }
+        eqBandsDb = next
+        val fx = synchronized(lock) { activeJavaFxPlayer } ?: return
+        runCatching { Platform.runLater { applyJavaFxEqualizer(fx) } }
+    }
+
+    private fun applyJavaFxEqualizer(player: MediaPlayer) {
+        runCatching {
+            val eq = player.audioEqualizer
+            eq.isEnabled = eqEnabled
+            val bands = eq.bands
+            val gains = eqBandsDb
+            val count = minOf(bands.size, gains.size)
+            for (i in 0 until count) {
+                bands[i].gain = gains[i].toDouble().coerceIn(-12.0, 12.0)
+            }
+        }
+    }
 
     override fun play(
         file: File,
@@ -123,6 +151,7 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
                     javaFxReady.set(true)
                     volume = currentVolume.toDouble()
                     rate = currentSpeed.toDouble()
+                    applyJavaFxEqualizer(this)
                     val pendingSeek = pendingJavaFxSeekMs.getAndSet(-1L)
                     if (pendingSeek >= 0L) {
                         seek(Duration.millis(pendingSeek.toDouble()))
@@ -419,9 +448,15 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
                     var skippedBytes = 0L
                     if (skipMs > 0L) {
                         val toSkip = (skipMs * bytesPerSecond) / 1000L
-                        val skipBuf = ByteArray(8192)
+                        val skipBuf = ByteArray(32_768)
                         while (skippedBytes < toSkip && !stopped.get() && isActive() && pendingSeekMs.get() < 0L) {
-                            val need = minOf(skipBuf.size.toLong(), toSkip - skippedBytes).toInt()
+                            val remaining = toSkip - skippedBytes
+                            val skipped = runCatching { pcmStream.skip(remaining) }.getOrDefault(0L)
+                            if (skipped > 0L) {
+                                skippedBytes += skipped
+                                continue
+                            }
+                            val need = minOf(skipBuf.size.toLong(), remaining).toInt()
                             val n = pcmStream.read(skipBuf, 0, need)
                             if (n <= 0) break
                             skippedBytes += n
@@ -470,12 +505,14 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
                 var line: SourceDataLine? = null
                 file.inputStream().use { input ->
                     val decoder = FLACDecoder(input)
-                    var bytesPerSecond = 44100L * 4L
+                    var sourceBytesPerSecond = 44100L * 4L
                     var totalDurationMs = knownDurationMs
                     var decodedBytes = 0L
                     var skipTargetBytes = 0L
                     var lastReportMs = 0L
-                    var decodedBitsPerSample = 16
+                    var sourceBitsPerSample = 16
+                    var outputBitsPerSample = 16
+                    var sourceFrameBytes = 4
 
                     val processor = object : PCMProcessor {
                         override fun processStreamInfo(streamInfo: StreamInfo) {
@@ -483,7 +520,11 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
                             val ch = streamInfo.channels.coerceIn(1, 8)
                             val bps = streamInfo.bitsPerSample.coerceIn(8, 24)
                             val targetBps = if (bps == 8) 8 else 16
-                            decodedBitsPerSample = targetBps
+                            sourceBitsPerSample = bps
+                            outputBitsPerSample = targetBps
+                            val sourceBytesPerSample = (bps / 8).coerceAtLeast(1)
+                            sourceFrameBytes = sourceBytesPerSample * ch
+                            sourceBytesPerSecond = (sr * sourceFrameBytes).toLong().coerceAtLeast(1L)
                             val format = AudioFormat(
                                 AudioFormat.Encoding.PCM_SIGNED,
                                 sr,
@@ -493,11 +534,10 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
                                 sr,
                                 false
                             )
-                            bytesPerSecond = (sr * ch * (targetBps / 8)).toLong().coerceAtLeast(1L)
                             if (streamInfo.totalSamples > 0L && streamInfo.sampleRate > 0) {
                                 totalDurationMs = (streamInfo.totalSamples * 1000L) / streamInfo.sampleRate
                             }
-                            skipTargetBytes = if (skipMs > 0L) (skipMs * bytesPerSecond) / 1000L else 0L
+                            skipTargetBytes = if (skipMs > 0L) (skipMs * sourceBytesPerSecond) / 1000L else 0L
                             val info = DataLine.Info(SourceDataLine::class.java, format)
                             line = (AudioSystem.getLine(info) as SourceDataLine).apply {
                                 open(format, 16384)
@@ -524,8 +564,8 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
                             }
                             val offset = if (decodedBytes < skipTargetBytes) {
                                 val diff = (skipTargetBytes - decodedBytes).toInt()
-                                val frameBytes = (decodedBitsPerSample / 8).coerceAtLeast(1) * 2
-                                (diff / frameBytes) * frameBytes
+                                val fb = sourceFrameBytes.coerceAtLeast(1)
+                                (diff / fb) * fb
                             } else {
                                 0
                             }
@@ -533,10 +573,25 @@ class HybridDesktopAudioEngine : DesktopAudioBackend {
                             val activeLen = (len - offset).coerceAtLeast(0)
                             if (activeLen <= 0) return
 
-                            val copy = data.copyOfRange(offset, offset + activeLen)
-                            applyPcmVolume(copy, copy.size, decodedBitsPerSample, volume)
-                            line?.write(copy, 0, copy.size)
-                            val posMs = (decodedBytes * 1000L) / bytesPerSecond
+                            val outBytes = if (sourceBitsPerSample == 24) {
+                                val samples = activeLen / 3
+                                ByteArray(samples * 2).also { out ->
+                                    var src = offset
+                                    var dst = 0
+                                    repeat(samples) {
+                                        // Convert 24-bit LE to 16-bit LE by keeping the upper 2 bytes.
+                                        out[dst] = data[src + 1]
+                                        out[dst + 1] = data[src + 2]
+                                        src += 3
+                                        dst += 2
+                                    }
+                                }
+                            } else {
+                                data.copyOfRange(offset, offset + activeLen)
+                            }
+                            applyPcmVolume(outBytes, outBytes.size, outputBitsPerSample, volume)
+                            line?.write(outBytes, 0, outBytes.size)
+                            val posMs = (decodedBytes * 1000L) / sourceBytesPerSecond
                             val now = System.currentTimeMillis()
                             if (now - lastReportMs >= 200L) {
                                 lastReportMs = now

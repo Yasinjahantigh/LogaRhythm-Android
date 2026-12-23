@@ -37,8 +37,8 @@ class SaavnClient @Inject constructor(
         if (term.isBlank()) return@withContext emptyList()
         val encoded = URLEncoder.encode(term, Charsets.UTF_8.name())
 
-        val primaryUrl = "https://saavn.dev/api/search/songs?query=$encoded&limit=${limit.coerceIn(1, 40)}"
-        val fallbackUrl = "https://saavn.me/search/songs?query=$encoded&limit=${limit.coerceIn(1, 40)}"
+        val primaryUrl = "https://saavn.sumit.co/api/search/songs?query=$encoded&limit=${limit.coerceIn(1, 40)}"
+        val fallbackUrl = "https://saavn.dev/api/search/songs?query=$encoded&limit=${limit.coerceIn(1, 40)}"
 
         val json = fetchJson(primaryUrl) ?: fetchJson(fallbackUrl) ?: return@withContext emptyList()
         parseResults(json)

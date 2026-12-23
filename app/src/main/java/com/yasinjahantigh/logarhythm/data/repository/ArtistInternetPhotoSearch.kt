@@ -28,8 +28,9 @@ internal object ArtistInternetPhotoSearch {
     private const val WIKI_USER_AGENT =
         "LogaRhythmMusicPlayer/2.2 (https://github.com/Yasinjahantigh/LogaRhythm-Music-Player)"
 
-    private val BING_M_ATTR_REGEX = Regex("""\bm="(\{[^"]*?murl[^"]*?\})"""")
+    private val BING_M_ATTR_REGEX = Regex("""\bm="(\{[^"]*?\})"""")
     private val RAW_MURL_REGEX = Regex(""""murl"\s*:\s*"(https?://[^"]+)"""")
+    private val RAW_TURL_REGEX = Regex(""""turl"\s*:\s*"(https?://[^"]+)"""")
 
     private val BLOCKED_IMAGE_HINTS = listOf(
         "/images/artist//",
@@ -97,24 +98,34 @@ internal object ArtistInternetPhotoSearch {
         limit: Int
     ): List<ArtistPhotoCandidate> = runCatching {
         val encoded = URLEncoder.encode(searchQuery, "UTF-8")
-        val url = "https://www.bing.com/images/search?q=$encoded&first=1&count=28&FORM=HDRSC2"
+        val endpoints = listOf(
+            "https://www.bing.com/images/search?q=$encoded&first=1&count=28&FORM=HDRSC2",
+            "https://www.bing.com/images/async?q=$encoded&first=1&count=28&relp=28&scenario=ImageBasicHover&datsrc=N_I"
+        )
         val http = client.newBuilder()
             .connectTimeout(7, TimeUnit.SECONDS)
             .readTimeout(7, TimeUnit.SECONDS)
             .build()
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", BROWSER_USER_AGENT)
-            .header("Accept-Language", "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7")
-            .build()
-        http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                AppLog.w("ArtistPhoto", "Bing image search HTTP ${response.code} for '$searchQuery'")
-                return emptyList()
-            }
-            val html = response.body?.string().orEmpty()
-            parseBingImageHtml(html, labelFallback, limit)
+        for (url in endpoints) {
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", BROWSER_USER_AGENT)
+                .header("Accept-Language", "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7")
+                .build()
+            val parsed = runCatching {
+                http.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        AppLog.w("ArtistPhoto", "Bing image search HTTP ${response.code} for '$searchQuery'")
+                        emptyList()
+                    } else {
+                        val html = response.body?.string().orEmpty()
+                        parseBingImageHtml(html, labelFallback, limit)
+                    }
+                }
+            }.getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) return@runCatching parsed
         }
+        emptyList<ArtistPhotoCandidate>()
     }.onFailure { e ->
         AppLog.w("ArtistPhoto", "Bing image search failed for '$searchQuery': ${e.message}")
     }.getOrDefault(emptyList())
@@ -202,17 +213,22 @@ internal object ArtistInternetPhotoSearch {
             val unescaped = decodeHtmlEntities(match.groupValues[1])
             val obj = runCatching { JSONObject(unescaped) }.getOrNull() ?: continue
             val murl = normalizeWebUrl(obj.optString("murl"))
-            if (!isUsableWebPhotoUrl(murl)) continue
+            val turl = normalizeWebUrl(obj.optString("turl"))
+            val chosen = when {
+                isUsableWebPhotoUrl(murl) -> murl
+                isUsableWebPhotoUrl(turl) -> turl
+                else -> continue
+            }
             val mw = obj.optInt("mw", 0)
             val mh = obj.optInt("mh", 0)
-            if ((mw in 1 until 160) || (mh in 1 until 160)) continue
-            if (!seen.add(murl)) continue
+            if (chosen == murl && ((mw in 1 until 160) || (mh in 1 until 160))) continue
+            if (!seen.add(chosen)) continue
             val title = obj.optString("t")
                 .replace("\uE000", "")
                 .replace("\uE001", "")
                 .trim()
                 .ifBlank { fallbackLabel }
-            out += ArtistPhotoCandidate(url = murl, label = title, source = "Web")
+            out += ArtistPhotoCandidate(url = chosen, label = title, source = "Bing")
         }
 
         if (out.size < limit) {
@@ -221,7 +237,17 @@ internal object ArtistInternetPhotoSearch {
                 val raw = match.groupValues[1].replace("\\/", "/")
                 val url = normalizeWebUrl(raw)
                 if (isUsableWebPhotoUrl(url) && seen.add(url)) {
-                    out += ArtistPhotoCandidate(url = url, label = fallbackLabel, source = "Web")
+                    out += ArtistPhotoCandidate(url = url, label = fallbackLabel, source = "Bing")
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            for (match in RAW_TURL_REGEX.findAll(html)) {
+                if (out.size >= limit) break
+                val raw = match.groupValues[1].replace("\\/", "/")
+                val url = normalizeWebUrl(raw)
+                if (isUsableWebPhotoUrl(url) && seen.add(url)) {
+                    out += ArtistPhotoCandidate(url = url, label = fallbackLabel, source = "Bing")
                 }
             }
         }

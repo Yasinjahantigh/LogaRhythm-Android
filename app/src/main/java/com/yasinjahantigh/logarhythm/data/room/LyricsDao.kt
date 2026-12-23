@@ -30,6 +30,9 @@ interface LyricsDao {
     @Query("SELECT * FROM track_lyrics")
     suspend fun getAllLyricsOnce(): List<LyricsEntity>
 
+    @Query("SELECT * FROM track_lyrics WHERE source != 'deleted' AND content LIKE '%' || :query || '%' LIMIT :limit")
+    suspend fun searchLyrics(query: String, limit: Int = 40): List<LyricsEntity>
+
     @Query("SELECT offsetMs FROM lyrics_offsets WHERE trackId = :trackId")
     fun getOffset(trackId: String): Flow<Long?>
 

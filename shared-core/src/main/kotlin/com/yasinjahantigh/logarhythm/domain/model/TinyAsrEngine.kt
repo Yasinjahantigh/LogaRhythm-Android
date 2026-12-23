@@ -42,11 +42,16 @@ class TinyAsrEngine(
         }
         if (pcm.isEmpty()) return@withContext SpeechTranscript(emptyList(), languageHint, engineName)
 
+        val langs = if (languageHint != null && languageHint in model.languages) {
+            listOf(languageHint)
+        } else {
+            model.languages
+        }
         val segments = impl.transcribe(
             asr = asrRaw,
             vad = vadRaw,
             pcm = pcm,
-            langs = model.languages,
+            langs = langs,
             beam = beam,
             onProgress = onProgress
         )

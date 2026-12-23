@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -261,7 +262,7 @@ fun DownloadSearchTab(
             }
         }
 
-        if (preparing && sourceFilter != DownloadSource.SAAVN && sourceFilter != DownloadSource.RADIOJAVAN && sourceFilter != DownloadSource.DEEZER && sourceFilter != DownloadSource.ITUNES) {
+        if (preparing && sourceFilter != DownloadSource.SAAVN && sourceFilter != DownloadSource.RADIOJAVAN && sourceFilter != DownloadSource.PERSIAN_WEB && sourceFilter != DownloadSource.DEEZER && sourceFilter != DownloadSource.ITUNES) {
             PreparingRow()
         }
 
@@ -517,32 +518,67 @@ private fun DiscoveryFeedsShelf(
             )
         }
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(activeList.take(10), key = { "feed_${selectedFeed}_${it.id}" }) { item ->
+            items(activeList.take(12), key = { "feed_${selectedFeed}_${it.id}" }) { item ->
                 Surface(
                     modifier = Modifier
-                        .width(126.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .width(142.dp)
+                        .clip(RoundedCornerShape(18.dp))
                         .clickable { onResultClick(item) },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(
+                        0.7.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f)
+                    ),
                     color = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
                     Column(modifier = Modifier.padding(8.dp)) {
-                        ArtworkImage(
-                            uri = item.thumbnailUrl,
-                            fallbackKey = item.title,
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(92.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            contentDescription = item.title
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
+                                .height(126.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                        ) {
+                            ArtworkImage(
+                                uri = item.thumbnailUrl,
+                                fallbackKey = item.title,
+                                modifier = Modifier.fillMaxSize(),
+                                shape = RoundedCornerShape(13.dp),
+                                contentDescription = item.title
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height(42.dp)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.58f))
+                                        )
+                                    )
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.58f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(6.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(downloadSourceLabelRes(item.source)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = item.title,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -576,16 +612,20 @@ private fun SavedCollectionsRow(
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
         )
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(collections, key = { it.cacheKey }) { item ->
                 Surface(
                     modifier = Modifier
-                        .width(120.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .width(132.dp)
+                        .clip(RoundedCornerShape(18.dp))
                         .clickable { onOpen(item.cacheKey) },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(
+                        0.7.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f)
+                    ),
                     color = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
                     Column(modifier = Modifier.padding(8.dp)) {
@@ -594,17 +634,19 @@ private fun SavedCollectionsRow(
                             fallbackKey = item.title,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(92.dp),
-                            shape = if (item.kind == DownloadResultKind.ARTIST) CircleShape else RoundedCornerShape(12.dp),
+                                .height(116.dp),
+                            shape = if (item.kind == DownloadResultKind.ARTIST) CircleShape else RoundedCornerShape(13.dp),
                             contentDescription = item.title
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = item.title,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = if (item.kind == DownloadResultKind.ARTIST) TextAlign.Center else TextAlign.Start,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -636,6 +678,7 @@ private fun SourceFilterRow(
             DownloadSource.ITUNES,
             DownloadSource.DEEZER,
             DownloadSource.RADIOJAVAN,
+            DownloadSource.PERSIAN_WEB,
             DownloadSource.SAAVN,
             DownloadSource.YOUTUBE,
             DownloadSource.SOUNDCLOUD,

@@ -1,5 +1,17 @@
 package com.yasinjahantigh.logarhythm.feature.library
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -177,13 +189,16 @@ fun AlbumsTabContent(
     }
 }
 
-/** Round "profile" tiles in a 3-up grid; each artist gets a stable colour and monogram. */
+private enum class ArtistSortMode { MOST_SONGS, NAME, MOST_ALBUMS }
+
+/** Clean, decluttered Spotify/Apple Music-style artist list with dedicated sort, filter & fallback artwork. */
 @Composable
 fun ArtistsTabContent(
     artists: List<Artist>,
     onArtistClick: (String) -> Unit,
     modifier: Modifier = Modifier,
     artistPhotos: Map<String, String> = emptyMap(),
+    fallbackArtworks: Map<String, String> = emptyMap(),
     onOpenSmartOrganizer: (() -> Unit)? = null
 ) {
     if (artists.isEmpty()) {
@@ -194,33 +209,103 @@ fun ArtistsTabContent(
         )
         return
     }
+    var filterQuery by rememberSaveable { mutableStateOf("") }
+    var sortMode by rememberSaveable { mutableStateOf(ArtistSortMode.MOST_SONGS) }
+    var hideSingleTrack by rememberSaveable { mutableStateOf(false) }
+
+    val displayedArtists = remember(artists, filterQuery, sortMode, hideSingleTrack) {
+        val normQuery = com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(filterQuery.trim()).lowercase()
+        val filtered = artists.filter { artist ->
+            (!hideSingleTrack || artist.trackCount >= 2) &&
+                (normQuery.isEmpty() || com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(artist.name).lowercase().contains(normQuery))
+        }
+        when (sortMode) {
+            ArtistSortMode.MOST_SONGS -> filtered.sortedWith(
+                compareByDescending<Artist> { it.trackCount }
+                    .thenByDescending { it.albumCount }
+                    .thenBy { it.name.lowercase() }
+            )
+            ArtistSortMode.NAME -> filtered.sortedBy { it.name.lowercase() }
+            ArtistSortMode.MOST_ALBUMS -> filtered.sortedWith(
+                compareByDescending<Artist> { it.albumCount }
+                    .thenByDescending { it.trackCount }
+                    .thenBy { it.name.lowercase() }
+            )
+        }
+    }
+
     val bottomPadding = LocalPlaybackBottomPadding.current
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 96.dp),
+    LazyColumn(
         modifier = modifier.fillMaxSize().testTag("artists_list"),
-        contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = bottomPadding + 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = bottomPadding + 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (onOpenSmartOrganizer != null) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Surface(
-                    onClick = onOpenSmartOrganizer,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        item(key = "artists_controls") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    placeholder = { Text(stringResource(R.string.artists_filter_hint)) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = if (filterQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { filterQuery = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
                     shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("artists_filter_field")
+                )
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 2.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = sortMode == ArtistSortMode.MOST_SONGS,
+                        onClick = { sortMode = ArtistSortMode.MOST_SONGS },
+                        label = { Text(stringResource(R.string.artists_sort_most_songs)) }
+                    )
+                    FilterChip(
+                        selected = sortMode == ArtistSortMode.NAME,
+                        onClick = { sortMode = ArtistSortMode.NAME },
+                        label = { Text(stringResource(R.string.artists_sort_name)) }
+                    )
+                    FilterChip(
+                        selected = sortMode == ArtistSortMode.MOST_ALBUMS,
+                        onClick = { sortMode = ArtistSortMode.MOST_ALBUMS },
+                        label = { Text(stringResource(R.string.artists_sort_most_albums)) }
+                    )
+                    FilterChip(
+                        selected = hideSingleTrack,
+                        onClick = { hideSingleTrack = !hideSingleTrack },
+                        label = { Text(stringResource(R.string.artists_filter_two_plus)) }
+                    )
+                }
+            }
+        }
+
+        if (onOpenSmartOrganizer != null) {
+            item(key = "artists_smart_organizer") {
+                Surface(
+                    onClick = onOpenSmartOrganizer,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(30.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center
@@ -229,22 +314,22 @@ fun ArtistsTabContent(
                                 imageVector = Icons.Filled.AutoAwesome,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = stringResource(R.string.tools_artist_organizer_banner_title),
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = stringResource(R.string.tools_artist_organizer_banner_desc),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -259,39 +344,53 @@ fun ArtistsTabContent(
                 }
             }
         }
-        items(items = artists, key = { it.id }) { artist ->
+
+        items(items = displayedArtists, key = { it.id }) { artist ->
             val name = artist.name.cleanMetaOrNull() ?: stringResource(R.string.unknown_artist)
-            val photoUri = artistPhotos[com.yasinjahantigh.logarhythm.data.radar.ReleaseRadarService.normalizeArtistKey(artist.name)]
-            Column(
+            val normKey = com.yasinjahantigh.logarhythm.data.radar.ReleaseRadarService.normalizeArtistKey(artist.name)
+            val photoUri = artistPhotos[normKey] ?: fallbackArtworks[normKey]
+            val metaText = if (artist.albumCount > 0) {
+                stringResource(R.string.artist_metadata, artist.trackCount, artist.albumCount)
+            } else {
+                stringResource(R.string.album_track_count, artist.trackCount)
+            }
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable { onArtistClick(artist.name) }
-                    .padding(vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 ArtworkImage(
                     uri = photoUri,
                     fallbackKey = name,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                    modifier = Modifier.size(56.dp),
                     shape = CircleShape,
-                    glyphSize = 34.sp,
+                    glyphSize = 24.sp,
                     contentDescription = stringResource(R.string.cd_artist_item, name)
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = name,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = stringResource(R.string.album_track_count, artist.trackCount),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = metaText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

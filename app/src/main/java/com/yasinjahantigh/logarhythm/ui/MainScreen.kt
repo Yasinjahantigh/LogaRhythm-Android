@@ -157,8 +157,10 @@ fun MainScreen(
 
     val topLevelRoutes = NavDestination.bottomNavDestinations.map { it.route }
     val isTopLevelRoute = currentRoute in topLevelRoutes
+    val isImmersiveRoute = currentRoute?.startsWith("wrapped") == true ||
+        currentRoute?.startsWith("onboarding") == true
 
-    val showMiniPlayer = miniDisplayTrack != null && !isExpanded && !isDismissed
+    val showMiniPlayer = miniDisplayTrack != null && !isExpanded && !isDismissed && !isImmersiveRoute
     val showDock = isTopLevelRoute && !useNavigationRail
 
     // Heights the floating chrome occupies, so every list can scroll clear of it.

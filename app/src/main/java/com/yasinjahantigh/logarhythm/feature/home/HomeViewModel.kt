@@ -17,6 +17,8 @@ import com.yasinjahantigh.logarhythm.domain.library.ArtistSplitter
 import com.yasinjahantigh.logarhythm.domain.model.DownloadSearchResult
 import com.yasinjahantigh.logarhythm.domain.curation.TrackCuration
 import com.yasinjahantigh.logarhythm.domain.discovery.Discovery
+import com.yasinjahantigh.logarhythm.domain.mix.ArtistMix
+import com.yasinjahantigh.logarhythm.domain.mix.ArtistMixGenerator
 import com.yasinjahantigh.logarhythm.domain.mix.DailyMixGenerator
 import com.yasinjahantigh.logarhythm.domain.model.DailyMix
 import com.yasinjahantigh.logarhythm.domain.model.Playlist
@@ -45,6 +47,7 @@ import kotlinx.coroutines.Dispatchers
 import java.util.Calendar
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -66,6 +69,11 @@ class HomeViewModel @Inject constructor(
     private val syncManager: SyncManager
 ) : ViewModel() {
 
+    @Volatile
+    private var cachedPeerMatcherKey: Pair<List<Track>, List<SyncTrackMatcher.FolderFileEntry>>? = null
+    @Volatile
+    private var cachedPeerMatcher: SyncTrackMatcher.Index? = null
+
     val activePeerListening: StateFlow<PeerListeningItem?> = combine(
         syncManager.state,
         preferencesManager.syncPreferences,
@@ -78,7 +86,13 @@ class HomeViewModel @Inject constructor(
             ?: peers.firstOrNull { it.listeningState?.isRecent() == true }
             ?: return@combine null
         val ls = bestPeer.listeningState ?: return@combine null
-        val match = SyncTrackMatcher.buildIndex(localTracks, runtime.scannedFolderFiles).match(ls.artist, ls.title)
+        val matcherKey = localTracks to runtime.scannedFolderFiles
+        val matcher = cachedPeerMatcher?.takeIf { cachedPeerMatcherKey == matcherKey }
+            ?: SyncTrackMatcher.buildIndex(localTracks, runtime.scannedFolderFiles).also {
+                cachedPeerMatcherKey = matcherKey
+                cachedPeerMatcher = it
+            }
+        val match = matcher.match(ls.artist, ls.title)
         PeerListeningItem(
             deviceId = bestPeer.deviceId,
             deviceName = bestPeer.deviceName,
@@ -251,6 +265,15 @@ class HomeViewModel @Inject constructor(
             initialValue = emptyList()
         )
 
+    /** True once Room has emitted the initial library list, preventing cold-start empty flashes. */
+    val isLibraryLoaded: StateFlow<Boolean> = trackRepository.getAllTracks()
+        .map { true }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = false
+        )
+
     val recentlyAdded: StateFlow<List<Track>> = allTracks
         .map { tracks -> HomeTrackCollections.recentlyAdded(tracks) }
         .flowOn(Dispatchers.Default)
@@ -288,7 +311,11 @@ class HomeViewModel @Inject constructor(
             initialValue = 0L
         )
 
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
     private val allPlayEvents = statsRepository.getAllPlayEvents()
+        .debounce(400L)
+        .map { events -> if (events.size > 3_000) events.take(3_000) else events }
+        .distinctUntilChanged()
 
     private val favoritesTrackIds = trackRepository.getFavoriteTrackIds()
 
@@ -367,6 +394,22 @@ class HomeViewModel @Inject constructor(
             delay(60_000L)
         }
     }.distinctUntilChanged()
+
+    val artistPhotos: StateFlow<Map<String, String>> = artistPhotoRepository.photos
+
+    val artistMixes: StateFlow<List<ArtistMix>> = combine(
+        allTracks,
+        allPlayEvents,
+        favoritesTrackIds
+    ) { tracks, events, favIds ->
+        ArtistMixGenerator.generateHomeArtistMixes(tracks, events, favIds)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
 
     val rightNow: StateFlow<Discovery.RightNow?> = combine(allTracks, tasteProfile, currentHour) { tracks, profile, hour ->
         if (tracks.isEmpty()) null else Discovery.rightNow(tracks, profile, hour)
@@ -792,6 +835,18 @@ class HomeViewModel @Inject constructor(
     fun unhideTrack(trackId: String) {
         viewModelScope.launch {
             trackRepository.unhideTrack(trackId)
+        }
+    }
+
+    val wrappedCalendar: StateFlow<String> = preferencesManager.wrappedCalendar
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "jalali")
+
+    val wrappedBannerDismissedYear: StateFlow<Int> = preferencesManager.wrappedBannerDismissedYear
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    fun dismissWrappedBanner(year: Int) {
+        viewModelScope.launch {
+            preferencesManager.dismissWrappedBannerForYear(year)
         }
     }
 }

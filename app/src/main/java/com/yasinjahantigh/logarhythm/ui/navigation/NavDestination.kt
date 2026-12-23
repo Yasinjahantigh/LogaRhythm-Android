@@ -76,6 +76,11 @@ sealed class NavDestination(
         const val ROUTE_DOWNLOAD = "download"
         const val ROUTE_DOWNLOAD_WITH_ARGS = "download?query={query}"
         const val ROUTE_SYNC = "sync"
+        const val ROUTE_INBOX = "inbox"
+        const val ROUTE_WRAPPED = "wrapped?year={year}"
+
+        fun createWrappedRoute(year: Int? = null): String =
+            if (year != null && year > 0) "wrapped?year=$year" else "wrapped"
 
         fun createDownloadRoute(query: String? = null): String =
             if (query.isNullOrBlank()) ROUTE_DOWNLOAD else "download?query=${Uri.encode(query.trim())}"

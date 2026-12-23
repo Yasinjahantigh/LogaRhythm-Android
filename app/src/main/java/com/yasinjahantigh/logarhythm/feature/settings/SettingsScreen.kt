@@ -20,6 +20,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +42,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -53,6 +55,7 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ColorLens
@@ -70,10 +73,12 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.RoundedCorner
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Sync
@@ -92,6 +97,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -128,18 +135,19 @@ import com.yasinjahantigh.logarhythm.ui.designsystem.staggeredEntrance
 
 private enum class SettingsCategory(
     val titleRes: Int,
-    val icon: ImageVector
+    val icon: ImageVector,
+    val accentHex: Long
 ) {
-    ACCOUNT(R.string.settings_category_account, Icons.Filled.Person),
-    APPEARANCE(R.string.settings_category_appearance, Icons.Filled.ColorLens),
-    CUSTOMIZATION(R.string.settings_category_customization, Icons.Filled.Tune),
-    PLAYBACK(R.string.settings_category_playback, Icons.AutoMirrored.Filled.VolumeUp),
-    LIBRARY(R.string.settings_category_library, Icons.Filled.LibraryMusic),
-    LYRICS(R.string.settings_category_lyrics, Icons.Filled.Lyrics),
-    LYRICS_SYNC(R.string.settings_category_lyrics_sync, Icons.Filled.Lyrics),
-    AI_DATA(R.string.settings_category_ai, Icons.Filled.AutoAwesome),
-    PRIVACY_FEEDBACK(R.string.settings_category_privacy_feedback, Icons.Filled.Shield),
-    ABOUT(R.string.settings_category_about, Icons.Filled.Info)
+    ACCOUNT(R.string.settings_category_account, Icons.Filled.Person, 0xFF3B82F6),
+    APPEARANCE(R.string.settings_category_appearance, Icons.Filled.ColorLens, 0xFFEC4899),
+    CUSTOMIZATION(R.string.settings_category_customization, Icons.Filled.Tune, 0xFF8B5CF6),
+    PLAYBACK(R.string.settings_category_playback, Icons.AutoMirrored.Filled.VolumeUp, 0xFF10B981),
+    LIBRARY(R.string.settings_category_library, Icons.Filled.LibraryMusic, 0xFFF59E0B),
+    LYRICS(R.string.settings_category_lyrics, Icons.Filled.Lyrics, 0xFF06B6D4),
+    LYRICS_SYNC(R.string.settings_category_lyrics_sync, Icons.Filled.AutoFixHigh, 0xFF6366F1),
+    AI_DATA(R.string.settings_category_ai, Icons.Filled.AutoAwesome, 0xFFA855F7),
+    PRIVACY_FEEDBACK(R.string.settings_category_privacy_feedback, Icons.Filled.Shield, 0xFF14B8A6),
+    ABOUT(R.string.settings_category_about, Icons.Filled.Info, 0xFF64748B)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -152,6 +160,8 @@ fun SettingsScreen(
     onNavigateToTheme: () -> Unit = {},
     onNavigateToDownload: () -> Unit = {},
     onNavigateToSync: () -> Unit = {},
+    onNavigateToInbox: () -> Unit = {},
+    onNavigateToWrapped: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
@@ -413,8 +423,9 @@ fun SettingsScreen(
         HiddenTracksDialog(
             tracks = hiddenTracks,
             onRestore = { trackId ->
+                val restoredTitle = hiddenTracks.firstOrNull { it.id == trackId }?.title.orEmpty()
                 viewModel.unhideTrack(trackId)
-                Toast.makeText(context, context.getString(R.string.track_restored_toast, ""), Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, context.getString(R.string.track_restored_toast, restoredTitle), Toast.LENGTH_SHORT).show()
             },
             onRestoreAll = {
                 viewModel.unhideAllTracks()
@@ -606,6 +617,9 @@ fun SettingsScreen(
     ).count { it }
 
     val accountSubtitle = when {
+        !syncPrefs.accountDisplayName.isNullOrBlank() && !syncPrefs.accountUsername.isNullOrBlank() ->
+            "${syncPrefs.accountDisplayName} (@${syncPrefs.accountUsername})"
+        !syncPrefs.accountUsername.isNullOrBlank() -> "@${syncPrefs.accountUsername}"
         !syncPrefs.accountEmail.isNullOrBlank() -> syncPrefs.accountEmail!!
         syncPrefs.hasAccount -> syncPrefs.recoveryCodePreview ?: stringResource(R.string.settings_hub_account_sub)
         else -> stringResource(R.string.settings_hub_account_sub)
@@ -619,10 +633,41 @@ fun SettingsScreen(
         SettingsCategory.LIBRARY to stringResource(R.string.settings_hub_library_sub),
         SettingsCategory.LYRICS to "${formatCount(enabledLyricsCount)}/${formatCount(6)} · " +
             stringResource(R.string.settings_lyrics_sources_desc),
+        SettingsCategory.LYRICS_SYNC to stringResource(
+            if (isTinyasrModelDownloaded) R.string.settings_lyrics_sync_model_ready
+            else R.string.settings_lyrics_sync_model_not_downloaded
+        ),
         SettingsCategory.AI_DATA to stringResource(R.string.settings_hub_ai_sub),
         SettingsCategory.PRIVACY_FEEDBACK to stringResource(R.string.settings_hub_privacy_feedback_sub),
         SettingsCategory.ABOUT to "v${viewModel.installedVersion} · " + stringResource(R.string.settings_hub_about_sub)
     )
+
+    var settingsSearchQuery by rememberSaveable { mutableStateOf("") }
+    val categoryKeywords = remember {
+        mapOf(
+            SettingsCategory.ACCOUNT to "account cloud sync backup restore m3u playlist export import recovery email حساب بکاپ پشتیبان همگام اکانت پلی‌لیست",
+            SettingsCategory.APPEARANCE to "theme dark light oled color font language persian english corner roundness wallpaper تم رنگ تاریک روشن فونت زبان فارسی گوشه",
+            SettingsCategory.CUSTOMIZATION to "interface hide show toggle player home quick picks waveform slider buttons dock شخصی‌سازی نمایش مخفی دکمه پلیر خانه",
+            SettingsCategory.PLAYBACK to "playback audio equalizer crossfade fade skip silence replaygain speed headset sleep timer صدا اکولایزر فید سکوت سرعت هدفون خواب پخش",
+            SettingsCategory.LIBRARY to "library folders exclude whitelist min duration hidden tracks artist split scan پوشه کتابخانه مخفی هنرمند اسکن",
+            SettingsCategory.LYRICS to "lyrics lrc lrclib genius netease kugou floating translate source متن شعر ترجمه شناور منبع",
+            SettingsCategory.LYRICS_SYNC to "tinyasr sync offline transcribe align model همگام‌سازی متن آفلاین مدل تایم",
+            SettingsCategory.AI_DATA to "ai gemini openai playlist key هوش مصنوعی پلی‌لیست",
+            SettingsCategory.PRIVACY_FEEDBACK to "privacy crash report weekly stats feedback suggestion bug recommendation حریم خصوصی گزارش خطا آمار پیشنهاد",
+            SettingsCategory.ABOUT to "about version update license github telegram donate درباره نسخه آپدیت لایسنس"
+        )
+    }
+    val categoryTitles = SettingsCategory.entries.associateWith { stringResource(it.titleRes) }
+    val filteredCategories = remember(settingsSearchQuery, categoryTitles, categorySubtitles) {
+        val norm = com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(settingsSearchQuery).lowercase()
+        if (norm.isEmpty()) SettingsCategory.entries
+        else SettingsCategory.entries.filter { cat ->
+            val title = com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(categoryTitles[cat].orEmpty()).lowercase()
+            val sub = com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(categorySubtitles[cat].orEmpty()).lowercase()
+            val kw = com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(categoryKeywords[cat].orEmpty()).lowercase()
+            title.contains(norm) || sub.contains(norm) || kw.contains(norm)
+        }
+    }
 
     val playbackBottomPadding = LocalPlaybackBottomPadding.current
 
@@ -944,7 +989,10 @@ fun SettingsScreen(
                             )
                             SettingsActionItem(
                                 title = stringResource(R.string.settings_excluded_folders_title),
-                                subtitle = stringResource(R.string.settings_excluded_folders_desc, excludedFolders.size),
+                                subtitle = stringResource(
+                                    R.string.settings_excluded_folders_desc,
+                                    if (folderWhitelistMode) whitelistedFolders.size else excludedFolders.size
+                                ),
                                 icon = Icons.Filled.FolderOff,
                                 onClick = { showFoldersDialog = true },
                                 testTag = "settings_excluded_folders_item"
@@ -1340,30 +1388,58 @@ fun SettingsScreen(
                 SettingsCategory.ACCOUNT -> {
                     item {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                            com.yasinjahantigh.logarhythm.feature.sync.OfflineFirstAccountCard(
-                                accountId = syncPrefs.accountId,
-                                recoveryPreview = syncPrefs.recoveryCodePreview,
-                                revealedRecoveryCode = syncState.revealedRecoveryCode,
-                                accountEmail = syncPrefs.accountEmail,
+                            com.yasinjahantigh.logarhythm.feature.account.SpotifyAccountCard(
+                                prefs = syncPrefs,
                                 isBusy = syncState.isAccountBusy,
                                 isSyncing = syncState.isAccountSyncing,
-                                onCreateAccount = viewModel::createSyncAccount,
-                                onRecoverAccount = viewModel::recoverSyncAccount,
-                                onCopyRecoveryCode = {
-                                    val raw = viewModel.storedRecoveryCode()
-                                        ?: syncState.revealedRecoveryCode
-                                        ?: return@OfflineFirstAccountCard
+                                revealedRecoveryCode = syncState.revealedRecoveryCode,
+                                accountDevices = syncState.accountDevices,
+                                accountSummary = syncState.accountSummary,
+                                quickLoginCode = syncState.quickLoginCode,
+                                accountError = syncState.accountError,
+                                accountNotice = syncState.accountNotice,
+                                onRegister = viewModel::registerSyncAccount,
+                                onLogin = viewModel::loginSyncAccount,
+                                onClaimQuickLogin = viewModel::claimQuickLogin,
+                                onRecoverLegacy = viewModel::recoverSyncAccount,
+                                onRequestReset = viewModel::requestPasswordReset,
+                                onCompleteReset = viewModel::completePasswordReset,
+                                onRefreshProfile = viewModel::refreshAccountProfile,
+                                onUpdateProfile = viewModel::updateAccountProfile,
+                                onChangePassword = viewModel::changeAccountPassword,
+                                onRotateRecovery = viewModel::rotateRecoveryCode,
+                                onCopyText = { raw ->
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    cm?.setPrimaryClip(ClipData.newPlainText("recovery_code", raw))
+                                    cm?.setPrimaryClip(ClipData.newPlainText("logarhythm_account", raw))
                                     Toast.makeText(context, context.getString(R.string.sync_account_code_copied), Toast.LENGTH_SHORT).show()
                                 },
+                                onStoredRecoveryCode = viewModel::storedRecoveryCode,
+                                onStartQuickLogin = viewModel::startQuickLogin,
+                                onDismissQuickLogin = viewModel::dismissQuickLogin,
+                                onRevokeDevice = viewModel::revokeAccountDevice,
                                 onSyncNow = viewModel::syncAccountNow,
-                                onSignOut = viewModel::signOutSyncAccount
+                                onSignOut = viewModel::signOutSyncAccount,
+                                onDeleteAccount = viewModel::deleteSyncAccount,
+                                onClearMessages = viewModel::clearAccountMessages
                             )
                         }
                     }
                     item {
                         SettingsGroup(title = stringResource(R.string.settings_category_data)) {
+                            val showSeasonalWrapped = remember {
+                                com.yasinjahantigh.logarhythm.domain.wrapped.JalaliDate.isSeasonalBannerWindow(
+                                    com.yasinjahantigh.logarhythm.domain.wrapped.WrappedCalendar.JALALI
+                                )
+                            }
+                            if (showSeasonalWrapped) {
+                                SettingsActionItem(
+                                    title = stringResource(R.string.wrapped_entry_title),
+                                    subtitle = stringResource(R.string.wrapped_entry_subtitle),
+                                    icon = Icons.Filled.AutoAwesome,
+                                    onClick = onNavigateToWrapped,
+                                    testTag = "settings_wrapped_item"
+                                )
+                            }
                             SettingsActionItem(
                                 title = stringResource(R.string.settings_backup_title),
                                 subtitle = stringResource(R.string.settings_backup_desc),
@@ -1447,6 +1523,13 @@ fun SettingsScreen(
                 SettingsCategory.PRIVACY_FEEDBACK -> {
                     item {
                         SettingsGroup(title = stringResource(R.string.settings_group_feedback)) {
+                            SettingsActionItem(
+                                title = stringResource(R.string.settings_inbox_title),
+                                subtitle = stringResource(R.string.settings_inbox_desc),
+                                icon = Icons.Filled.Notifications,
+                                onClick = onNavigateToInbox,
+                                testTag = "settings_inbox_item"
+                            )
                             SettingsActionItem(
                                 title = stringResource(R.string.settings_suggestions_title),
                                 subtitle = stringResource(R.string.settings_suggestions_desc),
@@ -1535,7 +1618,7 @@ fun SettingsScreen(
                                     }
                                     is UpdateState.Failed -> stringResource(R.string.update_failed_title)
                                     UpdateState.Hidden -> latestRelease?.let {
-                                        val count = maxOf(it.downloads, totalDeviceInstalls ?: 0L)
+                                        val count = totalDeviceInstalls?.takeIf { n -> n > 0L } ?: it.downloads
                                         stringResource(
                                             R.string.update_latest_short,
                                             it.versionName,
@@ -1677,31 +1760,121 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .statusBarsPadding()
-                                    .padding(start = 24.dp, end = 16.dp, top = 14.dp, bottom = 12.dp)
+                                    .padding(start = 24.dp, end = 16.dp, top = 14.dp, bottom = 8.dp)
+                            )
+                            OutlinedTextField(
+                                value = settingsSearchQuery,
+                                onValueChange = { settingsSearchQuery = it },
+                                placeholder = { Text(stringResource(R.string.search_placeholder), maxLines = 1) },
+                                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                trailingIcon = if (settingsSearchQuery.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { settingsSearchQuery = "" }) {
+                                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                                        }
+                                    }
+                                } else null,
+                                singleLine = true,
+                                shape = androidx.compose.foundation.shape.CircleShape,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp)
+                                    .padding(bottom = 12.dp)
+                                    .testTag("settings_search_field")
                             )
                         }
-                        item {
-                            SettingsQuickShortcutsGrid(
-                                onEqualizer = onNavigateToEqualizer,
-                                onStats = onNavigateToStats,
-                                onTagFixer = onNavigateToLibraryTools,
-                                onDownload = onNavigateToDownload,
-                                onSync = onNavigateToSync,
-                                syncConnected = syncPrefs.isPaired,
-                                syncPeerCount = syncPeerCount,
-                                onGuide = { showFeatureGuide = true }
+                        if (settingsSearchQuery.isBlank()) {
+                            item {
+                                SettingsProfileHeroCard(
+                                    syncPrefs = syncPrefs,
+                                    selected = activeCategory == SettingsCategory.ACCOUNT,
+                                    onClick = { selectedCategoryName = SettingsCategory.ACCOUNT.name },
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                            }
+                            item {
+                                SettingsQuickShortcutsGrid(
+                                    onEqualizer = onNavigateToEqualizer,
+                                    onStats = onNavigateToStats,
+                                    onTagFixer = onNavigateToLibraryTools,
+                                    onDownload = onNavigateToDownload,
+                                    onSync = onNavigateToSync,
+                                    syncConnected = syncPrefs.isPaired,
+                                    syncPeerCount = syncPeerCount,
+                                    onGuide = { showFeatureGuide = true }
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                            }
+                            item {
+                                SettingsHubQuickControls(
+                                    themeLabel = themeLabel,
+                                    languageLabel = languageLabel,
+                                    isFloatingModeActive = isFloatingModeActive,
+                                    onThemeClick = { showThemeDialog = true },
+                                    onLanguageClick = { showLanguageDialog = true },
+                                    onToggleFloating = { onToggleFloatingMode() },
+                                    onInboxClick = onNavigateToInbox,
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+                            val hubSections = listOf(
+                                R.string.settings_section_look to listOf(
+                                    SettingsCategory.APPEARANCE,
+                                    SettingsCategory.CUSTOMIZATION
+                                ),
+                                R.string.settings_section_sound to listOf(
+                                    SettingsCategory.PLAYBACK,
+                                    SettingsCategory.LYRICS,
+                                    SettingsCategory.LYRICS_SYNC
+                                ),
+                                R.string.settings_section_library_tools to listOf(
+                                    SettingsCategory.LIBRARY,
+                                    SettingsCategory.AI_DATA
+                                ),
+                                R.string.settings_section_app to listOf(
+                                    SettingsCategory.PRIVACY_FEEDBACK,
+                                    SettingsCategory.ABOUT
+                                )
                             )
-                            Spacer(modifier = Modifier.height(14.dp))
-                        }
-                        items(SettingsCategory.entries.size) { idx ->
-                            val cat = SettingsCategory.entries[idx]
-                            SettingsCategoryRowCard(
-                                category = cat,
-                                subtitle = categorySubtitles[cat].orEmpty(),
-                                selected = cat == activeCategory,
-                                onClick = { selectedCategoryName = cat.name },
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-                            )
+                            hubSections.forEach { (headerRes, cats) ->
+                                item(key = "tablet_sec_$headerRes") {
+                                    Text(
+                                        text = stringResource(headerRes),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(start = 22.dp, end = 14.dp, top = 12.dp, bottom = 4.dp)
+                                    )
+                                }
+                                items(cats.size, key = { i -> "tablet_${cats[i].name}" }) { i ->
+                                    val cat = cats[i]
+                                    SettingsCategoryRowCard(
+                                        category = cat,
+                                        subtitle = categorySubtitles[cat].orEmpty(),
+                                        selected = cat == activeCategory,
+                                        onClick = { selectedCategoryName = cat.name },
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            items(filteredCategories.size, key = { idx -> filteredCategories[idx].name }) { idx ->
+                                val cat = filteredCategories[idx]
+                                SettingsCategoryRowCard(
+                                    category = cat,
+                                    subtitle = categorySubtitles[cat].orEmpty(),
+                                    selected = cat == activeCategory,
+                                    onClick = { selectedCategoryName = cat.name },
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
 
@@ -1729,7 +1902,11 @@ fun SettingsScreen(
                             },
                             label = "settings_tablet_detail"
                         ) { cat ->
-                            renderCategoryContent(cat)
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                LocalSettingsAccentColor provides androidx.compose.ui.graphics.Color(cat.accentHex)
+                            ) {
+                                renderCategoryContent(cat)
+                            }
                         }
                     }
                 }
@@ -1760,35 +1937,133 @@ fun SettingsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .statusBarsPadding()
-                                        .padding(start = 24.dp, end = 20.dp, top = 14.dp, bottom = 12.dp)
+                                        .padding(start = 24.dp, end = 20.dp, top = 14.dp, bottom = 8.dp)
                                         .staggeredEntrance(0)
                                 )
-                            }
-                            item {
-                                SettingsQuickShortcutsGrid(
-                                    onEqualizer = onNavigateToEqualizer,
-                                    onStats = onNavigateToStats,
-                                    onTagFixer = onNavigateToLibraryTools,
-                                    onDownload = onNavigateToDownload,
-                                    onSync = onNavigateToSync,
-                                    syncConnected = syncPrefs.isPaired,
-                                    syncPeerCount = syncPeerCount,
-                                    onGuide = { showFeatureGuide = true },
-                                    modifier = Modifier.staggeredEntrance(1)
-                                )
-                                Spacer(modifier = Modifier.height(16.dp))
-                            }
-                            items(SettingsCategory.entries.size) { idx ->
-                                val cat = SettingsCategory.entries[idx]
-                                SettingsCategoryRowCard(
-                                    category = cat,
-                                    subtitle = categorySubtitles[cat].orEmpty(),
-                                    selected = false,
-                                    onClick = { selectedCategoryName = cat.name },
+                                OutlinedTextField(
+                                    value = settingsSearchQuery,
+                                    onValueChange = { settingsSearchQuery = it },
+                                    placeholder = { Text(stringResource(R.string.search_placeholder), maxLines = 1) },
+                                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                    trailingIcon = if (settingsSearchQuery.isNotEmpty()) {
+                                        {
+                                            IconButton(onClick = { settingsSearchQuery = "" }) {
+                                                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                                            }
+                                        }
+                                    } else null,
+                                    singleLine = true,
+                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent
+                                    ),
                                     modifier = Modifier
-                                        .padding(horizontal = 16.dp, vertical = 5.dp)
-                                        .staggeredEntrance(idx + 2)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .padding(bottom = 12.dp)
+                                        .testTag("settings_search_field")
                                 )
+                            }
+                            if (settingsSearchQuery.isBlank()) {
+                                item {
+                                    SettingsProfileHeroCard(
+                                        syncPrefs = syncPrefs,
+                                        selected = false,
+                                        onClick = { selectedCategoryName = SettingsCategory.ACCOUNT.name },
+                                        modifier = Modifier
+                                            .padding(horizontal = 16.dp)
+                                            .staggeredEntrance(1)
+                                    )
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                }
+                                item {
+                                    SettingsQuickShortcutsGrid(
+                                        onEqualizer = onNavigateToEqualizer,
+                                        onStats = onNavigateToStats,
+                                        onTagFixer = onNavigateToLibraryTools,
+                                        onDownload = onNavigateToDownload,
+                                        onSync = onNavigateToSync,
+                                        syncConnected = syncPrefs.isPaired,
+                                        syncPeerCount = syncPeerCount,
+                                        onGuide = { showFeatureGuide = true },
+                                        modifier = Modifier.staggeredEntrance(2)
+                                    )
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                }
+                                item {
+                                    SettingsHubQuickControls(
+                                        themeLabel = themeLabel,
+                                        languageLabel = languageLabel,
+                                        isFloatingModeActive = isFloatingModeActive,
+                                        onThemeClick = { showThemeDialog = true },
+                                        onLanguageClick = { showLanguageDialog = true },
+                                        onToggleFloating = { onToggleFloatingMode() },
+                                        onInboxClick = onNavigateToInbox,
+                                        modifier = Modifier
+                                            .padding(horizontal = 16.dp)
+                                            .staggeredEntrance(3)
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                }
+                                val hubSections = listOf(
+                                    R.string.settings_section_look to listOf(
+                                        SettingsCategory.APPEARANCE,
+                                        SettingsCategory.CUSTOMIZATION
+                                    ),
+                                    R.string.settings_section_sound to listOf(
+                                        SettingsCategory.PLAYBACK,
+                                        SettingsCategory.LYRICS,
+                                        SettingsCategory.LYRICS_SYNC
+                                    ),
+                                    R.string.settings_section_library_tools to listOf(
+                                        SettingsCategory.LIBRARY,
+                                        SettingsCategory.AI_DATA
+                                    ),
+                                    R.string.settings_section_app to listOf(
+                                        SettingsCategory.PRIVACY_FEEDBACK,
+                                        SettingsCategory.ABOUT
+                                    )
+                                )
+                                var animIdx = 4
+                                hubSections.forEach { (headerRes, cats) ->
+                                    item(key = "sec_$headerRes") {
+                                        Text(
+                                            text = stringResource(headerRes),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(start = 24.dp, end = 16.dp, top = 14.dp, bottom = 6.dp)
+                                        )
+                                    }
+                                    items(cats.size, key = { i -> cats[i].name }) { i ->
+                                        val cat = cats[i]
+                                        SettingsCategoryRowCard(
+                                            category = cat,
+                                            subtitle = categorySubtitles[cat].orEmpty(),
+                                            selected = false,
+                                            onClick = { selectedCategoryName = cat.name },
+                                            modifier = Modifier
+                                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                                .staggeredEntrance(animIdx + i)
+                                        )
+                                    }
+                                    animIdx += cats.size
+                                }
+                            } else {
+                                items(filteredCategories.size, key = { idx -> filteredCategories[idx].name }) { idx ->
+                                    val cat = filteredCategories[idx]
+                                    SettingsCategoryRowCard(
+                                        category = cat,
+                                        subtitle = categorySubtitles[cat].orEmpty(),
+                                        selected = false,
+                                        onClick = { selectedCategoryName = cat.name },
+                                        modifier = Modifier
+                                            .padding(horizontal = 16.dp, vertical = 5.dp)
+                                            .staggeredEntrance(idx + 1)
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -1807,7 +2082,7 @@ fun SettingsScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = stringResource(R.string.btn_close)
+                                        contentDescription = stringResource(R.string.cd_back)
                                     )
                                 }
                                 Text(
@@ -1818,7 +2093,11 @@ fun SettingsScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            renderCategoryContent(activeCategory)
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                LocalSettingsAccentColor provides androidx.compose.ui.graphics.Color(activeCategory.accentHex)
+                            ) {
+                                renderCategoryContent(activeCategory)
+                            }
                         }
                     }
                 }
@@ -1974,6 +2253,171 @@ private fun SettingsQuickShortcutsGrid(
 }
 
 @Composable
+private fun SettingsProfileHeroCard(
+    syncPrefs: com.yasinjahantigh.logarhythm.domain.sync.SyncPreferences,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val accountAccent = androidx.compose.ui.graphics.Color(SettingsCategory.ACCOUNT.accentHex)
+    val avatarColor = remember(syncPrefs.accountAvatarColor) {
+        val raw = syncPrefs.accountAvatarColor?.trim().orEmpty()
+        if (raw.startsWith("#") && (raw.length == 7 || raw.length == 9)) {
+            runCatching { androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(raw)) }
+                .getOrDefault(accountAccent)
+        } else accountAccent
+    }
+    val isSignedIn = syncPrefs.hasAccount
+    val titleText = when {
+        !syncPrefs.accountDisplayName.isNullOrBlank() -> syncPrefs.accountDisplayName!!
+        !syncPrefs.accountUsername.isNullOrBlank() -> "@${syncPrefs.accountUsername}"
+        !syncPrefs.accountEmail.isNullOrBlank() -> syncPrefs.accountEmail!!
+        isSignedIn -> stringResource(R.string.settings_category_account)
+        else -> stringResource(R.string.settings_profile_signin_title)
+    }
+    val subtitleText = when {
+        isSignedIn && !syncPrefs.accountUsername.isNullOrBlank() -> {
+            val base = "@${syncPrefs.accountUsername}"
+            if (syncPrefs.isPaired) "$base · ${stringResource(R.string.settings_profile_synced)}" else base
+        }
+        isSignedIn && !syncPrefs.accountEmail.isNullOrBlank() -> syncPrefs.accountEmail!!
+        isSignedIn -> stringResource(R.string.settings_hub_account_sub)
+        else -> stringResource(R.string.settings_profile_signin_sub)
+    }
+
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(24.dp),
+        color = if (selected) {
+            accountAccent.copy(alpha = 0.16f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 0.8.dp,
+            color = if (selected) {
+                accountAccent.copy(alpha = 0.55f)
+            } else {
+                accountAccent.copy(alpha = 0.24f)
+            }
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .bounceOnPress(interactionSource)
+            .testTag("settings_category_account")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 76.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .background(
+                        color = if (isSignedIn) avatarColor else accountAccent.copy(alpha = 0.16f),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSignedIn) {
+                    val initial = titleText.trimStart('@').firstOrNull()?.uppercaseChar()?.toString() ?: "L"
+                    Text(
+                        text = initial,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = androidx.compose.ui.graphics.Color.White
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Person,
+                        contentDescription = null,
+                        tint = accountAccent,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = titleText,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitleText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!selected) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsHubQuickControls(
+    themeLabel: String,
+    languageLabel: String,
+    isFloatingModeActive: Boolean,
+    onThemeClick: () -> Unit,
+    onLanguageClick: () -> Unit,
+    onToggleFloating: () -> Unit,
+    onInboxClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        SettingsGroup(title = stringResource(R.string.settings_section_quick)) {
+            SettingsActionItem(
+                title = stringResource(R.string.settings_inbox_title),
+                subtitle = stringResource(R.string.settings_inbox_desc),
+                icon = Icons.Filled.Notifications,
+                onClick = onInboxClick,
+                testTag = "settings_hub_inbox_item"
+            )
+            SettingsActionItem(
+                title = stringResource(R.string.settings_theme_title),
+                subtitle = themeLabel,
+                icon = Icons.Filled.DarkMode,
+                onClick = onThemeClick,
+                testTag = "settings_hub_theme_item"
+            )
+            SettingsActionItem(
+                title = stringResource(R.string.settings_language_title),
+                subtitle = languageLabel,
+                icon = Icons.Filled.Language,
+                onClick = onLanguageClick,
+                testTag = "settings_hub_language_item"
+            )
+            SettingsSwitchItem(
+                title = stringResource(R.string.settings_floating_lyrics_title),
+                subtitle = stringResource(R.string.settings_floating_lyrics_desc),
+                icon = Icons.Filled.PictureInPictureAlt,
+                checked = isFloatingModeActive,
+                onCheckedChange = { onToggleFloating() },
+                rowTag = "settings_hub_floating_item",
+                switchTag = "settings_hub_floating_switch"
+            )
+        }
+    }
+}
+
+@Composable
 private fun SettingsCategoryRowCard(
     category: SettingsCategory,
     subtitle: String,
@@ -1982,21 +2426,22 @@ private fun SettingsCategoryRowCard(
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val categoryAccent = androidx.compose.ui.graphics.Color(category.accentHex)
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
         shape = RoundedCornerShape(22.dp),
         color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
+            categoryAccent.copy(alpha = 0.14f)
         } else {
             MaterialTheme.colorScheme.surfaceContainerLow
         },
         border = BorderStroke(
-            width = if (selected) 1.5.dp else 0.8.dp,
+            width = if (selected) 1.5.dp else 0.7.dp,
             color = if (selected) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                categoryAccent.copy(alpha = 0.55f)
             } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f)
             }
         ),
         modifier = modifier
@@ -2007,11 +2452,14 @@ private fun SettingsCategoryRowCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 68.dp)
+                .defaultMinSize(minHeight = 70.dp)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SettingsIconTile(category.icon)
+            SettingsIconTile(
+                icon = category.icon,
+                accentColor = categoryAccent
+            )
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -2020,17 +2468,13 @@ private fun SettingsCategoryRowCard(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 if (subtitle.isNotBlank()) {
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2040,7 +2484,7 @@ private fun SettingsCategoryRowCard(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                 )
             }
         }

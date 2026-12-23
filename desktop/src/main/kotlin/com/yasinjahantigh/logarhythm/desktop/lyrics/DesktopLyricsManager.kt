@@ -17,6 +17,7 @@ import com.yasinjahantigh.logarhythm.desktop.data.DesktopDatabase
 import com.yasinjahantigh.logarhythm.desktop.data.DesktopSettingsStore
 import com.yasinjahantigh.logarhythm.domain.lyrics.LrcParser
 import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsQuery
+import com.yasinjahantigh.logarhythm.domain.model.LyricLine
 import com.yasinjahantigh.logarhythm.domain.model.Lyrics
 import com.yasinjahantigh.logarhythm.domain.model.LyricsCandidate
 import com.yasinjahantigh.logarhythm.domain.model.Track
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 data class DesktopLyricsState(
     val trackId: String? = null,
@@ -62,9 +64,11 @@ class DesktopLyricsManager(
 
     private val _state = MutableStateFlow(DesktopLyricsState())
     val state: StateFlow<DesktopLyricsState> = _state.asStateFlow()
+    private val loadGeneration = AtomicLong(0L)
 
     suspend fun loadForTrack(track: Track?, forceOnline: Boolean = false) {
         if (track == null) {
+            loadGeneration.incrementAndGet()
             _state.value = DesktopLyricsState()
             return
         }
@@ -98,7 +102,9 @@ class DesktopLyricsManager(
     }
 
     private suspend fun loadForQuery(trackId: String, query: LyricsQuery, forceOnline: Boolean) {
+        val gen = loadGeneration.incrementAndGet()
         val record = withContext(Dispatchers.IO) { database.getLyricsRecord(trackId) }
+        if (loadGeneration.get() != gen) return
         if (record?.isDeleted == true && !forceOnline) {
             _state.value = DesktopLyricsState(trackId = trackId, lyrics = null, isLoading = false)
             return
@@ -134,6 +140,7 @@ class DesktopLyricsManager(
             query = query,
             crowdsourceBaseUrl = crowdUrl
         )
+        if (loadGeneration.get() != gen) return
 
         if (match != null && (match.lyrics.isSynced || cached == null)) {
             val existingOffset = cached?.offsetMs ?: match.lyrics.offsetMs
@@ -149,6 +156,7 @@ class DesktopLyricsManager(
                 )
             }
             val saved = withContext(Dispatchers.IO) { database.getLyrics(trackId) } ?: match.lyrics
+            if (loadGeneration.get() != gen) return
             _state.value = DesktopLyricsState(
                 trackId = trackId,
                 lyrics = saved,
@@ -165,6 +173,7 @@ class DesktopLyricsManager(
             val allCandidates = if (forceOnline) {
                 searchEngine.searchCandidates(sources, query, crowdsourceBaseUrl = crowdUrl)
             } else emptyList()
+            if (loadGeneration.get() != gen) return
             _state.value = DesktopLyricsState(
                 trackId = trackId,
                 lyrics = cached,
@@ -221,6 +230,29 @@ class DesktopLyricsManager(
         _state.value = _state.value.copy(lyrics = current.copy(offsetMs = 0L))
     }
 
+    suspend fun saveTimestampedLines(track: Track, lines: List<LyricLine>) {
+        val lrc = LrcParser.formatLines(lines)
+        if (lrc.isBlank()) return
+        val plainText = lines
+            .map { it.text.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+        withContext(Dispatchers.IO) {
+            database.saveLyrics(
+                trackId = track.id,
+                lrcText = lrc,
+                plainText = plainText,
+                source = "user_manual",
+                offsetMs = 0L
+            )
+        }
+        val saved = withContext(Dispatchers.IO) { database.getLyrics(track.id) }
+        if (saved != null) {
+            _state.value = _state.value.copy(trackId = track.id, lyrics = saved, error = null)
+        }
+        contributeLyrics(track, lrc, synced = true)
+    }
+
     suspend fun contributeLyrics(track: Track, lrcContent: String, synced: Boolean) {
         if (!settingsStore.current.lyricsCrowdsourceEnabled || lrcContent.isBlank()) return
         val client = syncApiClient ?: return
@@ -236,6 +268,31 @@ class DesktopLyricsManager(
                 lrcContent = lrcContent,
                 synced = synced
             )
+        }
+    }
+
+    suspend fun requestLyrics(track: Track): Result<Int> {
+        if (!settingsStore.current.lyricsCrowdsourceEnabled || track.title.isBlank()) {
+            return Result.failure(IllegalStateException("Lyrics requests disabled"))
+        }
+        val client = syncApiClient ?: return Result.failure(IllegalStateException("No client"))
+        val customUrl = syncServerConfigProvider?.getCustomBaseUrl() ?: settingsStore.current.syncCustomServerBaseUrl
+        val baseUrl = client.resolveBaseUrl(customUrl)
+        val res = client.requestLyrics(baseUrl, track.title, track.artist, track.album, track.durationMs)
+        return when (res) {
+            is com.yasinjahantigh.logarhythm.data.sync.SyncApiResult.Success -> {
+                val key = com.yasinjahantigh.logarhythm.domain.sync.TrackKeyNormalizer.titleKey(track.artist, track.title)
+                if (res.data.status != "available") {
+                    settingsStore.update { cur ->
+                        if (key in cur.lyricsRequestedKeys) cur
+                        else cur.copy(lyricsRequestedKeys = cur.lyricsRequestedKeys + key)
+                    }
+                }
+                Result.success(res.data.requestCount)
+            }
+            is com.yasinjahantigh.logarhythm.data.sync.SyncApiResult.Failure -> {
+                Result.failure(IllegalStateException(res.detail ?: res.kind.name))
+            }
         }
     }
 }

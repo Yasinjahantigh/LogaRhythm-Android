@@ -73,8 +73,7 @@ class DesktopTinyAsrBinding : NativeTinyAsr {
                 } else {
                     val systemLibrary = runCatching { NativeLibrary.getInstance(LIB_NAME, options) }
                     systemLibrary.getOrElse { error ->
-                        val bundled = File(System.getProperty("user.dir"), "lib/$fileName")
-                        if (!bundled.isFile) throw error
+                        val bundled = findFallbackLibrary(fileName) ?: throw error
                         NativeLibrary.getInstance(bundled.absolutePath, options)
                     }
                 }
@@ -107,6 +106,22 @@ class DesktopTinyAsrBinding : NativeTinyAsr {
         /** The last load failure, for surfacing an actionable message in the UI. */
         @JvmStatic
         fun getLoadError(): String? = sLoadError
+
+        private fun findFallbackLibrary(fileName: String): File? {
+            val candidates = ArrayList<File>()
+            System.getProperty("user.dir")?.takeIf { it.isNotBlank() }?.let { userDir ->
+                candidates.add(File(userDir, "lib/$fileName"))
+                candidates.add(File(userDir, fileName))
+            }
+            System.getProperty("jpackage.app-path")?.takeIf { it.isNotBlank() }?.let { appPath ->
+                File(appPath).parentFile?.let { appDir ->
+                    candidates.add(File(appDir, fileName))
+                    candidates.add(File(appDir, "app/$fileName"))
+                    candidates.add(File(appDir, "lib/$fileName"))
+                }
+            }
+            return candidates.firstOrNull { it.isFile }
+        }
     }
 
     override fun transcribe(

@@ -36,6 +36,14 @@ class FolderDetailViewModel @Inject constructor(
 
     fun playNext(track: Track) = playerController.playNext(track)
     fun addToQueue(track: Track) = playerController.addToQueue(track)
+    fun playTracks(selected: List<Track>) {
+        if (selected.isNotEmpty()) {
+            playerController.setShuffleEnabled(false)
+            playerController.play(selected, 0)
+        }
+    }
+    fun playNext(selected: List<Track>) = selected.asReversed().forEach(playerController::playNext)
+    fun addToQueue(selected: List<Track>) = selected.forEach(playerController::addToQueue)
 
     fun playAll() {
         val list = tracks.value
@@ -77,6 +85,21 @@ class FolderDetailViewModel @Inject constructor(
                 false
             }
             onDone(deleted)
+        }
+    }
+
+    fun deleteTracks(tracks: List<Track>, onDone: (Int) -> Unit = {}) {
+        viewModelScope.launch {
+            val currentId = currentTrack.value?.id
+            if (tracks.any { it.id == currentId }) {
+                playerController.next()
+            }
+            val count = try {
+                trackRepository.deleteTracks(tracks)
+            } catch (_: Exception) {
+                0
+            }
+            onDone(count)
         }
     }
 

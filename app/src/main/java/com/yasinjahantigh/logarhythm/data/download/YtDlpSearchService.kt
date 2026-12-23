@@ -31,17 +31,17 @@ class YtDlpSearchService @Inject constructor(
 
     override suspend fun search(query: String, sources: Set<DownloadSource>): ExternalSearchOutcome = coroutineScope {
         val youtube = if (DownloadSource.YOUTUBE in sources) {
-            async(Dispatchers.IO) { searchSource(DownloadSource.YOUTUBE, "ytsearch6:$query") }
+            async(Dispatchers.IO) { searchSource(DownloadSource.YOUTUBE, "ytsearch15:$query") }
         } else {
             null
         }
         val soundcloud = if (DownloadSource.SOUNDCLOUD in sources) {
-            async(Dispatchers.IO) { searchSource(DownloadSource.SOUNDCLOUD, "scsearch6:$query") }
+            async(Dispatchers.IO) { searchSource(DownloadSource.SOUNDCLOUD, "scsearch15:$query") }
         } else {
             null
         }
         val bandcamp = if (DownloadSource.BANDCAMP in sources) {
-            async(Dispatchers.IO) { searchSource(DownloadSource.BANDCAMP, "bcsearch5:$query") }
+            async(Dispatchers.IO) { searchSource(DownloadSource.BANDCAMP, "bcsearch8:$query") }
         } else {
             null
         }
@@ -63,7 +63,7 @@ class YtDlpSearchService @Inject constructor(
         searchSoundCloudOutcome(query).results
 
     override suspend fun searchSoundCloudOutcome(query: String): ExternalSearchOutcome {
-        val outcome = searchSource(DownloadSource.SOUNDCLOUD, "scsearch5:$query")
+        val outcome = searchSource(DownloadSource.SOUNDCLOUD, "scsearch15:$query")
         return ExternalSearchOutcome(results = outcome.results, failure = outcome.failure)
     }
 

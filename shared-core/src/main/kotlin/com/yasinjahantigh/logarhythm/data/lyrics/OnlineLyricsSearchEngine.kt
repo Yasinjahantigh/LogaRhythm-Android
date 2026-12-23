@@ -14,15 +14,18 @@ import com.yasinjahantigh.logarhythm.domain.model.LyricsCandidate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Shared online lyrics racing, scoring, mismatch filtering, and crowdsourced lookup engine
- * used by both Android and Desktop. Community/synced lyrics stored in Cloudflare are queried
- * first in parallel with web providers and win whenever they pass the same confidence checks.
+ * used by both Android and Desktop. Confidently synced web-provider lyrics are preferred;
+ * community lyrics are queried in parallel and used when providers have no synced match or
+ * fail to find the song.
  */
 class OnlineLyricsSearchEngine(
     private val circuitBreaker: LyricsCircuitBreaker,
@@ -49,66 +52,74 @@ class OnlineLyricsSearchEngine(
             raceProviders(providers, query, stopOnConfidentSynced = true)
         }
 
-        // Community lyrics are the preferred primary source. Providers still race in the
-        // background so a miss or timeout falls back without paying the latency twice.
+        // Both lookups run concurrently. Providers race in the background so a miss or timeout
+        // falls back without paying the latency twice, but a confidently synced web-provider
+        // result always wins over community lyrics.
+        val scored = if (providerDeferred == null) {
+            emptyList()
+        } else {
+            scoreResults(query, providerDeferred.await())
+        }
         val community = communityDeferred?.await()
-        if (community != null) {
-            val candidate = community.first
-            // Synced community lyrics are the best thing we can return: stop the providers and
-            // use them right away. Plain community text is still preferred over nothing, but a
-            // confidently synced provider result is better for a sync-first experience, so keep
-            // waiting for the providers that are already in flight.
-            if (candidate.isSynced || providerDeferred == null) {
-                providerDeferred?.cancel()
-                return@coroutineScope BestMatch(
-                    lyrics = candidate.lyrics,
-                    providerId = candidate.providerId,
-                    sourceName = candidate.sourceName,
-                    candidates = listOf(candidate)
-                )
-            }
+        val communityCandidate = community?.first
+        val bestProviderSynced = scored.firstOrNull { it.first.isSynced }
+        val bestProvider = scored.firstOrNull()?.first
+
+        val winner: LyricsCandidate = when {
+            bestProviderSynced != null -> bestProviderSynced.first
+            communityCandidate?.isSynced == true -> communityCandidate
+            bestProvider != null -> bestProvider
+            communityCandidate != null -> communityCandidate
+            else -> return@coroutineScope null
         }
 
-        if (providerDeferred == null) return@coroutineScope null
+        val finalLyrics = maybeScaleForSpeedVariant(winner, query)
 
-        val scored = scoreResults(query, providerDeferred.await())
-        val bestSynced = scored.firstOrNull { it.first.isSynced }
-        val best = bestSynced ?: scored.firstOrNull()
-        if (best == null) {
-            return@coroutineScope community?.first?.let { candidate ->
-                BestMatch(
-                    lyrics = candidate.lyrics,
-                    providerId = candidate.providerId,
-                    sourceName = candidate.sourceName,
-                    candidates = listOf(candidate)
-                )
-            }
-        }
-
-        val candidates = (listOfNotNull(community?.first) + scored.map { it.first })
-            .sortedByDescending { it.isSynced }
+        val candidates = (listOfNotNull(community) + scored)
+            .sortedWith(candidatePriority)
+            .map { it.first }
         BestMatch(
-            lyrics = best.first.lyrics,
-            providerId = best.first.providerId,
-            sourceName = best.first.sourceName,
+            lyrics = finalLyrics,
+            providerId = winner.providerId,
+            sourceName = winner.sourceName,
             candidates = candidates
         )
+    }
+
+    /** Scales synced LRC timestamps to match Slowed & Reverb / Sped Up playback lengths. */
+    internal fun maybeScaleForSpeedVariant(candidate: LyricsCandidate, query: LyricsQuery): Lyrics {
+        if (!candidate.isSynced || !LyricsTextNormalizer.isSpeedVariant(query.title)) {
+            return candidate.lyrics
+        }
+        val candDur = candidate.durationMs
+        val targetDur = query.durationMs
+        if (candDur <= 0L || targetDur <= 0L) return candidate.lyrics
+        val ratio = (targetDur.toDouble() / candDur.toDouble()).coerceIn(0.65, 1.55)
+        if (kotlin.math.abs(ratio - 1.0) < 0.04) return candidate.lyrics
+        val scaledLines = candidate.lyrics.lines.map { line ->
+            if (line.timestampMs >= 0L) {
+                line.copy(timestampMs = (line.timestampMs * ratio).toLong())
+            } else line
+        }
+        return candidate.lyrics.copy(lines = scaledLines)
     }
 
     /** Scores and validates provider candidates, best first (synced before plain). */
     private fun scoreResults(
         query: LyricsQuery,
         results: List<Pair<OnlineLyricsSource, LyricsSearchResult>>
-    ): List<Pair<LyricsCandidate, LyricsMatchScore>> =
-        results.flatMap { (_, result) ->
+    ): List<Pair<LyricsCandidate, LyricsMatchScore>> {
+        val isVariant = LyricsTextNormalizer.isSpeedVariant(query.title)
+        return results.flatMap { (_, result) ->
             result.candidates.map { candidate -> candidate to LyricsMatchScorer.match(query, candidate) }
         }.filter { (candidate, match) ->
             !candidate.lyrics.isEmpty && match.confident &&
-                !(candidate.isSynced && LyricsMismatch.isLikely(candidate.lyrics.lines, query.durationMs))
+                (isVariant || !(candidate.isSynced && LyricsMismatch.isLikely(candidate.lyrics.lines, query.durationMs)))
         }.sortedWith(
             compareByDescending<Pair<LyricsCandidate, LyricsMatchScore>> { it.first.isSynced }
                 .thenByDescending { it.second.total }
         )
+    }
 
     suspend fun searchCandidates(
         providers: List<OnlineLyricsSource>,
@@ -138,14 +149,7 @@ class OnlineLyricsSearchEngine(
 
         val seen = HashSet<String>()
         scored
-            .sortedWith(
-                compareByDescending<Pair<LyricsCandidate, LyricsMatchScore>> {
-                    it.first.providerId == COMMUNITY_PROVIDER_ID && it.first.isSynced
-                }
-                    .thenByDescending { it.first.isSynced }
-                    .thenByDescending { it.first.providerId == COMMUNITY_PROVIDER_ID }
-                    .thenByDescending { it.second.total }
-            )
+            .sortedWith(candidatePriority)
             .map { it.first }
             .filter { candidate ->
                 val key = buildString {
@@ -210,13 +214,18 @@ class OnlineLyricsSearchEngine(
         query: LyricsQuery,
         stopOnConfidentSynced: Boolean
     ): List<Pair<OnlineLyricsSource, LyricsSearchResult>> = supervisorScope {
+        if (providers.isEmpty()) return@supervisorScope emptyList()
+        val channel = Channel<Pair<OnlineLyricsSource, LyricsSearchResult>>(Channel.UNLIMITED)
         val jobs = providers.map { provider ->
-            provider to async {
+            launch {
                 if (circuitBreaker.isOpen(provider.id)) {
-                    return@async LyricsSearchResult(
-                        status = LyricsSourceStatus.BLOCKED,
-                        detail = "Temporarily skipped after failures"
+                    channel.trySend(
+                        provider to LyricsSearchResult(
+                            status = LyricsSourceStatus.BLOCKED,
+                            detail = "Temporarily skipped after failures"
+                        )
                     )
+                    return@launch
                 }
                 val result = try {
                     withTimeout(providerTimeoutMs) { provider.search(query) }
@@ -233,33 +242,33 @@ class OnlineLyricsSearchEngine(
                 } else {
                     circuitBreaker.recordFailure(provider.id)
                 }
-                result
+                channel.trySend(provider to result)
             }
         }
 
         val results = ArrayList<Pair<OnlineLyricsSource, LyricsSearchResult>>(providers.size)
         val deadline = System.currentTimeMillis() + totalBudgetMs
-        for ((provider, deferred) in jobs) {
-            val remaining = deadline - System.currentTimeMillis()
-            if (remaining <= 0L) {
-                deferred.cancel()
-                continue
-            }
-            val result = withTimeoutOrNull(remaining) { deferred.await() }
-            if (result == null) {
-                deferred.cancel()
-                continue
-            }
-            results += provider to result
-            if (stopOnConfidentSynced && result.candidates.any { candidate ->
-                    candidate.isSynced &&
-                        LyricsMatchScorer.match(query, candidate).confident &&
-                        !LyricsMismatch.isLikely(candidate.lyrics.lines, query.durationMs)
+        try {
+            for (i in jobs.indices) {
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0L) {
+                    break
                 }
-            ) {
-                jobs.forEach { (_, job) -> job.cancel() }
-                break
+                val item = withTimeoutOrNull(remaining) { channel.receive() } ?: break
+                results += item
+                val (_, result) = item
+                if (stopOnConfidentSynced && result.candidates.any { candidate ->
+                        candidate.isSynced &&
+                            LyricsMatchScorer.match(query, candidate).confident &&
+                            !LyricsMismatch.isLikely(candidate.lyrics.lines, query.durationMs)
+                    }
+                ) {
+                    break
+                }
             }
+        } finally {
+            jobs.forEach { it.cancel() }
+            channel.close()
         }
         results
     }
@@ -267,5 +276,17 @@ class OnlineLyricsSearchEngine(
     private companion object {
         const val COMMUNITY_PROVIDER_ID = "community"
         const val COMMUNITY_TIMEOUT_MS = 3_500L
+
+        /**
+         * Synced lyrics first; within synced results, web providers outrank community synced
+         * lyrics. Plain community text stays ahead of plain provider text as a fallback.
+         */
+        val candidatePriority =
+            compareByDescending<Pair<LyricsCandidate, LyricsMatchScore>> { it.first.isSynced }
+                .thenBy {
+                    it.first.isSynced && it.first.providerId == COMMUNITY_PROVIDER_ID
+                }
+                .thenByDescending { it.first.providerId == COMMUNITY_PROVIDER_ID }
+                .thenByDescending { it.second.total }
     }
 }

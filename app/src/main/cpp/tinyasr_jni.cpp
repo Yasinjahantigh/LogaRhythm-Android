@@ -116,9 +116,18 @@ Java_com_yasinjahantigh_logarhythm_data_audio_AndroidTinyAsrBinding_nativeTransc
     JavaVM *vm = nullptr;
     env->GetJavaVM(&vm);
     jclass sinkClass = progressSink ? env->GetObjectClass(progressSink) : nullptr;
-    jmethodID sinkMethod = sinkClass
-        ? env->GetMethodID(sinkClass, "onProgress", "(F)V")
-        : nullptr;
+    jmethodID sinkMethod = nullptr;
+    if (sinkClass) {
+        sinkMethod = env->GetMethodID(sinkClass, "onProgress", "(F)V");
+        if (env->ExceptionCheck()) {
+            // Progress reporting is optional; a missing/renamed callback must never abort
+            // transcription or propagate a pending JNI exception back to Kotlin.
+            env->ExceptionClear();
+            LOGE("ProgressSink.onProgress(F)V not found; continuing without progress updates");
+            sinkMethod = nullptr;
+        }
+        env->DeleteLocalRef(sinkClass);
+    }
     jobject sink = progressSink ? env->NewGlobalRef(progressSink) : nullptr;
     std::atomic<bool> finished{false};
     std::thread poller;

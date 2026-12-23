@@ -72,7 +72,11 @@ fun SearchScreen(
 ) {
     val query by viewModel.searchQuery.collectAsStateWithLifecycle()
     val results by viewModel.searchResults.collectAsStateWithLifecycle()
+    val onlineLyricHits by viewModel.onlineLyricHits.collectAsStateWithLifecycle()
+    val searchingOnlineLyrics by viewModel.searchingOnlineLyrics.collectAsStateWithLifecycle()
     val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+    val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
+    val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
     val playlists by playlistViewModel.playlists.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
     val context = LocalContext.current
@@ -81,7 +85,7 @@ fun SearchScreen(
     val scope = rememberCoroutineScope()
 
     var selectedTrackForMenu by remember { mutableStateOf<Track?>(null) }
-    var showAddToPlaylistDialog by remember { mutableStateOf(false) }
+    var trackForAddToPlaylist by remember { mutableStateOf<Track?>(null) }
 
     if (selectedTrackForMenu != null) {
         val menuTrack = selectedTrackForMenu!!
@@ -99,7 +103,7 @@ fun SearchScreen(
                 viewModel.addToQueue(menuTrack)
                 scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.added_to_queue)) }
             },
-            onAddToPlaylist = { showAddToPlaylistDialog = true },
+            onAddToPlaylist = { trackForAddToPlaylist = menuTrack },
             onDeleteTrack = {
                 mediaStoreConsent.delete(menuTrack, onApproved = { approvedTrack ->
                     viewModel.deleteTrack(approvedTrack) { deleted ->
@@ -137,14 +141,13 @@ fun SearchScreen(
         )
     }
 
-    if (showAddToPlaylistDialog && selectedTrackForMenu != null) {
-        val targetTrack = selectedTrackForMenu!!
+    trackForAddToPlaylist?.let { targetTrack ->
         AddToPlaylistDialog(
             playlists = playlists,
-            onDismiss = { showAddToPlaylistDialog = false },
+            onDismiss = { trackForAddToPlaylist = null },
             onSelectPlaylist = { playlist ->
                 playlistViewModel.addTrackToPlaylist(playlist.id, targetTrack.id)
-                showAddToPlaylistDialog = false
+                trackForAddToPlaylist = null
                 scope.launch {
                     snackbarHostState.showSnackbar(context.getString(R.string.added_to_playlist, playlist.name))
                 }
@@ -156,7 +159,10 @@ fun SearchScreen(
     }
 
     val focusRequester = remember { FocusRequester() }
-    var searchHistoryExpanded by remember { mutableStateOf(false) }
+    var searchHistoryExpanded by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize().testTag("search_screen"),
@@ -288,6 +294,8 @@ fun SearchScreen(
                 SearchResultsView(
                     query = query,
                     results = results,
+                    currentTrackId = currentTrack?.id,
+                    isPlaying = isPlaying,
                     onTrackClick = { track ->
                         viewModel.playTrack(track, results.songs)
                     },
@@ -308,6 +316,12 @@ fun SearchScreen(
                     onTrackMenuClick = { track ->
                         selectedTrackForMenu = track
                     },
+                    onLyricMatchClick = { match ->
+                        viewModel.playLyricMatch(match)
+                    },
+                    onlineLyricHits = onlineLyricHits,
+                    searchingOnlineLyrics = searchingOnlineLyrics,
+                    onSearchOnlineLyrics = { viewModel.searchLyricsOnline(query) },
                     onTrackPlayNext = viewModel::playNext
                 )
             }

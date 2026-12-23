@@ -34,20 +34,22 @@ fun downloadErrorText(item: DownloadItem): String = when (item.errorKind) {
     }
     DownloadErrorKind.CONTENT -> {
         val msg = item.errorMessage.orEmpty().lowercase()
-        if (msg.contains("could not find") || msg.contains("no verified") || msg.contains("not available")) {
-            stringResource(R.string.download_error_not_found)
-        } else {
-            stringResource(R.string.download_error_content)
+        when {
+            msg.contains("did not match") || msg.contains("mismatch") ->
+                stringResource(R.string.download_error_mismatch)
+            msg.contains("could not find") || msg.contains("no verified") ||
+                msg.contains("not available") || msg.contains("no matching") ->
+                stringResource(R.string.download_error_not_found)
+            else -> stringResource(R.string.download_error_content)
         }
     }
-    DownloadErrorKind.UNKNOWN, null ->
-        item.errorMessage?.takeIf { it.isNotBlank() && it.length <= 120 }
-            ?: stringResource(R.string.download_error_content)
+    DownloadErrorKind.UNKNOWN, null -> stringResource(R.string.download_error_content)
 }
 
 @StringRes
 fun downloadSourceLabelRes(source: DownloadSource): Int = when (source) {
     DownloadSource.RADIOJAVAN -> R.string.download_source_radiojavan
+    DownloadSource.PERSIAN_WEB -> R.string.download_source_persian_web
     DownloadSource.DEEZER -> R.string.download_source_deezer
     DownloadSource.ITUNES -> R.string.download_source_itunes
     DownloadSource.SAAVN -> R.string.download_source_saavn

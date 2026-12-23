@@ -382,6 +382,7 @@ object ArtistMerger {
         return sources.sortedBy { it.ordinal }.joinToString(" · ") { src ->
             when (src) {
                 DownloadSource.RADIOJAVAN -> "Radio Javan"
+                DownloadSource.PERSIAN_WEB -> "Iranian Sites"
                 DownloadSource.DEEZER -> "Deezer"
                 DownloadSource.ITUNES -> "iTunes"
                 DownloadSource.SAAVN -> "JioSaavn"

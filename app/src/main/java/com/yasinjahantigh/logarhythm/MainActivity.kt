@@ -3,6 +3,7 @@ package com.yasinjahantigh.logarhythm
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -12,9 +13,20 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,6 +48,8 @@ import com.yasinjahantigh.logarhythm.core.utils.ArtworkColorExtractor
 import com.yasinjahantigh.logarhythm.core.utils.ShakeDetector
 import com.yasinjahantigh.logarhythm.data.analytics.AppLogBuffer
 import com.yasinjahantigh.logarhythm.data.analytics.DiagnosticSnapshotCollector
+import com.yasinjahantigh.logarhythm.data.analytics.InboxBroadcast
+import com.yasinjahantigh.logarhythm.data.analytics.InboxRepository
 import com.yasinjahantigh.logarhythm.data.analytics.InstallReporter
 import com.yasinjahantigh.logarhythm.data.datastore.PreferencesManager
 import com.yasinjahantigh.logarhythm.data.datastore.ThemePreferences
@@ -75,6 +89,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var installReporter: InstallReporter
+
+    @Inject
+    lateinit var inboxRepository: InboxRepository
 
     @Inject
     lateinit var appLogBuffer: AppLogBuffer
@@ -227,6 +244,23 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            var pendingBroadcast by remember { mutableStateOf<InboxBroadcast?>(null) }
+            LaunchedEffect(isOnboardingCompleted, privacyConsentAnswered) {
+                if (isOnboardingCompleted && privacyConsentAnswered) {
+                    delay(1_200L)
+                    val seenPrefs = getSharedPreferences("inbox_seen", Context.MODE_PRIVATE)
+                    val lastSeenId = seenPrefs.getLong("last_seen_broadcast_id", -1L)
+                    inboxRepository.fetchInbox().onSuccess { snapshot ->
+                        val newestUnseen = snapshot.broadcasts
+                            .filter { it.id > lastSeenId || it.unreadAdmin > 0 }
+                            .maxWithOrNull(compareBy<InboxBroadcast> { it.createdMs }.thenBy { it.id })
+                        if (newestUnseen != null) {
+                            pendingBroadcast = newestUnseen
+                        }
+                    }
+                }
+            }
+
             LaunchedEffect(Unit) {
                 updateManager.messages.collect { message ->
                     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
@@ -326,6 +360,67 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         )
+                    } else {
+                        pendingBroadcast?.let { broadcast ->
+                            val dismissBroadcast = {
+                                val seenPrefs = getSharedPreferences("inbox_seen", Context.MODE_PRIVATE)
+                                val prev = seenPrefs.getLong("last_seen_broadcast_id", -1L)
+                                seenPrefs.edit()
+                                    .putLong("last_seen_broadcast_id", maxOf(prev, broadcast.id))
+                                    .apply()
+                                pendingBroadcast = null
+                                scope.launch { inboxRepository.markAllRead() }
+                                Unit
+                            }
+                            val hasSafeCta = broadcast.ctaLabel.isNotBlank() &&
+                                broadcast.ctaUrl.startsWith("https://")
+                            AlertDialog(
+                                onDismissRequest = dismissBroadcast,
+                                title = {
+                                    Text(
+                                        text = broadcast.title.ifBlank { stringResource(R.string.settings_inbox_title) },
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                text = {
+                                    Column(
+                                        modifier = Modifier
+                                            .heightIn(max = 320.dp)
+                                            .verticalScroll(rememberScrollState())
+                                    ) {
+                                        Text(
+                                            text = broadcast.body,
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
+                                },
+                                confirmButton = {
+                                    if (hasSafeCta) {
+                                        Button(
+                                            onClick = {
+                                                runCatching {
+                                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(broadcast.ctaUrl)))
+                                                }
+                                                dismissBroadcast()
+                                            }
+                                        ) {
+                                            Text(text = broadcast.ctaLabel)
+                                        }
+                                    } else {
+                                        Button(onClick = dismissBroadcast) {
+                                            Text(text = stringResource(R.string.inbox_popup_dismiss))
+                                        }
+                                    }
+                                },
+                                dismissButton = if (hasSafeCta) {
+                                    {
+                                        TextButton(onClick = dismissBroadcast) {
+                                            Text(text = stringResource(R.string.inbox_popup_dismiss))
+                                        }
+                                    }
+                                } else null
+                            )
+                        }
                     }
                     var showDiagnosticLogViewer by remember { mutableStateOf(false) }
                     if (showShakeReportSheet) {

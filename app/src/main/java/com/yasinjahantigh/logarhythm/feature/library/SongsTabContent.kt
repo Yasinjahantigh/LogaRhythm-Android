@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
@@ -55,11 +57,13 @@ fun SongsTabContent(
     selectedTrackIds: Set<String> = emptySet(),
     onTrackLongClick: ((Track) -> Unit)? = null,
     onToggleSelect: ((Track) -> Unit)? = null,
+    onEnterSelection: (() -> Unit)? = null,
     onPlayNext: ((Track) -> Unit)? = null,
     filter: TrackFilter = TrackFilter.ALL,
-    onFilterChange: (TrackFilter) -> Unit = {}
+    onFilterChange: (TrackFilter) -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
+    sortOption: SortOption = SortOption()
 ) {
-    val listState = rememberLazyListState()
     val bottomPadding = LocalPlaybackBottomPadding.current
     val showPlayBar = tracks.isNotEmpty()
     val leadingItems = if (selectionMode) 0 else 1 + if (showPlayBar) 1 else 0
@@ -68,8 +72,13 @@ fun SongsTabContent(
         listState = listState,
         itemCount = tracks.size + leadingItems,
         getItemLetter = { index ->
-            tracks.getOrNull((index - leadingItems).coerceAtLeast(0))
-                ?.title?.firstOrNull()?.uppercase() ?: ""
+            val track = tracks.getOrNull((index - leadingItems).coerceAtLeast(0)) ?: return@FastScroller ""
+            when (sortOption.field) {
+                SortField.TITLE -> track.title.firstOrNull()?.uppercase() ?: ""
+                SortField.ARTIST -> track.artist.firstOrNull()?.uppercase() ?: ""
+                SortField.ALBUM -> track.album.firstOrNull()?.uppercase() ?: ""
+                else -> ""
+            }
         },
         modifier = modifier
     ) {
@@ -132,6 +141,19 @@ fun SongsTabContent(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(start = 8.dp)
                         )
+                    }
+                    if (onEnterSelection != null) {
+                        androidx.compose.material3.FilledTonalIconButton(
+                            onClick = onEnterSelection,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("library_enter_selection_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Checklist,
+                                contentDescription = stringResource(R.string.selection_enter)
+                            )
+                        }
                     }
                 }
             }

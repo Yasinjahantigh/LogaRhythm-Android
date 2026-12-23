@@ -121,6 +121,7 @@ fun LibraryScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val songsListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val context = androidx.compose.ui.platform.LocalContext.current
     val mediaStoreConsent = rememberMediaStoreConsent()
 
@@ -441,17 +442,34 @@ fun LibraryScreen(
                                             if (selectionMode) toggleSelection(track) else startSelection(track)
                                         },
                                         onToggleSelect = ::toggleSelection,
+                                        onEnterSelection = if (uiState.visibleTracks.isNotEmpty()) {
+                                            { selectionMode = true }
+                                        } else null,
                                         onPlayNext = { viewModel.playNext(it) },
                                         filter = uiState.trackFilter,
-                                        onFilterChange = viewModel::setTrackFilter
+                                        onFilterChange = viewModel::setTrackFilter,
+                                        listState = songsListState,
+                                        sortOption = uiState.sortOption
                                     )
                                     LibraryTab.ALBUMS -> AlbumsTabContent(albums = uiState.albums, onAlbumClick = onNavigateToAlbum)
-                                    LibraryTab.ARTISTS -> ArtistsTabContent(
-                                        artists = uiState.artists,
-                                        artistPhotos = artistPhotos,
-                                        onArtistClick = onNavigateToArtist,
-                                        onOpenSmartOrganizer = onNavigateToLibraryTools
-                                    )
+                                    LibraryTab.ARTISTS -> {
+                                        val fallbackArtworks = remember(uiState.tracks) {
+                                            val map = HashMap<String, String>()
+                                            for (tr in uiState.tracks) {
+                                                val art = tr.artworkUri?.takeIf { it.isNotBlank() } ?: continue
+                                                val key = com.yasinjahantigh.logarhythm.data.radar.ReleaseRadarService.normalizeArtistKey(tr.artist)
+                                                if (key.isNotBlank() && key !in map) map[key] = art
+                                            }
+                                            map
+                                        }
+                                        ArtistsTabContent(
+                                            artists = uiState.artists,
+                                            artistPhotos = artistPhotos,
+                                            fallbackArtworks = fallbackArtworks,
+                                            onArtistClick = onNavigateToArtist,
+                                            onOpenSmartOrganizer = onNavigateToLibraryTools
+                                        )
+                                    }
                                     LibraryTab.PLAYLISTS -> PlaylistsTabContent(
                                         onPlaylistClick = onNavigateToPlaylist,
                                         onSmartMixClick = onNavigateToSmartMix,

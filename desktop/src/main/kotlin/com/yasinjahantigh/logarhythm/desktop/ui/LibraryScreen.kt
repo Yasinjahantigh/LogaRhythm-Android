@@ -76,6 +76,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,6 +86,7 @@ import com.yasinjahantigh.logarhythm.data.tagger.engine.TagEdit
 import com.yasinjahantigh.logarhythm.desktop.DesktopAppContainer
 import com.yasinjahantigh.logarhythm.desktop.i18n.LocalDesktopStrings
 import com.yasinjahantigh.logarhythm.desktop.lyrics.DesktopLyricsManager
+import com.yasinjahantigh.logarhythm.domain.library.ArtistSplitter
 import com.yasinjahantigh.logarhythm.domain.model.Playlist
 import com.yasinjahantigh.logarhythm.domain.model.Track
 import kotlinx.coroutines.Dispatchers
@@ -94,8 +97,8 @@ private enum class LibraryTab {
     SONGS, ALBUMS, ARTISTS, FOLDERS, PLAYLISTS, FAVORITES
 }
 
-private enum class LibrarySort {
-    TITLE, ARTIST, RECENT, MOST_PLAYED
+enum class LibrarySort {
+    TITLE, ARTIST, ALBUM, DURATION, RECENT, MOST_PLAYED
 }
 
 private data class LibraryComputedState(
@@ -129,6 +132,7 @@ fun LibraryScreen(
 
     var selectedTab by remember { mutableStateOf(LibraryTab.SONGS) }
     var sortMode by remember { mutableStateOf(LibrarySort.TITLE) }
+    var sortAscending by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedAlbum by remember { mutableStateOf<String?>(null) }
     var selectedArtist by remember { mutableStateOf<String?>(null) }
@@ -168,6 +172,7 @@ fun LibraryScreen(
         tracks,
         searchQuery,
         sortMode,
+        sortAscending,
         playStats,
         favoriteIds,
         strings.unknownAlbum,
@@ -181,19 +186,29 @@ fun LibraryScreen(
                     it.artist.contains(q, ignoreCase = true) ||
                     it.album.contains(q, ignoreCase = true)
             }
-            val sorted = when (sortMode) {
+            val baseSorted = when (sortMode) {
                 LibrarySort.TITLE -> matched.sortedBy { it.title.lowercase() }
                 LibrarySort.ARTIST -> matched.sortedBy { it.artist.lowercase() }
+                LibrarySort.ALBUM -> matched.sortedBy { it.album.lowercase() }
+                LibrarySort.DURATION -> matched.sortedBy { it.durationMs }
                 LibrarySort.RECENT -> matched.sortedByDescending { it.dateAdded }
                 LibrarySort.MOST_PLAYED -> matched.sortedByDescending { playStats[it.id]?.playCount ?: 0 }
             }
+            val sorted = if (sortAscending) baseSorted else baseSorted.reversed()
             val albumList = sorted
                 .groupBy { it.album.ifBlank { strings.unknownAlbum } }
                 .entries
                 .sortedBy { it.key.lowercase() }
-            val artistList = sorted
-                .groupBy { it.artist.ifBlank { strings.unknownArtist } }
-                .entries
+            val artistBuckets = LinkedHashMap<String, MutableList<Track>>()
+            for (track in sorted) {
+                val rawArtist = track.artist.ifBlank { strings.unknownArtist }
+                val split = ArtistSplitter.split(rawArtist)
+                val names = if (split.isEmpty()) listOf(rawArtist) else split
+                for (name in names) {
+                    artistBuckets.getOrPut(name) { ArrayList() }.add(track)
+                }
+            }
+            val artistList = artistBuckets.entries
                 .sortedBy { it.key.lowercase() }
             val favList = sorted.filter { it.id in favoriteIds }
             val folderList = sorted
@@ -347,8 +362,19 @@ fun LibraryScreen(
                     ).forEach { (mode, label) ->
                         FilterChip(
                             selected = sortMode == mode,
-                            onClick = { sortMode = mode },
-                            label = { Text(label) }
+                            onClick = {
+                                if (sortMode == mode) sortAscending = !sortAscending
+                                else {
+                                    sortMode = mode
+                                    sortAscending = true
+                                }
+                            },
+                            label = {
+                                Text(
+                                    if (sortMode == mode) "$label ${if (sortAscending) "▲" else "▼"}"
+                                    else label
+                                )
+                            }
                         )
                     }
                 }
@@ -387,7 +413,16 @@ fun LibraryScreen(
                     isPlaying = isPlaying,
                     emptyText = strings.noSearchResults,
                     onOpenAddToPlaylist = { playlistTargetTrack = it },
-                    onEditTags = openTagEditor
+                    onEditTags = openTagEditor,
+                    activeSortColumn = sortMode,
+                    sortAscending = sortAscending,
+                    onSortColumnClick = { col ->
+                        if (sortMode == col) sortAscending = !sortAscending
+                        else {
+                            sortMode = col
+                            sortAscending = true
+                        }
+                    }
                 )
             }
 
@@ -400,7 +435,16 @@ fun LibraryScreen(
                     isPlaying = isPlaying,
                     emptyText = strings.noSearchResults,
                     onOpenAddToPlaylist = { playlistTargetTrack = it },
-                    onEditTags = openTagEditor
+                    onEditTags = openTagEditor,
+                    activeSortColumn = sortMode,
+                    sortAscending = sortAscending,
+                    onSortColumnClick = { col ->
+                        if (sortMode == col) sortAscending = !sortAscending
+                        else {
+                            sortMode = col
+                            sortAscending = true
+                        }
+                    }
                 )
             }
 
@@ -917,7 +961,10 @@ fun TrackCollectionList(
     extraActionLabel: String? = null,
     onExtraAction: ((Track) -> Unit)? = null,
     onEditTags: ((Track) -> Unit)? = null,
-    showActionBar: Boolean = true
+    showActionBar: Boolean = true,
+    activeSortColumn: LibrarySort? = null,
+    sortAscending: Boolean = true,
+    onSortColumnClick: ((LibrarySort) -> Unit)? = null
 ) {
     val strings = LocalDesktopStrings.current
     if (tracks.isEmpty()) {
@@ -947,6 +994,7 @@ fun TrackCollectionList(
         }
 
         // Table Header
+        val arrow = if (sortAscending) " ▲" else " ▼"
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -956,9 +1004,40 @@ fun TrackCollectionList(
         ) {
             Text("#", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(28.dp))
             Spacer(Modifier.width(44.dp))
-            Text(strings.sortTitle.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1.4f))
-            Text(strings.tabAlbums.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.9f))
-            Spacer(Modifier.width(52.dp + 36.dp + 36.dp + 24.dp))
+            Text(
+                text = strings.sortTitle.uppercase() + if (activeSortColumn == LibrarySort.TITLE) arrow else "",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (activeSortColumn == LibrarySort.TITLE) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .weight(1.4f)
+                    .then(
+                        if (onSortColumnClick != null) Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { onSortColumnClick(LibrarySort.TITLE) }
+                        else Modifier
+                    )
+            )
+            Text(
+                text = strings.tabAlbums.uppercase() + if (activeSortColumn == LibrarySort.ALBUM) arrow else "",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (activeSortColumn == LibrarySort.ALBUM) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .weight(0.9f)
+                    .then(
+                        if (onSortColumnClick != null) Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { onSortColumnClick(LibrarySort.ALBUM) }
+                        else Modifier
+                    )
+            )
+            Text(
+                text = "⏱" + if (activeSortColumn == LibrarySort.DURATION) arrow else "",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (activeSortColumn == LibrarySort.DURATION) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .width(52.dp)
+                    .then(
+                        if (onSortColumnClick != null) Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { onSortColumnClick(LibrarySort.DURATION) }
+                        else Modifier
+                    )
+            )
+            Spacer(Modifier.width(36.dp + 36.dp + 24.dp))
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
         Spacer(Modifier.height(4.dp))

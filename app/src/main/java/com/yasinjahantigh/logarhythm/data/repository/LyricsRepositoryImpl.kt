@@ -27,7 +27,9 @@ import com.yasinjahantigh.logarhythm.domain.lyrics.LyricsTextNormalizer
 import com.yasinjahantigh.logarhythm.domain.model.Lyrics
 import com.yasinjahantigh.logarhythm.domain.model.LyricsCandidate
 import com.yasinjahantigh.logarhythm.domain.model.Track
+import com.yasinjahantigh.logarhythm.domain.repository.LyricSearchMatch
 import com.yasinjahantigh.logarhythm.domain.repository.LyricsRepository
+import com.yasinjahantigh.logarhythm.domain.repository.OnlineLyricSearchHit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -407,6 +409,98 @@ class LyricsRepositoryImpl @Inject constructor(
     }
 
     private fun formatLyricsToLrc(lyrics: Lyrics): String = LrcParser.format(lyrics)
+
+    override suspend fun searchTracksByLyrics(
+        query: String,
+        allTracks: List<Track>,
+        limit: Int
+    ): List<LyricSearchMatch> = withContext(Dispatchers.IO) {
+        val needle = query.trim()
+        if (needle.length < 3 || allTracks.isEmpty()) return@withContext emptyList()
+        val normNeedle = com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(needle).lowercase()
+        if (normNeedle.isBlank()) return@withContext emptyList()
+
+        val trackById = allTracks.associateBy { it.id }
+        val matches = ArrayList<LyricSearchMatch>()
+        val seenTrackIds = HashSet<String>()
+
+        // 1. Search cached lyrics in Room DB
+        val dbHits = runCatching { lyricsDao.searchLyrics(needle, limit * 2) }.getOrDefault(emptyList())
+        for (entity in dbHits) {
+            if (matches.size >= limit) break
+            val track = trackById[entity.trackId] ?: continue
+            val parsed = LrcParser.parse(entity.content)
+            val lineHit = parsed.lines.firstOrNull { line ->
+                com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(line.text).lowercase().contains(normNeedle)
+            }
+            if (lineHit != null && seenTrackIds.add(track.id)) {
+                matches.add(
+                    LyricSearchMatch(
+                        track = track,
+                        matchedLine = lineHit.text.trim(),
+                        timestampMs = lineHit.timestampMs.takeIf { parsed.isSynced && it >= 0L }
+                    )
+                )
+            }
+        }
+
+        // 2. Scan companion .lrc files next to audio files for tracks not yet indexed in Room
+        if (matches.size < limit) {
+            var scanned = 0
+            for (track in allTracks) {
+                if (matches.size >= limit || scanned >= 150) break
+                if (track.id in seenTrackIds) continue
+                val path = track.filePath
+                if (path.isBlank() || !path.contains('.')) continue
+                val lrcFile = java.io.File(path.substringBeforeLast('.') + ".lrc")
+                if (!lrcFile.isFile || !lrcFile.canRead()) continue
+                scanned++
+                val content = runCatching { lrcFile.readText(Charsets.UTF_8) }.getOrNull() ?: continue
+                if (!com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(content).lowercase().contains(normNeedle)) continue
+                val parsed = LrcParser.parse(content)
+                val lineHit = parsed.lines.firstOrNull { line ->
+                    com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(line.text).lowercase().contains(normNeedle)
+                }
+                if (lineHit != null && seenTrackIds.add(track.id)) {
+                    matches.add(
+                        LyricSearchMatch(
+                            track = track,
+                            matchedLine = lineHit.text.trim(),
+                            timestampMs = lineHit.timestampMs.takeIf { parsed.isSynced && it >= 0L }
+                        )
+                    )
+                }
+            }
+        }
+
+        matches
+    }
+
+    override suspend fun searchOnlineByLyrics(
+        query: String,
+        limit: Int
+    ): List<OnlineLyricSearchHit> = withContext(Dispatchers.IO) {
+        val needle = query.trim()
+        if (needle.length < 3) return@withContext emptyList()
+        val normNeedle = com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(needle).lowercase()
+        val result = runCatching {
+            lrclib.search(com.yasinjahantigh.logarhythm.domain.lyrics.LyricsQuery(title = needle, artist = ""))
+        }.getOrNull() ?: return@withContext emptyList()
+        result.candidates
+            .mapNotNull { candidate ->
+                val line = candidate.lyrics.lines.firstOrNull {
+                    com.yasinjahantigh.logarhythm.core.utils.SearchUtils.normalize(it.text).lowercase().contains(normNeedle)
+                } ?: candidate.lyrics.lines.firstOrNull() ?: return@mapNotNull null
+                OnlineLyricSearchHit(
+                    title = candidate.trackName,
+                    artist = candidate.artistName,
+                    matchedLine = line.text.trim(),
+                    sourceName = candidate.sourceName
+                )
+            }
+            .distinctBy { "${it.artist.lowercase()}|${it.title.lowercase()}" }
+            .take(limit)
+    }
 
     private companion object {
         const val PROVIDER_TIMEOUT_MS = 6_000L

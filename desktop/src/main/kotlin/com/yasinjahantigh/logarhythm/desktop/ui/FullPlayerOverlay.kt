@@ -418,6 +418,7 @@ fun FullPlayerOverlay(
                                     effectiveFavoriteTrack?.let { container.database.toggleFavorite(it.id) }
                                 },
                                 onSetVolume = { container.playbackController.setVolume(it) },
+                                onToggleMute = { container.playbackController.toggleMute() },
                                 onSetPlaybackSpeed = { container.playbackController.setPlaybackSpeed(it) }
                             )
 

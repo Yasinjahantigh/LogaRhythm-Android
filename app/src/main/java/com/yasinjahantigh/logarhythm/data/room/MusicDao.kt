@@ -225,12 +225,16 @@ interface MusicDao {
 
     @Query("""
         SELECT t.id, t.title, t.artist, t.album, t.durationMs, t.artworkUri, t.sourceType, t.uri, t.dateModified, t.folder, t.genre, t.dateAdded,
-               COUNT(pe.id) AS playCount,
-               COALESCE(SUM(pe.listenedMs), 0) AS totalListenedMs
+               SUM(CASE WHEN pe.skipped = 0 THEN 1 ELSE 0 END) AS playCount,
+               COALESCE(SUM(CASE WHEN pe.skipped = 0 THEN pe.listenedMs ELSE 0 END), 0) AS totalListenedMs,
+               SUM(CASE WHEN pe.skipped = 0 AND (t.durationMs <= 0 OR pe.listenedMs >= CAST(t.durationMs * 0.8 AS INTEGER)) THEN 1 ELSE 0 END) AS completedCount,
+               SUM(CASE WHEN pe.skipped = 1 THEN 1 ELSE 0 END) AS skippedCount,
+               COALESCE(MAX(pe.timestamp), 0) AS lastPlayedAt
         FROM play_events pe
         INNER JOIN tracks t ON pe.trackId = t.id
-        WHERE pe.timestamp >= :sinceTimestamp AND pe.skipped = 0
+        WHERE pe.timestamp >= :sinceTimestamp
         GROUP BY pe.trackId
+        HAVING playCount > 0
         ORDER BY playCount DESC, totalListenedMs DESC
         LIMIT :limit
     """)
@@ -238,16 +242,35 @@ interface MusicDao {
 
     @Query("""
         SELECT t.id, t.title, t.artist, t.album, t.durationMs, t.artworkUri, t.sourceType, t.uri, t.dateModified, t.folder, t.genre, t.dateAdded,
-               COUNT(pe.id) AS playCount,
-               COALESCE(SUM(pe.listenedMs), 0) AS totalListenedMs
+               SUM(CASE WHEN pe.skipped = 0 THEN 1 ELSE 0 END) AS playCount,
+               COALESCE(SUM(CASE WHEN pe.skipped = 0 THEN pe.listenedMs ELSE 0 END), 0) AS totalListenedMs,
+               SUM(CASE WHEN pe.skipped = 0 AND (t.durationMs <= 0 OR pe.listenedMs >= CAST(t.durationMs * 0.8 AS INTEGER)) THEN 1 ELSE 0 END) AS completedCount,
+               SUM(CASE WHEN pe.skipped = 1 THEN 1 ELSE 0 END) AS skippedCount,
+               COALESCE(MAX(pe.timestamp), 0) AS lastPlayedAt
         FROM play_events pe
         INNER JOIN tracks t ON pe.trackId = t.id
-        WHERE pe.timestamp >= :sinceTimestamp AND pe.timestamp <= :untilTimestamp AND pe.skipped = 0
+        WHERE pe.timestamp >= :sinceTimestamp AND pe.timestamp <= :untilTimestamp
         GROUP BY pe.trackId
+        HAVING playCount > 0
         ORDER BY playCount DESC, totalListenedMs DESC
         LIMIT :limit
     """)
     fun getTopTracksInRange(sinceTimestamp: Long, untilTimestamp: Long, limit: Int = 50): Flow<List<TrackStatQueryResult>>
+
+    @Query("""
+        SELECT t.id, t.title, t.artist, t.album, t.durationMs, t.artworkUri, t.sourceType, t.uri, t.dateModified, t.folder, t.genre, t.dateAdded,
+               SUM(CASE WHEN pe.skipped = 0 THEN 1 ELSE 0 END) AS playCount,
+               COALESCE(SUM(CASE WHEN pe.skipped = 0 THEN pe.listenedMs ELSE 0 END), 0) AS totalListenedMs,
+               SUM(CASE WHEN pe.skipped = 0 AND (t.durationMs <= 0 OR pe.listenedMs >= CAST(t.durationMs * 0.8 AS INTEGER)) THEN 1 ELSE 0 END) AS completedCount,
+               SUM(CASE WHEN pe.skipped = 1 THEN 1 ELSE 0 END) AS skippedCount,
+               COALESCE(MAX(pe.timestamp), 0) AS lastPlayedAt
+        FROM tracks t
+        LEFT JOIN play_events pe ON pe.trackId = t.id
+        WHERE t.id = :trackId
+        GROUP BY t.id
+        LIMIT 1
+    """)
+    fun getTrackStat(trackId: String): Flow<TrackStatQueryResult?>
 
     @Query("""
         SELECT t.artist,
@@ -311,12 +334,16 @@ interface MusicDao {
 
     @Query("""
         SELECT t.id, t.title, t.artist, t.album, t.durationMs, t.artworkUri, t.sourceType, t.uri, t.dateModified, t.folder, t.genre, t.dateAdded,
-               COUNT(pe.id) AS playCount,
-               COALESCE(SUM(pe.listenedMs), 0) AS totalListenedMs
+               SUM(CASE WHEN pe.skipped = 0 THEN 1 ELSE 0 END) AS playCount,
+               COALESCE(SUM(CASE WHEN pe.skipped = 0 THEN pe.listenedMs ELSE 0 END), 0) AS totalListenedMs,
+               SUM(CASE WHEN pe.skipped = 0 AND (t.durationMs <= 0 OR pe.listenedMs >= CAST(t.durationMs * 0.8 AS INTEGER)) THEN 1 ELSE 0 END) AS completedCount,
+               SUM(CASE WHEN pe.skipped = 1 THEN 1 ELSE 0 END) AS skippedCount,
+               COALESCE(MAX(pe.timestamp), 0) AS lastPlayedAt
         FROM play_events pe
         INNER JOIN tracks t ON pe.trackId = t.id
-        WHERE pe.timestamp >= :sinceTimestamp AND pe.skipped = 0
+        WHERE pe.timestamp >= :sinceTimestamp
         GROUP BY pe.trackId
+        HAVING playCount > 0
         ORDER BY totalListenedMs DESC, playCount DESC
         LIMIT :limit
     """)
@@ -324,12 +351,16 @@ interface MusicDao {
 
     @Query("""
         SELECT t.id, t.title, t.artist, t.album, t.durationMs, t.artworkUri, t.sourceType, t.uri, t.dateModified, t.folder, t.genre, t.dateAdded,
-               COUNT(pe.id) AS playCount,
-               COALESCE(SUM(pe.listenedMs), 0) AS totalListenedMs
+               SUM(CASE WHEN pe.skipped = 0 THEN 1 ELSE 0 END) AS playCount,
+               COALESCE(SUM(CASE WHEN pe.skipped = 0 THEN pe.listenedMs ELSE 0 END), 0) AS totalListenedMs,
+               SUM(CASE WHEN pe.skipped = 0 AND (t.durationMs <= 0 OR pe.listenedMs >= CAST(t.durationMs * 0.8 AS INTEGER)) THEN 1 ELSE 0 END) AS completedCount,
+               SUM(CASE WHEN pe.skipped = 1 THEN 1 ELSE 0 END) AS skippedCount,
+               COALESCE(MAX(pe.timestamp), 0) AS lastPlayedAt
         FROM play_events pe
         INNER JOIN tracks t ON pe.trackId = t.id
-        WHERE pe.timestamp >= :sinceTimestamp AND pe.timestamp <= :untilTimestamp AND pe.skipped = 0
+        WHERE pe.timestamp >= :sinceTimestamp AND pe.timestamp <= :untilTimestamp
         GROUP BY pe.trackId
+        HAVING playCount > 0
         ORDER BY totalListenedMs DESC, playCount DESC
         LIMIT :limit
     """)
@@ -445,4 +476,54 @@ interface MusicDao {
 
     @Query("DELETE FROM resume_positions WHERE trackId = :trackId")
     suspend fun clearResumePosition(trackId: String)
+
+    // ---- Nowruz / Yearly Wrapped (read-only queries, zero schema migration) ----
+
+    data class WrappedEventRow(
+        val trackId: String,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val durationMs: Long,
+        val artworkUri: String?,
+        val uri: String,
+        val timestamp: Long,
+        val listenedMs: Long,
+        val skipped: Boolean
+    )
+
+    data class ArtistFirstPlayRow(
+        val artist: String,
+        val firstTs: Long
+    )
+
+    @Query("""
+        SELECT t.id AS trackId,
+               t.title,
+               t.artist,
+               t.album,
+               t.durationMs,
+               t.artworkUri,
+               t.uri,
+               pe.timestamp,
+               pe.listenedMs,
+               pe.skipped
+        FROM play_events pe
+        INNER JOIN tracks t ON pe.trackId = t.id
+        WHERE pe.timestamp >= :sinceTimestamp AND pe.timestamp < :untilTimestamp
+        ORDER BY pe.timestamp ASC
+    """)
+    suspend fun getWrappedEventsInRange(sinceTimestamp: Long, untilTimestamp: Long): List<WrappedEventRow>
+
+    @Query("""
+        SELECT t.artist AS artist, MIN(pe.timestamp) AS firstTs
+        FROM play_events pe
+        INNER JOIN tracks t ON pe.trackId = t.id
+        WHERE pe.timestamp < :untilTimestamp AND pe.skipped = 0 AND t.artist != ''
+        GROUP BY t.artist
+    """)
+    suspend fun getArtistFirstPlayed(untilTimestamp: Long): List<ArtistFirstPlayRow>
+
+    @Query("SELECT timestamp FROM play_events WHERE skipped = 0")
+    suspend fun getAllPlayTimestamps(): List<Long>
 }

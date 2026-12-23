@@ -76,6 +76,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -107,7 +108,10 @@ import com.yasinjahantigh.logarhythm.desktop.playback.DesktopActivePlaybackTarge
 import com.yasinjahantigh.logarhythm.desktop.theme.DesktopRadii
 import com.yasinjahantigh.logarhythm.desktop.theme.DesktopSpacing
 import com.yasinjahantigh.logarhythm.desktop.theme.LogaRhythmDesktopTheme
+import com.yasinjahantigh.logarhythm.desktop.ui.DesktopCommandPaletteOverlay
 import com.yasinjahantigh.logarhythm.desktop.ui.DesktopMiniPlayer
+import com.yasinjahantigh.logarhythm.desktop.ui.attachDesktopFileDropTarget
+import com.yasinjahantigh.logarhythm.desktop.library.DesktopAudioScanner
 import com.yasinjahantigh.logarhythm.desktop.ui.DesktopStatsScreen
 import com.yasinjahantigh.logarhythm.desktop.ui.DesktopTooltip
 import com.yasinjahantigh.logarhythm.desktop.ui.DesktopUpdateDialogHost
@@ -124,6 +128,7 @@ import com.yasinjahantigh.logarhythm.desktop.ui.SmartMixesScreen
 import com.yasinjahantigh.logarhythm.desktop.ui.SyncJamScreen
 import com.yasinjahantigh.logarhythm.desktop.windows.WindowsFileAssociations
 import com.yasinjahantigh.logarhythm.desktop.windows.WindowsTaskbarMediaBridge
+import com.yasinjahantigh.logarhythm.desktop.windows.WindowsTitleBarTheming
 import com.yasinjahantigh.logarhythm.domain.sync.SyncDeviceSnapshot
 import com.yasinjahantigh.logarhythm.domain.sync.SyncJamRole
 import com.yasinjahantigh.logarhythm.domain.sync.SyncTrackMatcher
@@ -200,6 +205,7 @@ private fun runApp(initialFile: File?, instance: DesktopSingleInstance) = applic
         }
     }
     var showFloatingWindow by remember { mutableStateOf(false) }
+    var showCommandPalette by remember { mutableStateOf(false) }
     var controlledRemoteDeviceId by remember { mutableStateOf<String?>(null) }
     var destination by remember { mutableStateOf(DesktopNavDestination.HOME) }
     var librarySearchFocusTick by remember { mutableIntStateOf(0) }
@@ -329,6 +335,14 @@ private fun runApp(initialFile: File?, instance: DesktopSingleInstance) = applic
         onPreviewKeyEvent = { ev ->
             if (ev.type != KeyEventType.KeyDown) return@Window false
             when {
+                ev.key == Key.Escape && showCommandPalette -> {
+                    showCommandPalette = false
+                    true
+                }
+                ev.isCtrlPressed && ev.key == Key.K -> {
+                    showCommandPalette = !showCommandPalette
+                    true
+                }
                 ev.key == Key.Escape && showFullPlayer -> {
                     showFullPlayer = false
                     true
@@ -354,8 +368,7 @@ private fun runApp(initialFile: File?, instance: DesktopSingleInstance) = applic
                     true
                 }
                 ev.isCtrlPressed && ev.key == Key.M -> {
-                    val v = container.playbackController.volume.value
-                    container.playbackController.setVolume(if (v > 0.01f) 0f else 0.85f)
+                    container.playbackController.toggleMute()
                     true
                 }
                 ev.isCtrlPressed && ev.key == Key.B -> {
@@ -403,6 +416,40 @@ private fun runApp(initialFile: File?, instance: DesktopSingleInstance) = applic
             onDispatchCommand = dispatchCommand
         )
 
+        DisposableEffect(window, container, strings) {
+            val detach = attachDesktopFileDropTarget(window) { dropped ->
+                val dirs = dropped.filter { it.isDirectory }
+                val audioFiles = dropped.filter {
+                    it.isFile && it.extension.lowercase() in DesktopAudioScanner.SUPPORTED_EXTENSIONS
+                }
+                dirs.forEach { dir ->
+                    container.addMusicFolder(dir.absolutePath) { count -> strings.scanCompleteMessage(count) }
+                }
+                if (audioFiles.isNotEmpty()) {
+                    appScope.launch {
+                        val resolvedTracks = withContext(Dispatchers.IO) {
+                            val ignoreCase = DesktopPaths.isWindows()
+                            val existingByPath = container.database.tracks.value.associateBy { tr ->
+                                val raw = tr.filePath.ifBlank { return@associateBy "" }
+                                val canon = runCatching { File(raw).canonicalPath }.getOrElse { raw }
+                                if (ignoreCase) canon.lowercase() else canon
+                            }
+                            audioFiles.mapNotNull { file ->
+                                val canon = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+                                val key = if (ignoreCase) canon.lowercase() else canon
+                                existingByPath[key] ?: runCatching { container.scanner.scanSingleFile(file).track }.getOrNull()
+                            }
+                        }
+                        if (resolvedTracks.isNotEmpty()) {
+                            isWindowVisible = true
+                            container.playbackController.play(resolvedTracks, 0)
+                        }
+                    }
+                }
+            }
+            onDispose { detach() }
+        }
+
         CompositionLocalProvider(LocalDesktopStrings provides strings) {
             LogaRhythmDesktopTheme(
                 themeMode = settings.themeMode,
@@ -414,6 +461,12 @@ private fun runApp(initialFile: File?, instance: DesktopSingleInstance) = applic
                 seedArtworkColor = seedArtworkColor,
                 customAccentColor = Color(settings.customAccentHex)
             ) {
+                val isDarkTitleBar = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                LaunchedEffect(window, isDarkTitleBar, isWindowVisible) {
+                    if (isWindowVisible) {
+                        WindowsTitleBarTheming.applyDarkTitleBar(window, isDarkTitleBar)
+                    }
+                }
                 DesktopAppShell(
                     container = container,
                     destination = destination,
@@ -425,6 +478,22 @@ private fun runApp(initialFile: File?, instance: DesktopSingleInstance) = applic
                     onShowFullPlayerChange = { showFullPlayer = it },
                     onToggleFloatingWindow = { showFloatingWindow = !showFloatingWindow }
                 )
+                if (showCommandPalette) {
+                    DesktopCommandPaletteOverlay(
+                        container = container,
+                        onDismiss = { showCommandPalette = false },
+                        onNavigate = { target ->
+                            showFullPlayer = false
+                            destination = target
+                        },
+                        onOpenFullPlayer = {
+                            if (currentTrack != null || controlledRemoteDeviceId != null || syncState.activeJam != null) {
+                                showFullPlayer = true
+                            }
+                        },
+                        onToggleFloatingWindow = { showFloatingWindow = !showFloatingWindow }
+                    )
+                }
             }
         }
     }
@@ -901,6 +970,7 @@ private fun MiniPlayerHost(
         onSeek = { container.playbackController.seekTo(it) },
         onSeekRelative = { container.playbackController.seekRelative(it) },
         onVolumeChange = { container.playbackController.setVolume(it) },
+        onToggleMute = { container.playbackController.toggleMute() },
         onToggleShuffle = { container.playbackController.toggleShuffle() },
         onCycleRepeat = { container.playbackController.cycleRepeatMode() },
         onOpenFullPlayer = { onOpenFullPlayer(FullPlayerRightTab.LYRICS) },
@@ -988,27 +1058,51 @@ private fun DesktopSidebar(
 
         Spacer(Modifier.height(14.dp))
 
-        val navItems = remember(strings) {
+        val primaryNavItems = remember(strings) {
             listOf(
-                Triple(DesktopNavDestination.HOME, Icons.Filled.Home, strings.navHome),
-                Triple(DesktopNavDestination.LIBRARY, Icons.Filled.LibraryMusic, strings.navLibrary),
-                Triple(DesktopNavDestination.SMART_MIXES, Icons.Filled.AutoAwesome, strings.navSmartMixes),
-                Triple(DesktopNavDestination.STATS, Icons.Filled.BarChart, strings.navStats),
-                Triple(DesktopNavDestination.DOWNLOADS, Icons.Filled.CloudDownload, strings.navDownloads),
-                Triple(DesktopNavDestination.SYNC, Icons.Filled.Sync, strings.navSync),
-                Triple(DesktopNavDestination.SETTINGS, Icons.Filled.Settings, strings.navSettings)
+                Triple(DesktopNavDestination.HOME, Icons.Filled.Home, strings.navHome) to "Ctrl+1",
+                Triple(DesktopNavDestination.LIBRARY, Icons.Filled.LibraryMusic, strings.navLibrary) to "Ctrl+2",
+                Triple(DesktopNavDestination.SMART_MIXES, Icons.Filled.AutoAwesome, strings.navSmartMixes) to "Ctrl+3",
+                Triple(DesktopNavDestination.DOWNLOADS, Icons.Filled.CloudDownload, strings.navDownloads) to "Ctrl+5"
+            )
+        }
+        val secondaryNavItems = remember(strings) {
+            listOf(
+                Triple(DesktopNavDestination.STATS, Icons.Filled.BarChart, strings.navStats) to "Ctrl+4",
+                Triple(DesktopNavDestination.SYNC, Icons.Filled.Sync, strings.navSync) to "Ctrl+6"
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            navItems.forEachIndexed { idx, (dest, icon, label) ->
-                val selected = destination == dest && !showFullPlayer
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            primaryNavItems.forEach { (item, hint) ->
+                val (dest, icon, label) = item
                 SidebarNavItem(
                     icon = icon,
                     label = label,
-                    shortcutHint = "Ctrl+${idx + 1}",
+                    shortcutHint = hint,
                     collapsed = collapsed,
-                    selected = selected,
+                    selected = destination == dest && !showFullPlayer,
+                    showLiveBadge = false,
+                    badgeColor = MaterialTheme.colorScheme.primary,
+                    onClick = { onSelectDestination(dest) },
+                    modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+        Spacer(Modifier.height(10.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            secondaryNavItems.forEach { (item, hint) ->
+                val (dest, icon, label) = item
+                SidebarNavItem(
+                    icon = icon,
+                    label = label,
+                    shortcutHint = hint,
+                    collapsed = collapsed,
+                    selected = destination == dest && !showFullPlayer,
                     showLiveBadge = dest == DesktopNavDestination.SYNC && (activeJam != null || isPaired),
                     badgeColor = if (activeJam != null) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
                     onClick = { onSelectDestination(dest) },
@@ -1146,7 +1240,24 @@ private fun DesktopSidebar(
                     }
                 }
             }
+        } else {
+            Spacer(Modifier.weight(1f))
         }
+
+        Spacer(Modifier.height(6.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+        Spacer(Modifier.height(8.dp))
+        SidebarNavItem(
+            icon = Icons.Filled.Settings,
+            label = strings.navSettings,
+            shortcutHint = "Ctrl+7",
+            collapsed = collapsed,
+            selected = destination == DesktopNavDestination.SETTINGS && !showFullPlayer,
+            showLiveBadge = false,
+            badgeColor = MaterialTheme.colorScheme.primary,
+            onClick = { onSelectDestination(DesktopNavDestination.SETTINGS) },
+            modifier = Modifier.testTag("nav_settings")
+        )
     }
 }
 

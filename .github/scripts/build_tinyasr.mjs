@@ -138,10 +138,14 @@ function buildDesktop(platform) {
 
   let prefix;
   let filename;
+  let rustflags = '';
   if (platform === 'windows') {
     if (!host.startsWith('x86_64-pc-windows-')) throw new Error(`Unsupported Windows host: ${host}`);
     prefix = 'win32-x86-64';
     filename = 'tinyasr.dll';
+    if (host.endsWith('-msvc')) {
+      rustflags = '-C target-feature=+crt-static';
+    }
   } else if (platform === 'linux') {
     if (host !== 'x86_64-unknown-linux-gnu') throw new Error(`Unsupported Linux host: ${host}`);
     prefix = 'linux-x86-64';
@@ -153,7 +157,7 @@ function buildDesktop(platform) {
     throw new Error(`Unsupported desktop platform: ${platform}`);
   }
 
-  cargoBuild(host, 'cdylib');
+  cargoBuild(host, 'cdylib', rustflags);
   copyArtifact(
     join(TARGET, host, 'release', filename),
     join(ROOT, 'desktop', 'build', 'tinyasr', 'native', prefix, filename),

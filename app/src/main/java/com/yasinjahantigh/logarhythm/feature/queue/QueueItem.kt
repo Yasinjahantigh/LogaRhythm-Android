@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,7 +75,7 @@ fun QueueItem(
     isPlaying: Boolean = false,
     isPlayed: Boolean = false,
     isDragging: Boolean = false,
-    dragTranslationY: Float = 0f
+    dragTranslationYProvider: () -> Float = { 0f }
 ) {
     val rowShape = MaterialTheme.shapes.large
     if (isPlayed) {
@@ -84,7 +85,7 @@ fun QueueItem(
             isPlaying = isPlaying,
             isPlayed = true,
             isDragging = false,
-            dragTranslationY = 0f,
+            dragTranslationYProvider = { 0f },
             draggable = false,
             index = index,
             onClick = onClick,
@@ -144,7 +145,7 @@ fun QueueItem(
                 isPlaying = isPlaying,
                 isPlayed = false,
                 isDragging = isDragging,
-                dragTranslationY = dragTranslationY,
+                dragTranslationYProvider = dragTranslationYProvider,
                 draggable = true,
                 index = index,
                 onClick = onClick,
@@ -164,7 +165,7 @@ private fun QueueItemRow(
     isPlaying: Boolean,
     isPlayed: Boolean,
     isDragging: Boolean,
-    dragTranslationY: Float,
+    dragTranslationYProvider: () -> Float,
     draggable: Boolean,
     index: Int,
     onClick: () -> Unit,
@@ -178,6 +179,11 @@ private fun QueueItemRow(
     val artShape = MaterialTheme.shapes.medium
     val haptics = LocalHapticFeedback.current
     var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val latestIndex by rememberUpdatedState(index)
+    val latestToViewportY by rememberUpdatedState(toViewportY)
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
     val unknownTitle = stringResource(R.string.unknown_title)
     val unknownArtist = stringResource(R.string.unknown_artist)
     val title = remember(track.title, unknownTitle) { track.title.cleanMetaOrNull() ?: unknownTitle }
@@ -189,7 +195,7 @@ private fun QueueItemRow(
             .fillMaxWidth()
             .zIndex(if (isDragging) 1f else 0f)
             .graphicsLayer {
-                translationY = if (isDragging) dragTranslationY else 0f
+                translationY = if (isDragging) dragTranslationYProvider() else 0f
                 shadowElevation = if (isDragging) 12.dp.toPx() else 0f
             }
             .alpha(if (isPlayed) 0.55f else 1f)
@@ -258,16 +264,16 @@ private fun QueueItemRow(
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 val fingerY = handleCoords?.let { coords ->
                                     runCatching {
-                                        toViewportY(coords.positionInWindow().y + offset.y)
+                                        latestToViewportY(coords.positionInWindow().y + offset.y)
                                     }.getOrNull()
                                 }
-                                onDragStart(index, fingerY)
+                                latestOnDragStart(latestIndex, fingerY)
                             },
-                            onDragEnd = { onDragEnd(true) },
-                            onDragCancel = { onDragEnd(false) },
+                            onDragEnd = { latestOnDragEnd(true) },
+                            onDragCancel = { latestOnDragEnd(false) },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                onDragDelta(dragAmount.y)
+                                latestOnDragDelta(dragAmount.y)
                             }
                         )
                     },
