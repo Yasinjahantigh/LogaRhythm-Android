@@ -31,7 +31,15 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install Android native build tools
-        run: sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(command -v sdkmanager || ls "$SDK_DIR"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found under $SDK_DIR"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "ndk;27.0.12077973" "cmake;3.22.1"
 
       - name: Build TinyASR native engines
         run: node .github/scripts/build_tinyasr.mjs android linux
