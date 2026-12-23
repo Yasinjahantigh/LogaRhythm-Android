@@ -51,7 +51,7 @@ class SleepTimerManagerTest {
     }
 
     @Test
-    fun sleepTimer_startsAndCancelsCleanly() = runTest {
+    fun sleepTimer_startsAndCancelsCleanly() {
         val manager = createManager()
         assertNull(manager.remainingMs.value)
         assertFalse(manager.isEndOfTrack.value)
@@ -70,7 +70,7 @@ class SleepTimerManagerTest {
     }
 
     @Test
-    fun sleepTimer_startEndOfTrackSetsFlag() = runTest {
+    fun sleepTimer_startEndOfTrackSetsFlag() {
         val manager = createManager()
         manager.startEndOfTrack()
 
@@ -83,7 +83,7 @@ class SleepTimerManagerTest {
     }
 
     @Test
-    fun sleepTimer_startTimerTracksSetsRemainingTracks() = runTest {
+    fun sleepTimer_startTimerTracksSetsRemainingTracks() {
         val manager = createManager()
         assertNull(manager.remainingTracks.value)
 
