@@ -28,7 +28,7 @@ class ArtistInternetPhotoSearchTest {
         assertEquals(2, hits.size)
         assertEquals("https://example.com/shadmehr_portrait.jpg", hits[0].url)
         assertEquals("Shadmehr Aghili Concert", hits[0].label)
-        assertEquals("Web", hits[0].source)
+        assertEquals("Bing", hits[0].source)
         assertEquals("https://cdn.site.ir/yas-rapper.webp", hits[1].url)
     }
 

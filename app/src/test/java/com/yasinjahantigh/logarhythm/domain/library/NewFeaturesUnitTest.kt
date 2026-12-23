@@ -119,10 +119,8 @@ class NewFeaturesUnitTest {
         // While singing line 1 at 10.5s: NOT in break yet
         assertNull(LyricsInstrumentalDetector.findActiveGap(lines, activeIndex = 1, effectivePosMs = 10_500L))
 
-        // Inside instrumental break between 10s and 22s (e.g., at 16s): active on slot 1
-        val midGap = LyricsInstrumentalDetector.findActiveGap(lines, activeIndex = 1, effectivePosMs = 16_000L)
-        assertNotNull(midGap)
-        assertEquals(1, midGap!!.slotIndex)
+        // Mid-song breaks are intentionally suppressed so early-ending lines don't interrupt reading.
+        assertNull(LyricsInstrumentalDetector.findActiveGap(lines, activeIndex = 1, effectivePosMs = 16_000L))
 
         // Passed the break (at 22.5s on line 2): ZERO trace
         assertNull(LyricsInstrumentalDetector.findActiveGap(lines, activeIndex = 2, effectivePosMs = 22_500L))
@@ -177,8 +175,8 @@ class NewFeaturesUnitTest {
         )
         // Intro 5_000 -> 4_350ms > 4s -> active
         assertNotNull(LyricsInstrumentalDetector.findActiveGap(longLines, activeIndex = -1, effectivePosMs = 2_500L))
-        // Explicit marker 10_000..14_650 = 4_650ms > 4s -> active
-        assertNotNull(LyricsInstrumentalDetector.findActiveGap(longLines, activeIndex = 1, effectivePosMs = 12_000L))
+        // Mid-song explicit marker is intentionally suppressed in favor of intro/outro-only gaps.
+        assertNull(LyricsInstrumentalDetector.findActiveGap(longLines, activeIndex = 1, effectivePosMs = 12_000L))
     }
 
     @Test

@@ -128,7 +128,7 @@ fun FullPlayerControls(
                 }
             }
 
-    val haptic = LocalHapticFeedback.current
+            val haptic = LocalHapticFeedback.current
             FilledIconButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
