@@ -24,7 +24,9 @@ class SleepTimerManagerTest {
 
     private fun createManager(): SleepTimerManager {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val dataStore = PreferenceDataStoreFactory.create {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined + kotlinx.coroutines.SupervisorJob())
+        ) {
             File(ctx.cacheDir, "sleep_timer_test_${System.nanoTime()}.preferences_pb")
         }
         return SleepTimerManager(ctx, PreferencesManager(dataStore, ctx))

@@ -132,7 +132,7 @@
                 <data android:mimeType="application/x-it" />
             </intent-filter>
             <!-- Providers that keep the extension in the path. -->
-            <intent-filter>
+            <intent-filter tools:ignore="AppLinkUrlError">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" android:mimeType="application/octet-stream" android:pathPattern=".*\\.mod" />
@@ -150,7 +150,7 @@
             </intent-filter>
             <!-- Last resort: some providers send a generic binary type and no file name in the
                  uri path, so the extension can only be checked inside the dialog itself. -->
-            <intent-filter>
+            <intent-filter tools:ignore="AppLinkUrlError">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" android:mimeType="application/octet-stream" />
