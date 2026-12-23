@@ -21,19 +21,36 @@
 
 <p align="center">
   <img src="docs/screenshots/01_home_screen.png" width="31%" alt="صفحه خانه" />
-  <img src="docs/screenshots/02_now_playing_player.png" width="31%" alt="پلیر اصلی" />
-  <img src="docs/screenshots/03_vinyl_scrubbing_mode.png" width="31%" alt="حالت گرامافون" />
-</p>
-<p align="center">
+  <img src="docs/screenshots/showcase.gif" width="31%" alt="مرور کامل صفحات LogaRhythm" />
   <img src="docs/screenshots/04_karaoke_synced_lyrics.png" width="31%" alt="متن ترانه همگام" />
-  <img src="docs/screenshots/05_unified_artist_profile.png" width="31%" alt="پروفایل تجمیعی هنرمند" />
-  <img src="docs/screenshots/06_queue_drag_drop.png" width="31%" alt="صف پخش تعاملی" />
 </p>
 <p align="center">
-  <img src="docs/screenshots/07_share_card_studio.png" width="31%" alt="استودیو کارت اشتراک‌گذاری" />
-  <img src="docs/screenshots/08_metadata_tag_fixer.png" width="31%" alt="اصلاح خودکار تگ و کاور" />
-  <img src="docs/screenshots/09_listening_insights.png" width="31%" alt="آمار و گزارش شنیداری" />
+  <img src="docs/screenshots/03_vinyl_scrubbing_mode.png" width="31%" alt="حالت گرامافون" />
+  <img src="docs/screenshots/06_queue_drag_drop.png" width="31%" alt="صف پخش سه‌بخشی تعاملی" />
+  <img src="docs/screenshots/07_share_card_studio.png" width="31%" alt="استودیو استوری‌کلیپ و کارت اشتراک‌گذاری" />
 </p>
+<p align="center">
+  <img src="docs/screenshots/14_desktop_home.png" width="95%" alt="نسخه دسکتاپ LogaRhythm (ویندوز و لینوکس)" />
+</p>
+
+<details>
+<summary align="center"><b>اسکرین‌شات‌های بیشتر</b></summary>
+<br />
+<p align="center">
+  <img src="docs/screenshots/02_now_playing_player.png" width="31%" alt="پلیر اصلی" />
+  <img src="docs/screenshots/05_unified_artist_profile.png" width="31%" alt="پروفایل تجمیعی هنرمند" />
+  <img src="docs/screenshots/08_metadata_tag_fixer.png" width="31%" alt="استودیو تگ و کاور" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/09_listening_insights.png" width="31%" alt="آمار و گزارش شنیداری" />
+  <img src="docs/screenshots/11_home_made_for_you.png" width="31%" alt="ساخته‌شده برای شما و میکس‌های روزانه" />
+  <img src="docs/screenshots/12_release_radar.png" width="31%" alt="رادار انتشار و میکس‌های حال‌وهوا" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/10_home_playlists.png" width="31%" alt="پلی‌لیست‌ها و بازگشت سریع" />
+  <img src="docs/screenshots/13_settings_hub.png" width="31%" alt="صفحه تنظیمات" />
+</p>
+</details>
 
 <div dir="rtl">
 

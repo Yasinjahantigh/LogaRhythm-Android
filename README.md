@@ -23,19 +23,36 @@ English · [فارسی](README.fa.md) · [All Features](docs/FEATURES.md)
 
 <p align="center">
   <img src="docs/screenshots/01_home_screen.png" width="31%" alt="Home Screen" />
-  <img src="docs/screenshots/02_now_playing_player.png" width="31%" alt="Now Playing Player" />
-  <img src="docs/screenshots/03_vinyl_scrubbing_mode.png" width="31%" alt="Vinyl Turntable Mode" />
-</p>
-<p align="center">
+  <img src="docs/screenshots/showcase.gif" width="31%" alt="LogaRhythm App Tour" />
   <img src="docs/screenshots/04_karaoke_synced_lyrics.png" width="31%" alt="Time-Synced Lyrics" />
-  <img src="docs/screenshots/05_unified_artist_profile.png" width="31%" alt="Unified Artist Profile" />
-  <img src="docs/screenshots/06_queue_drag_drop.png" width="31%" alt="Interactive Queue" />
 </p>
 <p align="center">
-  <img src="docs/screenshots/07_share_card_studio.png" width="31%" alt="Share Card Studio" />
-  <img src="docs/screenshots/08_metadata_tag_fixer.png" width="31%" alt="Tag & Cover Fixer" />
-  <img src="docs/screenshots/09_listening_insights.png" width="31%" alt="Listening Habits & Stats" />
+  <img src="docs/screenshots/03_vinyl_scrubbing_mode.png" width="31%" alt="Vinyl Turntable Mode" />
+  <img src="docs/screenshots/06_queue_drag_drop.png" width="31%" alt="Interactive 3-Section Queue" />
+  <img src="docs/screenshots/07_share_card_studio.png" width="31%" alt="Story Clip & Share Card Studio" />
 </p>
+<p align="center">
+  <img src="docs/screenshots/14_desktop_home.png" width="95%" alt="LogaRhythm Desktop (Windows & Linux)" />
+</p>
+
+<details>
+<summary align="center"><b>More Screenshots</b></summary>
+<br />
+<p align="center">
+  <img src="docs/screenshots/02_now_playing_player.png" width="31%" alt="Now Playing Player" />
+  <img src="docs/screenshots/05_unified_artist_profile.png" width="31%" alt="Unified Artist Profile" />
+  <img src="docs/screenshots/08_metadata_tag_fixer.png" width="31%" alt="Tag & Cover Studio" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/09_listening_insights.png" width="31%" alt="Listening Statistics" />
+  <img src="docs/screenshots/11_home_made_for_you.png" width="31%" alt="Made for You & Daily Mixes" />
+  <img src="docs/screenshots/12_release_radar.png" width="31%" alt="Release Radar & Moods" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/10_home_playlists.png" width="31%" alt="Playlists & Jump Back In" />
+  <img src="docs/screenshots/13_settings_hub.png" width="31%" alt="Settings Hub" />
+</p>
+</details>
 
 ---
 
